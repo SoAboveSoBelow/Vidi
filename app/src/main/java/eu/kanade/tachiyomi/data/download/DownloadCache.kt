@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.data.download
 
 import android.content.Context
 import androidx.core.net.toUri
+// AM (TRASH)
+import animiru.domain.trash.service.TrashIndex
 import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -70,6 +72,8 @@ class DownloadCache(
     private val provider: DownloadProvider,
     private val sourceManager: SourceManager,
     private val storageManager: StorageManager,
+    // AM (TRASH)
+    private val trashIndex: TrashIndex,
 ) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -122,6 +126,13 @@ class DownloadCache(
         }
 
         storageManager.changes
+            .onEach { invalidateCache() }
+            .launchIn(scope)
+
+        // AM (TRASH): trashing and restoring both change what this index should
+        // hold while the filesystem is untouched, so the index is what has to
+        // be rebuilt - there is no file event to notice.
+        trashIndex.changes
             .onEach { invalidateCache() }
             .launchIn(scope)
     }
@@ -418,11 +429,18 @@ class DownloadCache(
 
                 updatedRootDir.sourceDirs.values.map { sourceDir ->
                     async {
+                        // AM (TRASH): the directory names the index is keyed by
+                        // are the ones this walk is reading, both produced by
+                        // DownloadProvider - so a tagged directory is matched
+                        // here by name rather than resolved through the entry
+                        // it used to belong to, which may no longer exist.
+                        val sourceDirName = sourceDir.dir?.name.orEmpty()
+
                         sourceDir.animeDirs = sourceDir.dir?.listFiles().orEmpty()
                             .filter { it.isDirectory && !it.name.isNullOrBlank() }
                             .associate { it.name!! to AnimeDirectory(it) }
 
-                        sourceDir.animeDirs.values.forEach { animeDir ->
+                        sourceDir.animeDirs.forEach { (animeDirName, animeDir) ->
                             val episodeDirs = animeDir.dir?.listFiles().orEmpty()
                                 .mapNotNull {
                                     when {
@@ -441,6 +459,15 @@ class DownloadCache(
                                     }
                                 }
                                 .toMutableSet()
+
+                            // AM (TRASH): the episodes of this entry that are
+                            // tagged. Subtracted rather than tested one by one
+                            // so an entry with nothing in the trash - the usual
+                            // case - costs one set lookup for the whole folder.
+                            val trashed = trashIndex.trashedEpisodeDirs(sourceDirName, animeDirName)
+                            if (trashed.isNotEmpty()) {
+                                episodeDirs.removeAll(trashed)
+                            }
 
                             animeDir.episodeDirs = episodeDirs
                         }

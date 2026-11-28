@@ -1,0 +1,109 @@
+-- AM (TRASH) -->
+-- Content the user deleted that is still on the device.
+--
+-- A row is a tag on a directory, not a copy of one: deleting puts the row here
+-- and leaves every byte where it was. The alternative - moving the files into a
+-- trash folder - was rejected because the move is the expensive, failure-prone
+-- part: across a SAF tree a "move" can degrade into copy-then-delete, which for
+-- a multi-gigabyte episode means minutes of work and double the free space to
+-- delete something. Tagging is instant, restoring is instant, and an episode in
+-- the trash can still be played from the file that never went anywhere.
+--
+-- What the tag costs instead is that two places have to agree the content is
+-- gone, since it is still on disk: DownloadCache skips tagged directories while
+-- indexing, and the local source skips tagged entries while listing. Both are
+-- single points, which is why the row is keyed by PATH rather than by episode
+-- id - those two work in directory names, and a tag they cannot match is a tag
+-- that does nothing.
+--
+--   root 0 DOWNLOADS - path is `<source dir>/<entry dir>/<episode dir>`
+--   root 1 LOCAL     - path is the local entry's url, which addresses its
+--                      directory in whichever local root it belongs to
+--
+-- Deliberately no foreign keys, unlike planned_downloads. A cascade from animes
+-- is exactly wrong here: removing an entry from the library is a common way to
+-- arrive at deleting its downloads, and if that later purges the anime row, a
+-- cascade would delete the record of files that are still occupying the disk,
+-- with nothing left in the app that knows they exist. The row carries its own
+-- title, so it survives alone and stays purgeable. anime_id and episode_id are
+-- kept for what they are still good for - opening the entry, and restoring an
+-- episode into the download cache - and are allowed to point at nothing.
+CREATE TABLE trashed_items(
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    root INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    anime_id INTEGER NOT NULL,
+    episode_id INTEGER,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    thumbnail_url TEXT,
+    size INTEGER NOT NULL,
+    date_trashed INTEGER NOT NULL
+);
+
+-- The identity of a row: one directory is in the trash once. Re-deleting the
+-- same thing after a restore replaces the row rather than stacking a second one.
+CREATE UNIQUE INDEX trashed_items_root_path_index ON trashed_items(root, path);
+
+CREATE INDEX trashed_items_date_trashed_index ON trashed_items(date_trashed);
+
+getAll:
+SELECT *
+FROM trashed_items
+ORDER BY date_trashed DESC;
+
+-- Just the handles, for the two index sets that gate on them. Narrow on purpose:
+-- it is read whenever the download cache or the local source rebuilds, and the
+-- titles and sizes beside them are of no use there.
+getHandles:
+SELECT root, path, source_id
+FROM trashed_items;
+
+getById:
+SELECT *
+FROM trashed_items
+WHERE _id = :id;
+
+-- The row tagging one directory, which is how a screen showing the content
+-- rather than the trash finds it: an episode row knows its own path and
+-- nothing about trash ids.
+getByPath:
+SELECT *
+FROM trashed_items
+WHERE root = :root AND path = :path;
+
+countAsFlow:
+SELECT COUNT(*)
+FROM trashed_items;
+
+-- Rows whose retention has run out. The cutoff is computed by the caller from
+-- the preference, so "never" is simply a cutoff that is never asked for.
+getExpired:
+SELECT *
+FROM trashed_items
+WHERE date_trashed <= :cutoff;
+
+-- The oldest row's timestamp, which is what the next purge is scheduled from.
+-- Ordered and limited rather than MIN(), which would be typed as a nullable
+-- aggregate column and read back as a one-field wrapper; this is a plain Long
+-- that is simply absent when the trash is empty.
+oldest:
+SELECT date_trashed
+FROM trashed_items
+ORDER BY date_trashed ASC
+LIMIT 1;
+
+upsert:
+INSERT OR REPLACE INTO trashed_items(
+    root, path, source_id, anime_id, episode_id, title, subtitle, thumbnail_url, size, date_trashed
+)
+VALUES (:root, :path, :sourceId, :animeId, :episodeId, :title, :subtitle, :thumbnailUrl, :size, :dateTrashed);
+
+deleteById:
+DELETE FROM trashed_items
+WHERE _id = :id;
+
+deleteAll:
+DELETE FROM trashed_items;
+-- <-- AM (TRASH)

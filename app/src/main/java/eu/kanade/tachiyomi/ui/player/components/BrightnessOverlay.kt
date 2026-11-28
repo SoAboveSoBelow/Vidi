@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.player.components
 
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.FloatRange
@@ -21,18 +22,35 @@ import kotlin.math.abs
 fun BrightnessOverlay(
     @FloatRange(from = -1.0, to = 1.0) brightness: Float,
     modifier: Modifier = Modifier,
+    // AM (SHARED_PLAYER_GESTURES) -->
+    /**
+     * The window the brightness is applied to. Null means the activity's,
+     * which is every caller but one: the scroller's expanded view is a Dialog,
+     * and a dialog has a window of its own - setting the activity's while one
+     * is in front changes nothing anybody can see.
+     */
+    window: Window? = null,
+    /**
+     * Whether leaving writes the brightness back to the player's preference.
+     * False for a surface whose brightness is its own: a swipe on one card
+     * should not become the brightness the next episode opens at.
+     */
+    persist: Boolean = true,
+    // <-- AM (SHARED_PLAYER_GESTURES)
 ) {
     val activity = LocalActivity.currentOrThrow
     val context = LocalContext.current
     val playerPreferences = remember { context.appGraph.playerPreferences }
+    // AM (SHARED_PLAYER_GESTURES)
+    val target = window ?: activity.window
 
     LaunchedEffect(Unit) {
         if (brightness == WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
-            activity.window.attributes = activity.window.attributes.apply {
+            target.attributes = target.attributes.apply {
                 screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
         } else if (brightness < 0f) {
-            activity.window.attributes = activity.window.attributes.apply {
+            target.attributes = target.attributes.apply {
                 screenBrightness = 0f
             }
         }
@@ -40,20 +58,22 @@ fun BrightnessOverlay(
 
     LaunchedEffect(brightness) {
         if (brightness == WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
-            activity.window.attributes = activity.window.attributes.apply {
+            target.attributes = target.attributes.apply {
                 screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
             return@LaunchedEffect
         }
 
-        activity.window.attributes = activity.window.attributes.apply {
+        target.attributes = target.attributes.apply {
             screenBrightness = brightness.coerceIn(0f, MAX_BRIGHTNESS)
         }
     }
 
     DisposableEffect(brightness) {
         onDispose {
-            if (playerPreferences.rememberPlayerBrightness.get() &&
+            // AM (SHARED_PLAYER_GESTURES)
+            if (persist &&
+                playerPreferences.rememberPlayerBrightness.get() &&
                 brightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             ) {
                 playerPreferences.playerBrightnessValue.set(brightness)

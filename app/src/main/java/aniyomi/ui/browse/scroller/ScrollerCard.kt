@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.offset
 import aniyomi.source.js.JsProjectSource
 import eu.kanade.presentation.anime.components.TagActionsMenu
 import eu.kanade.presentation.anime.components.TagsChip
-import eu.kanade.presentation.browse.components.InMergeBadge
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -266,9 +265,10 @@ private fun ScrollerCardHeader(
             )
         }
 
-        // AM (MERGED_SOURCES): still a badge, because being a merge child is
-        // a state rather than an action.
-        InMergeBadge(enabled = !anime.favorite && inMerge)
+        // AM (MERGED_SOURCES): no merge badge here, unlike the grid and list
+        // cards. Those have no add-to-library button to colour, so a badge is
+        // the only way they can say it; this card has the button, and saying
+        // the same thing twice side by side reads as two different states.
 
         // AM (ENTRY_SCROLLER)
         headerActions()
@@ -286,6 +286,14 @@ private fun ScrollerCardHeader(
                     )
                     .padding(ScrollerFavoriteButtonPadding),
             ) {
+                // AM (MERGED_SOURCES): three states on one button, because
+                // there are three answers to "do I have this" - in the library
+                // in its own right (filled), reachable through a merge
+                // (outlined, but coloured like the filled one), and neither
+                // (outlined and unemphasised). A merge child is deliberately
+                // not drawn as favourited: the heart still adds it, which is a
+                // thing left to do, and the empty shape is what says so.
+                val reachable = anime.favorite || inMerge
                 Icon(
                     imageVector = if (anime.favorite) {
                         Icons.Filled.Favorite
@@ -293,7 +301,7 @@ private fun ScrollerCardHeader(
                         Icons.Outlined.FavoriteBorder
                     },
                     contentDescription = null,
-                    tint = if (anime.favorite) {
+                    tint = if (reachable) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant

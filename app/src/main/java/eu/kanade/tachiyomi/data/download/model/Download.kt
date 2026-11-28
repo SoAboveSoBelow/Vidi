@@ -19,6 +19,19 @@ data class Download(
     /** Set when this is saved into the local source - see [LocalSourceTarget]. */
     val localSourceTarget: LocalSourceTarget? = null,
     // <-- AM (LOCAL_SOURCE_DOWNLOAD)
+    // AM (REDOWNLOAD) -->
+    /**
+     * This download is a deliberate replacement for a copy that is already
+     * here - the user picked a different quality for an episode they already
+     * had, or for one they had thrown away.
+     *
+     * Two things turn on it: the queue stops refusing the episode for being
+     * downloaded already, and the old copy is given up only once this one has
+     * finished (see TrashManager.supersede). Everything in between - the
+     * fetch, the retries, the notification - is an ordinary download.
+     */
+    val replaceExisting: Boolean = false,
+    // <-- AM (REDOWNLOAD)
 ) {
 
     @Transient

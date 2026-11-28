@@ -36,6 +36,8 @@ import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.model.Download
 import tachiyomi.i18n.MR
+// AM (TRASH)
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.components.material.IconButtonTokens
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.secondaryItemAlpha
@@ -51,6 +53,14 @@ enum class EpisodeDownloadAction {
     // AY -->
     SHOW_QUALITIES,
     // <-- AY
+
+    // AM (TRASH) -->
+    /** Take a trashed copy back out of the trash. */
+    RESTORE,
+
+    /** Delete a trashed copy for good, after confirming. */
+    DELETE_PERMANENTLY,
+    // <-- AM (TRASH)
 }
 
 @Composable
@@ -62,13 +72,53 @@ fun EpisodeDownloadIndicator(
     // AM (FILE_SIZE) -->
     fileSize: Long?,
     // <-- AM (FILE_SIZE)
+    // AM (TRASH) -->
+    /**
+     * The copy is in the trash: still on the device, already deleted as far as
+     * everything else is concerned.
+     *
+     * Not a [Download.State] of its own, deliberately. That enum is the state
+     * of a download JOB - queued, running, failed - and is persisted and
+     * matched on in the queue; a file somebody deleted is not a job, and adding
+     * it there would have every `when` in the download code answering a
+     * question about the trash.
+     */
+    trashed: Boolean = false,
+    // <-- AM (TRASH)
+    // AM (REDOWNLOAD) -->
+    /**
+     * Whether holding this can offer the episode at a different quality.
+     *
+     * False for a local entry: its file came off the device rather than a
+     * source, so there is no hoster to pick another quality from and the sheet
+     * would open on an empty list.
+     */
+    canRedownload: Boolean = true,
+    // <-- AM (REDOWNLOAD)
     modifier: Modifier = Modifier,
 ) {
+    // AM (TRASH): ahead of the state, because a trashed copy reports itself as
+    // not downloaded - that is what being in the trash means - and would
+    // otherwise draw as an ordinary "download this".
+    if (trashed) {
+        TrashedIndicator(
+            enabled = enabled,
+            modifier = modifier,
+            onClick = onClick,
+            fileSize = fileSize,
+            // AM (REDOWNLOAD)
+            canRedownload = canRedownload,
+        )
+        return
+    }
+
     when (val downloadState = downloadStateProvider()) {
         Download.State.NOT_DOWNLOADED -> NotDownloadedIndicator(
             enabled = enabled,
             modifier = modifier,
             onClick = onClick,
+            // AM (REDOWNLOAD)
+            canRedownload = canRedownload,
         )
         Download.State.QUEUE, Download.State.DOWNLOADING -> DownloadingIndicator(
             enabled = enabled,
@@ -84,6 +134,8 @@ fun EpisodeDownloadIndicator(
             // AM (FILE_SIZE) -->
             fileSize = fileSize,
             // <-- AM (FILE_SIZE)
+            // AM (REDOWNLOAD)
+            canRedownload = canRedownload,
         )
         Download.State.ERROR -> ErrorIndicator(
             enabled = enabled,
@@ -98,6 +150,8 @@ private fun NotDownloadedIndicator(
     enabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: (EpisodeDownloadAction) -> Unit,
+    // AM (REDOWNLOAD)
+    canRedownload: Boolean = true,
 ) {
     Box(
         modifier = modifier
@@ -106,7 +160,7 @@ private fun NotDownloadedIndicator(
                 enabled = enabled,
                 hapticFeedback = LocalHapticFeedback.current,
                 // AY -->
-                onLongClick = { onClick(EpisodeDownloadAction.SHOW_QUALITIES) },
+                onLongClick = { if (canRedownload) onClick(EpisodeDownloadAction.SHOW_QUALITIES) },
                 // <-- AY
                 onClick = { onClick(EpisodeDownloadAction.START) },
             )
@@ -210,6 +264,8 @@ private fun DownloadedIndicator(
     // AM (FILE_SIZE) -->
     fileSize: Long?,
     // <-- AM (FILE_SIZE)
+    // AM (REDOWNLOAD)
+    canRedownload: Boolean = true,
 ) {
     var isMenuExpanded by remember { mutableStateOf(false) }
 
@@ -231,7 +287,12 @@ private fun DownloadedIndicator(
             .commonClickable(
                 enabled = enabled,
                 hapticFeedback = LocalHapticFeedback.current,
-                onLongClick = { isMenuExpanded = true },
+                // AM (REDOWNLOAD): the same hold that offers the qualities for
+                // something not downloaded yet. Having it is the only way to
+                // get a different quality of an episode you already have -
+                // before this the answer was to delete it and download again,
+                // which gives the file up before knowing the new one arrives.
+                onLongClick = { if (canRedownload) onClick(EpisodeDownloadAction.SHOW_QUALITIES) },
                 onClick = { isMenuExpanded = true },
             ),
         contentAlignment = Alignment.Center,
@@ -253,6 +314,77 @@ private fun DownloadedIndicator(
         }
     }
 }
+
+// AM (TRASH) -->
+/**
+ * A copy that is in the trash.
+ *
+ * The download glyph again rather than a bin or a restore arrow: what the row
+ * is saying is that the episode is still here and still one tap from being
+ * usable, and the colour is what says the tap means something different. A bin
+ * would read as "delete this", which is the opposite of what clicking it does.
+ */
+@Composable
+private fun TrashedIndicator(
+    enabled: Boolean,
+    onClick: (EpisodeDownloadAction) -> Unit,
+    fileSize: Long?,
+    // AM (REDOWNLOAD)
+    canRedownload: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var isMenuExpanded by remember { mutableStateOf(false) }
+
+    // AM (FILE_SIZE): still worth showing - space the trash is holding is the
+    // reason to go and empty it.
+    if (fileSize != null) {
+        Text(
+            text = formatFileSize(fileSize),
+            maxLines = 1,
+            style = MaterialTheme.typography.bodyMedium
+                .copy(color = MaterialTheme.colorScheme.primary, fontSize = 12.sp),
+            modifier = Modifier.padding(all = 10.dp),
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .size(IconButtonTokens.StateLayerSize)
+            .commonClickable(
+                enabled = enabled,
+                hapticFeedback = LocalHapticFeedback.current,
+                // AM (REDOWNLOAD): a trashed copy can be replaced by a better
+                // one the same way a live copy can.
+                onLongClick = { if (canRedownload) onClick(EpisodeDownloadAction.SHOW_QUALITIES) },
+                onClick = { isMenuExpanded = true },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_download_episode_24dp),
+            contentDescription = stringResource(AMMR.strings.am_label_trash),
+            modifier = Modifier.size(IndicatorSize),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
+            DropdownMenuItem(
+                text = { Text(text = stringResource(AMMR.strings.am_action_restore)) },
+                onClick = {
+                    onClick(EpisodeDownloadAction.RESTORE)
+                    isMenuExpanded = false
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(text = stringResource(AMMR.strings.am_action_delete_permanently)) },
+                onClick = {
+                    onClick(EpisodeDownloadAction.DELETE_PERMANENTLY)
+                    isMenuExpanded = false
+                },
+            )
+        }
+    }
+}
+// <-- AM (TRASH)
 
 // AM (FILE_SIZE) -->
 private fun formatFileSize(fileSize: Long): String {

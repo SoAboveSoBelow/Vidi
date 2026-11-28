@@ -52,20 +52,67 @@ class CategoryViewModel(
 
     private val dialog = MutableStateFlow<CategoryDialog?>(null)
 
+    // AM (DEFAULT_CATEGORIES)
+    private val defaultMode = MutableStateFlow(false)
+
+    /**
+     * AM (DEFAULT_CATEGORIES): the screen's own modal state, combined
+     * separately - combine is typed only up to five flows, and this screen is
+     * past that now. Grouping the three that describe what the screen is
+     * currently doing keeps the outer combine's arguments meaningful.
+     */
+    private val screenMode = combine(
+        dialog,
+        defaultMode,
+        libraryPreferences.defaultCategories.changes(),
+    ) { dialog, defaultMode, defaultIds ->
+        ScreenMode(
+            dialog = dialog,
+            defaultMode = defaultMode,
+            defaultCategoryIds = defaultIds.mapNotNullTo(mutableSetOf(), String::toLongOrNull),
+        )
+    }
+
     val state: StateFlow<CategoryScreenState> = combine(
         // AY -->
         libraryPreferences.hideHiddenCategoriesSettings.changes(),
         getVisibleCategories.subscribe(),
         // <-- AY
         getCategories.subscribe(),
-        dialog,
-    ) { hideHidden, visible, categories, dialog ->
+        screenMode,
+    ) { hideHidden, visible, categories, mode ->
         CategoryScreenState.Success(
             categories = (if (hideHidden) visible else categories).filterNot(Category::isSystemCategory),
-            dialog = dialog,
+            dialog = mode.dialog,
+            // AM (DEFAULT_CATEGORIES) -->
+            defaultMode = mode.defaultMode,
+            defaultCategoryIds = mode.defaultCategoryIds,
+            // <-- AM (DEFAULT_CATEGORIES)
         )
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), CategoryScreenState.Loading)
+
+    // AM (DEFAULT_CATEGORIES) -->
+    fun toggleDefaultMode() {
+        defaultMode.update { !it }
+    }
+
+    /**
+     * Adds or removes [category] from the default selection.
+     *
+     * Written straight through to the preference rather than held as pending
+     * state with a confirm button: there is nothing to validate, any number of
+     * categories is a legal answer including none, and the ticks the user is
+     * looking at are then the stored value rather than a copy of it.
+     */
+    fun toggleDefaultCategory(category: Category) {
+        val id = category.id.toString()
+        val current = libraryPreferences.defaultCategories.get()
+        libraryPreferences.defaultCategories.set(
+            if (id in current) current - id else current + id,
+        )
+    }
+    // <-- AM (DEFAULT_CATEGORIES)
 
     fun createCategory(name: String) {
         viewModelScope.launch {
@@ -125,6 +172,13 @@ class CategoryViewModel(
     }
 }
 
+// AM (DEFAULT_CATEGORIES)
+private data class ScreenMode(
+    val dialog: CategoryDialog?,
+    val defaultMode: Boolean,
+    val defaultCategoryIds: Set<Long>,
+)
+
 sealed interface CategoryDialog {
     data object Create : CategoryDialog
     data class Rename(val category: Category) : CategoryDialog
@@ -145,6 +199,11 @@ sealed interface CategoryScreenState {
     data class Success(
         val categories: List<Category>,
         val dialog: CategoryDialog? = null,
+        // AM (DEFAULT_CATEGORIES) -->
+        /** Whether the list is currently picking the default categories. */
+        val defaultMode: Boolean = false,
+        val defaultCategoryIds: Set<Long> = emptySet(),
+        // <-- AM (DEFAULT_CATEGORIES)
     ) : CategoryScreenState {
 
         val isEmpty: Boolean

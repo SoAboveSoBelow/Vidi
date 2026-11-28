@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import animiru.domain.download.repository.PlannedDownloadRepository
+// AM (REDOWNLOAD)
+import animiru.domain.trash.service.TrashIndex
 import aniyomi.core.common.torrent.TorrentPreferences
 import aniyomi.core.common.torrent.TorrentServerApi
 import aniyomi.core.common.torrent.TorrentServerUtils
@@ -31,6 +33,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
+// AM (REDOWNLOAD)
+import eu.kanade.tachiyomi.data.trash.TrashManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateNotifier
 import eu.kanade.tachiyomi.data.media.MediaCache
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
@@ -122,6 +126,8 @@ class Downloader(
     // AM (PLANNED_DOWNLOADS) -->
     private val plannedDownloadRepository: PlannedDownloadRepository,
     // <-- AM (PLANNED_DOWNLOADS)
+    // AM (REDOWNLOAD)
+    private val trashManager: TrashManager,
 ) {
 
     /**
@@ -388,6 +394,8 @@ class Downloader(
         // <-- AY
         // AM (LOCAL_SOURCE_DOWNLOAD)
         localSourceTarget: LocalSourceTarget? = null,
+        // AM (REDOWNLOAD)
+        replaceExisting: Boolean = false,
     ) {
         if (episodes.isEmpty()) return
 
@@ -400,7 +408,11 @@ class Downloader(
             // is headed for. A library download already present says nothing
             // about whether the local source holds the same video, and the two
             // are allowed to coexist - they answer different questions.
-            .filter { !alreadyDownloaded(it, anime, source, localSourceTarget) }
+            // AM (REDOWNLOAD): unless replacing it is the point. The copy on
+            // disk is what the user is trying to get rid of, so treating it as
+            // a reason to refuse makes the only way to re-download something
+            // deleting it first and hoping the new one arrives.
+            .filter { replaceExisting || !alreadyDownloaded(it, anime, source, localSourceTarget) }
             // <-- AM (CUSTOM_INFORMATION)
             // Add episodes to queue from the start.
             .sortedByDescending { it.sourceOrder }
@@ -412,7 +424,8 @@ class Downloader(
                 queueState.value.none { it.episode.id == episode.id && it.localSourceTarget == localSourceTarget }
             }
             // Create a download for each one.
-            .map { Download(source, anime, it, changeDownloader, video, localSourceTarget) }
+            // AM (REDOWNLOAD)
+            .map { Download(source, anime, it, changeDownloader, video, localSourceTarget, replaceExisting) }
             .toList()
 
         if (episodesToQueue.isNotEmpty()) {
@@ -547,6 +560,29 @@ class Downloader(
             // AY -->
             tmpDir.findFile("${filename}_tmp.mkv")?.delete()
             // <-- AY
+
+            // AM (REDOWNLOAD) -->
+            // The last moment the old copy can be given up: the new files are
+            // complete and verified, and the next statement takes the name off
+            // it. Anything that went wrong before here - a failed fetch, a
+            // cancelled download, the process dying - left it untouched, which
+            // is the whole point of doing this here rather than at queue time.
+            if (download.replaceExisting && download.localSourceTarget == null) {
+                animeDir.findFile(episodeDirname)?.let { existing ->
+                    trashManager.supersede(
+                        path = TrashIndex.downloadPath(
+                            provider.getSourceDirName(download.source),
+                            // AM (CUSTOM_INFORMATION)
+                            provider.getAnimeDirName(download.anime.ogTitle),
+                            episodeDirname,
+                        ),
+                        existing = existing,
+                        anime = download.anime,
+                        episode = download.episode,
+                    )
+                }
+            }
+            // <-- AM (REDOWNLOAD)
 
             tmpDir.renameTo(episodeDirname)
 

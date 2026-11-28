@@ -25,12 +25,10 @@ class DeleteCategory(
 
         val orderedIds = categoryRepository.getAll().map { it.id }
 
-        val defaultCategory = libraryPreferences.defaultCategory.get()
-        if (defaultCategory == categoryId.toInt()) {
-            libraryPreferences.defaultCategory.delete()
-        }
-
         val categoryPreferences = listOf(
+            // AM (DEFAULT_CATEGORIES): one of the id sets swept below now,
+            // rather than a single id compared on its own.
+            libraryPreferences.defaultCategories,
             libraryPreferences.updateCategories,
             libraryPreferences.updateCategoriesExclude,
             downloadPreferences.removeExcludeCategories,

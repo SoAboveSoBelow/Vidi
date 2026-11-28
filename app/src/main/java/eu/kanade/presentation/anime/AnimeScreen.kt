@@ -2360,7 +2360,13 @@ private fun LazyGridScope.sharedEpisodeItems(
                     // AY -->
                     isAnyEpisodeSelected = isAnyEpisodeSelected,
                     // <-- AY
-                    downloadIndicatorEnabled = !isAnyEpisodeSelected && !anime.isLocal(),
+                    // AM (TRASH): a local entry's indicator is live now. It was
+                    // disabled because its only action is Delete and deleting a
+                    // local episode was not something the app did - the file is
+                    // the episode, and there was no way back from removing it.
+                    // Deletion goes through the trash, so the indicator does
+                    // for a local episode what it does for a downloaded one.
+                    downloadIndicatorEnabled = !isAnyEpisodeSelected,
                     downloadStateProvider = { item.downloadState },
                     downloadProgressProvider = { item.downloadProgress },
                     episodeSwipeStartAction = episodeSwipeStartAction,
@@ -2431,6 +2437,12 @@ private fun LazyGridScope.sharedEpisodeItems(
                     // AM (FILE_SIZE) -->
                     fileSize = fileSizeAsync,
                     // <-- AM (FILE_SIZE)
+                    // AM (TRASH)
+                    trashed = item.trashed,
+                    // AM (REDOWNLOAD): a local entry's file came off the
+                    // device, so there is no hoster to pick another quality
+                    // from and holding the indicator offers nothing.
+                    canRedownload = !anime.isLocal(),
                     // AM (MINIMAL_EPISODE_LIST) -->
                     // AM (EPISODE_VIEW_MODE) -->
                     minimalView = anime.showPreviews(),

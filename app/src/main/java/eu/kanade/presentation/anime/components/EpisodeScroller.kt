@@ -3,6 +3,8 @@ package eu.kanade.presentation.anime.components
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
+import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
@@ -97,6 +99,7 @@ class EpisodeScrollerState internal constructor(
     /** The card being looked at, as an index into the episode items. */
     internal var activeIndex by mutableIntStateOf(-1)
 
+
     /**
      * AM (MERGED_SOURCES): the source a card's own episode comes from, which
      * on a merged entry is the child's rather than the entry's. The hoster and
@@ -148,6 +151,10 @@ fun rememberEpisodeScrollerState(
     val playback = rememberScrollerPlayback(
         source = source.takeIf { enabled },
         feedKey = ScrollerSession.FeedKey.Entry(anime.id).takeIf { enabled },
+        // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING): this feed has the entry screen
+        // above it, so it starts paused rather than starting played and being
+        // corrected once the layout reports.
+        feedIsWholeScreen = false,
     )
     val speed = rememberScrollSpeedTracker(gridState)
     val context = LocalContext.current
@@ -196,6 +203,54 @@ fun EpisodeScrollerActiveCardEffect(
     items: List<EpisodeList.Item>,
 ) {
     val currentItems by rememberUpdatedState(items)
+
+    // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING) -->
+    // How much of the screen the entry's header is taking, which is what
+    // decides whether anything plays: over half the screen is header and the
+    // feed stays paused, under it and the card being looked at plays.
+    //
+    // Keyed off the header rather than off the video, because the header is
+    // what the question is about - the user is reading the entry, and a card
+    // playing under the description is the entry playing itself at them. The
+    // header is contiguous above the first card, so the pixels of it on screen
+    // are simply where that card starts: no scanning, no per-card coverage,
+    // one subtraction against the viewport.
+    //
+    // It gates playback only, through the same place a feed behind another
+    // screen is paused (ScrollerPlaybackState.setFeedInViewport). The active
+    // card below still tracks the viewport exactly as the browse feed's does,
+    // because that is what the load window is centred on: the cards at the top
+    // of the feed load and sit paused on their first frame while the user
+    // reads, and the one scrolled to is already up when they get there.
+    LaunchedEffect(state, gridState) {
+        snapshotFlow {
+            val layoutInfo = gridState.layoutInfo
+            val viewport = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+            val feedStart = gridIndexOffset(gridState, currentItems)
+            val firstCard = layoutInfo.visibleItemsInfo.firstOrNull { it.index == feedStart }
+            when {
+                // The header's pixels on screen are where the first card
+                // starts, clamped at the viewport's top edge.
+                firstCard != null -> {
+                    val headerOnScreen = (firstCard.offset.y - layoutInfo.viewportStartOffset)
+                        .coerceAtLeast(0)
+                    headerOnScreen.toFloat() / viewport <= MAX_HEADER_SHARE_WHILE_PLAYING
+                }
+                // Scrolled past the first card: the header is behind the user.
+                layoutInfo.visibleItemsInfo.any {
+                    (it.key as? String)?.startsWith(EPISODE_KEY_PREFIX) == true
+                } -> true
+                // Nothing laid out yet. Paused is the answer that cannot be
+                // wrong for a frame, which is the whole point of starting
+                // there - see ScrollerPlaybackState.feedIsWholeScreen.
+                else -> false
+            }
+        }
+            .distinctUntilChanged()
+            .collectLatest { inViewport -> state.playback?.setFeedInViewport(inViewport) }
+    }
+    // <-- AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
+
     LaunchedEffect(state, gridState) {
         snapshotFlow {
             val layoutInfo = gridState.layoutInfo
@@ -204,11 +259,7 @@ fun EpisodeScrollerActiveCardEffect(
                 // Visible pixels, not fraction of the viewport: cards are not
                 // all the same height, and a fraction permanently disadvantages
                 // the short ones however central they are.
-                .maxByOrNull { info ->
-                    val start = info.offset.y.coerceAtLeast(layoutInfo.viewportStartOffset)
-                    val end = (info.offset.y + info.size.height).coerceAtMost(layoutInfo.viewportEndOffset)
-                    (end - start).coerceAtLeast(0)
-                }
+                .maxByOrNull { info -> visibleHeightIn(info, layoutInfo) }
             (dominant?.key as? String)?.removePrefix(EPISODE_KEY_PREFIX)?.toLongOrNull()
         }
             .distinctUntilChanged()
@@ -466,13 +517,20 @@ private fun EpisodeScrollerCard(
                 )
             }
             EpisodeDownloadIndicator(
-                enabled = !isAnyEpisodeSelected && !anime.isLocal(),
+                // AM (TRASH): live for a local entry too - see the episode
+                // list's own indicator.
+                enabled = !isAnyEpisodeSelected,
                 downloadStateProvider = { item.downloadState },
                 downloadProgressProvider = { item.downloadProgress },
                 onClick = { onDownloadEpisode?.invoke(listOf(item), it) },
                 // AM (FILE_SIZE): the indicator draws a size line only when it
                 // is given one, and the card header has no room for it.
                 fileSize = null,
+                // AM (TRASH): the card's copy can be in the trash as much as
+                // the list row's, and the same indicator says so.
+                trashed = item.trashed,
+                // AM (REDOWNLOAD)
+                canRedownload = !card.anime.isLocal(),
             )
         },
         modifier = Modifier
@@ -531,6 +589,18 @@ private const val EPISODE_KEY_PREFIX = "episode-"
 
 /** The same settle and window the browse feed uses - see BrowseSourceScroller. */
 private const val ACTIVE_CARD_SETTLE_MS = 120L
+
+// AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING): how much of the screen the entry's
+// header may take while a card plays. Half, so the feed plays once it is the
+// greater part of what is on screen and not before.
+private const val MAX_HEADER_SHARE_WHILE_PLAYING = 0.5f
+
+/** AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING): [info]'s height inside the viewport. */
+private fun visibleHeightIn(info: LazyGridItemInfo, layoutInfo: LazyGridLayoutInfo): Int {
+    val start = info.offset.y.coerceAtLeast(layoutInfo.viewportStartOffset)
+    val end = (info.offset.y + info.size.height).coerceAtMost(layoutInfo.viewportEndOffset)
+    return (end - start).coerceAtLeast(0)
+}
 private const val WINDOW_BEHIND = 2
 private const val WINDOW_AHEAD = 2
 private const val GEOMETRY_BEHIND = 3

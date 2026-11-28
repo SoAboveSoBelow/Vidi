@@ -1,10 +1,15 @@
 package eu.kanade.tachiyomi.ui.player.components
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -13,6 +18,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+// AM (SHARED_PLAYER_GESTURES)
+import eu.kanade.tachiyomi.ui.player.domain.VideoZoomState
 
 // AM (ENTRY_SCROLLER) -->
 /**
@@ -134,6 +142,19 @@ fun rememberScreenSizePx(): Pair<Float, Float> {
 fun FeedVideoSurfaceBox(
     aspect: Float,
     modifier: Modifier = Modifier,
+    // AM (SHARED_PLAYER_GESTURES) -->
+    /**
+     * The pinch zoom riding on this box's layer, where the surface can be
+     * zoomed - the expanded view. Null everywhere else, which is every card in
+     * a feed: a card is an item in a scrolling list and has no pinch of its
+     * own.
+     *
+     * The zoom rides HERE rather than on mpv, for the reason PlayerScreen does
+     * the same: this box is the video's own shape, so the bars are space
+     * around it that only scaling the box itself can cover. See [VideoZoomState].
+     */
+    zoom: VideoZoomState? = null,
+    // <-- AM (SHARED_PLAYER_GESTURES)
     content: @Composable () -> Unit,
 ) {
     val (screenWidthPx, screenHeightPx) = rememberScreenSizePx()
@@ -142,13 +163,44 @@ fun FeedVideoSurfaceBox(
         contentAlignment = Alignment.Center,
     ) {
         val density = LocalDensity.current
+        val containerWidthPx = with(density) { maxWidth.toPx() }
+        val containerHeightPx = with(density) { maxHeight.toPx() }
         val geometry = feedPinnedSurfaceGeometry(
             aspect = aspect,
             screenWidthPx = screenWidthPx,
             screenHeightPx = screenHeightPx,
-            containerWidthPx = with(density) { maxWidth.toPx() },
-            containerHeightPx = with(density) { maxHeight.toPx() },
+            containerWidthPx = containerWidthPx,
+            containerHeightPx = containerHeightPx,
         )
+
+        // AM (SHARED_PLAYER_GESTURES) -->
+        if (zoom != null) {
+            // How much of the container the fitted video covers, which is what
+            // the pan limits and the zoom-to-fill detent are built on.
+            LaunchedEffect(geometry, containerWidthPx, containerHeightPx) {
+                zoom.setVideoCoverage(
+                    coverX = geometry.widthPx * geometry.fitScale / containerWidthPx,
+                    coverY = geometry.heightPx * geometry.fitScale / containerHeightPx,
+                )
+            }
+            val settleToken by zoom.settleToken.collectAsState()
+            LaunchedEffect(settleToken) {
+                val target = zoom.settleTarget ?: return@LaunchedEffect
+                val fromZoom = zoom.layerZoom
+                val fromPanX = zoom.layerPanX
+                val fromPanY = zoom.layerPanY
+                animate(0f, 1f, animationSpec = tween(ZOOM_SETTLE_MS)) { t, _ ->
+                    zoom.setLayerTransform(
+                        zoom = lerp(fromZoom, target.first, t),
+                        panX = lerp(fromPanX, target.second, t),
+                        panY = lerp(fromPanY, target.third, t),
+                    )
+                }
+                zoom.onZoomSettled()
+            }
+        }
+        // <-- AM (SHARED_PLAYER_GESTURES)
+
         Box(
             modifier = Modifier
                 // requiredSize, not size: size is clamped by the incoming
@@ -159,12 +211,24 @@ fun FeedVideoSurfaceBox(
                     height = with(density) { geometry.heightPx.toDp() },
                 )
                 .graphicsLayer {
-                    scaleX = geometry.fitScale
-                    scaleY = geometry.fitScale
+                    // AM (SHARED_PLAYER_GESTURES): the zoom is read HERE, inside
+                    // the layer block, so it is a draw-phase read - a pinch frame
+                    // invalidates the layer and recomposes nothing. Pan is in
+                    // container-relative units and converts here, where the
+                    // container's px size is known.
+                    val factor = geometry.fitScale * (zoom?.layerZoom ?: 1f)
+                    scaleX = factor
+                    scaleY = factor
+                    translationX = (zoom?.layerPanX ?: 0f) * containerWidthPx
+                    translationY = (zoom?.layerPanY ?: 0f) * containerHeightPx
                 },
         ) {
             content()
         }
     }
 }
+
+// AM (SHARED_PLAYER_GESTURES): the same settle duration PlayerScreen animates
+// its own layer over.
+private const val ZOOM_SETTLE_MS = 180
 // <-- AM (ENTRY_SCROLLER)

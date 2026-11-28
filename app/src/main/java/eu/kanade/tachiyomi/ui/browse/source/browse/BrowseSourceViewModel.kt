@@ -61,6 +61,7 @@ import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeWithEpisodeCount
 import tachiyomi.domain.anime.model.toAnimeUpdate
 import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.category.interactor.GetDefaultCategories
 import tachiyomi.domain.category.interactor.GetVisibleCategories
 import tachiyomi.domain.category.interactor.SetAnimeCategories
 import tachiyomi.domain.category.model.Category
@@ -89,6 +90,8 @@ class BrowseSourceViewModel(
     private val getRemoteAnime: GetRemoteAnime,
     private val getDuplicateLibraryAnime: GetDuplicateLibraryAnime,
     private val getCategories: GetCategories,
+    // AM (DEFAULT_CATEGORIES)
+    private val getDefaultCategories: GetDefaultCategories,
     // AM (BROWSE_SELECTION) -->
     private val getVisibleCategories: GetVisibleCategories,
     private val getCategorySelection: GetCategorySelection,
@@ -482,19 +485,19 @@ class BrowseSourceViewModel(
     fun addFavorite(anime: Anime) {
         viewModelScope.launch {
             val categories = getCategories()
-            val defaultCategoryId = libraryPreferences.defaultCategory.get()
-            val defaultCategory = categories.find { it.id == defaultCategoryId.toLong() }
+            // AM (DEFAULT_CATEGORIES)
+            val defaultCategories = getDefaultCategories.resolve(categories)
 
             when {
-                // Default category set
-                defaultCategory != null -> {
-                    moveAnimeToCategories(anime, defaultCategory)
+                // Default categories set
+                defaultCategories.isNotEmpty() -> {
+                    moveAnimeToCategories(anime, *defaultCategories.toTypedArray())
 
                     changeAnimeFavorite(anime)
                 }
 
-                // Automatic 'Default' or no categories
-                defaultCategoryId == 0 || categories.isEmpty() -> {
+                // Nothing to choose from
+                categories.isEmpty() -> {
                     moveAnimeToCategories(anime)
 
                     changeAnimeFavorite(anime)

@@ -16,6 +16,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.PlayArrow
+// AM (TRASH)
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -127,6 +129,22 @@ object DownloadQueueScreen : Screen() {
                     },
                     navigateUp = navigator::pop,
                     actions = {
+                        // AM (TRASH): always here, on both tabs. It is a way in
+                        // to another screen rather than an action on the list
+                        // underneath it, so it does not come and go with what
+                        // that list happens to hold - and an empty trash is
+                        // exactly when someone checks whether something they
+                        // deleted is still recoverable.
+                        AppBarActions(
+                            listOf(
+                                AppBar.Action(
+                                    title = stringResource(AMMR.strings.am_label_trash),
+                                    icon = Icons.Outlined.Delete,
+                                    onClick = { navigator.push(TrashScreen) },
+                                ),
+                            ),
+                        )
+
                         // AM (PLANNED_DOWNLOADS): sorting is a queue concept - the
                         // hold list has no order being worked through.
                         if (onQueueTab && downloadList.isNotEmpty()) {

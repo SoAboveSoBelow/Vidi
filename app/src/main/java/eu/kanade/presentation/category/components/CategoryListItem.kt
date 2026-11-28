@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,13 +34,22 @@ fun ReorderableCollectionItemScope.CategoryListItem(
     onHide: () -> Unit,
     // <-- AY
     onDelete: () -> Unit,
+    // AM (DEFAULT_CATEGORIES) -->
+    defaultMode: Boolean,
+    isDefault: Boolean,
+    onToggleDefault: () -> Unit,
+    // <-- AM (DEFAULT_CATEGORIES)
     modifier: Modifier = Modifier,
 ) {
     ElevatedCard(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onRename)
+                // AM (DEFAULT_CATEGORIES): while picking defaults the whole row
+                // is the tick, so the checkbox is a target rather than the only
+                // one - the rename it would otherwise open is unreachable in
+                // this mode anyway.
+                .clickable(onClick = if (defaultMode) onToggleDefault else onRename)
                 .padding(vertical = MaterialTheme.padding.small)
                 .padding(
                     start = MaterialTheme.padding.small,
@@ -58,32 +68,41 @@ fun ReorderableCollectionItemScope.CategoryListItem(
                 text = category.name,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onRename) {
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = stringResource(MR.strings.action_rename_category),
+            // AM (DEFAULT_CATEGORIES) -->
+            if (defaultMode) {
+                Checkbox(
+                    checked = isDefault,
+                    onCheckedChange = { onToggleDefault() },
                 )
-            }
-            // AY -->
-            IconButton(
-                onClick = onHide,
-                content = {
+            } else {
+                // <-- AM (DEFAULT_CATEGORIES)
+                IconButton(onClick = onRename) {
                     Icon(
-                        imageVector = if (category.hidden) {
-                            Icons.Outlined.Visibility
-                        } else {
-                            Icons.Outlined.VisibilityOff
-                        },
-                        contentDescription = stringResource(AYMR.strings.action_hide),
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = stringResource(MR.strings.action_rename_category),
                     )
-                },
-            )
-            // <-- AY
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = stringResource(MR.strings.action_delete),
+                }
+                // AY -->
+                IconButton(
+                    onClick = onHide,
+                    content = {
+                        Icon(
+                            imageVector = if (category.hidden) {
+                                Icons.Outlined.Visibility
+                            } else {
+                                Icons.Outlined.VisibilityOff
+                            },
+                            contentDescription = stringResource(AYMR.strings.action_hide),
+                        )
+                    },
                 )
+                // <-- AY
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(MR.strings.action_delete),
+                    )
+                }
             }
         }
     }

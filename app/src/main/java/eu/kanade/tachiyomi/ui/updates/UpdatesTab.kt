@@ -14,6 +14,8 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.anime.EpisodeOptionsDialogScreen
 import eu.kanade.presentation.components.NavigatorAdaptiveSheet
+// AM (TRASH)
+import eu.kanade.presentation.more.download.TrashConfirmDeleteDialog
 import eu.kanade.presentation.updates.UpdateScreen
 import eu.kanade.presentation.updates.UpdatesDeleteConfirmationDialog
 import eu.kanade.presentation.updates.UpdatesFilterDialog
@@ -64,6 +66,14 @@ fun AnimeUpdatesHalfTab(
                 onConfirm = { viewModel.deleteEpisodes(dialog.toDelete) },
             )
         }
+        // AM (TRASH)
+        is UpdatesViewModel.Dialog.ConfirmPurge -> {
+            TrashConfirmDeleteDialog(
+                name = dialog.item.update.episodeName,
+                onConfirm = { viewModel.purgeTrashedEpisode(dialog.item) },
+                onDismissRequest = onDismissDialog,
+            )
+        }
         is UpdatesViewModel.Dialog.FilterSheet -> {
             UpdatesFilterDialog(
                 onDismissRequest = onDismissDialog,
@@ -79,6 +89,8 @@ fun AnimeUpdatesHalfTab(
                     episodeId = dialog.episodeId,
                     animeId = dialog.animeId,
                     sourceId = dialog.sourceId,
+                    // AM (REDOWNLOAD)
+                    replaceExisting = dialog.replaceExisting,
                 ),
                 onDismissRequest = onDismissDialog,
             )

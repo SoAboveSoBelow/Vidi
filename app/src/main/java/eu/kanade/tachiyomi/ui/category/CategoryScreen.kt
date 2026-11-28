@@ -44,6 +44,10 @@ class CategoryScreen : Screen() {
             onClickHide = viewModel::hideCategory,
             // <-- AY
             onChangeOrder = viewModel::changeOrder,
+            // AM (DEFAULT_CATEGORIES) -->
+            onClickDefaultMode = viewModel::toggleDefaultMode,
+            onToggleDefault = viewModel::toggleDefaultCategory,
+            // <-- AM (DEFAULT_CATEGORIES)
             navigateUp = navigator::pop,
         )
 

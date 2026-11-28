@@ -50,6 +50,7 @@ import tachiyomi.domain.anime.interactor.GetDuplicateLibraryAnime
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeWithEpisodeCount
 import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.category.interactor.GetDefaultCategories
 import tachiyomi.domain.category.interactor.SetAnimeCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.episode.model.Episode
@@ -69,6 +70,8 @@ import kotlin.time.Duration.Companion.seconds
 class HistoryViewModel(
     private val addTracks: AddTracks,
     private val getCategories: GetCategories,
+    // AM (DEFAULT_CATEGORIES)
+    private val getDefaultCategories: GetDefaultCategories,
     private val getDuplicateLibraryAnime: GetDuplicateLibraryAnime,
     private val getHistory: GetHistory,
     private val getAnime: GetAnime,
@@ -404,19 +407,19 @@ class HistoryViewModel(
         viewModelScope.launchIO {
             // Move to default category if applicable
             val categories = getCategories()
-            val defaultCategoryId = libraryPreferences.defaultCategory.get().toLong()
-            val defaultCategory = categories.find { it.id == defaultCategoryId }
+            // AM (DEFAULT_CATEGORIES)
+            val defaultCategories = getDefaultCategories.resolve(categories)
 
             when {
-                // Default category set
-                defaultCategory != null -> {
+                // Default categories set
+                defaultCategories.isNotEmpty() -> {
                     val result = updateAnime.awaitUpdateFavorite(anime.id, true)
                     if (!result) return@launchIO
-                    moveAnimeToCategory(anime.id, defaultCategory)
+                    moveAnimeToCategory(anime.id, defaultCategories.map { it.id })
                 }
 
-                // Automatic 'Default' or no categories
-                defaultCategoryId == 0L || categories.isEmpty() -> {
+                // Nothing to choose from
+                categories.isEmpty() -> {
                     val result = updateAnime.awaitUpdateFavorite(anime.id, true)
                     if (!result) return@launchIO
                     moveAnimeToCategory(anime.id, null)

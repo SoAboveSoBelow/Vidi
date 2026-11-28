@@ -100,6 +100,9 @@ class EpisodeOptionsDialogScreen(
     private val episodeId: Long,
     private val animeId: Long,
     private val sourceId: Long,
+    // AM (REDOWNLOAD)
+    /** Opened on a copy that already exists - see Download.replaceExisting. */
+    private val replaceExisting: Boolean = false,
 ) : Screen {
 
     @Composable
@@ -118,6 +121,8 @@ class EpisodeOptionsDialogScreen(
 
         EpisodeOptionsDialog(
             useExternalDownloader = useExternalDownloader,
+            // AM (REDOWNLOAD)
+            replaceExisting = replaceExisting,
             episodeTitle = episodeTitle,
             episode = episode,
             anime = anime,
@@ -408,6 +413,8 @@ class EpisodeOptionsDialogViewModel(
 @Composable
 fun EpisodeOptionsDialog(
     useExternalDownloader: Boolean,
+    // AM (REDOWNLOAD)
+    replaceExisting: Boolean,
     episodeTitle: String,
     episode: Episode?,
     anime: Anime?,
@@ -464,6 +471,8 @@ fun EpisodeOptionsDialog(
             if (!hosterStateList.isNullOrEmpty()) {
                 VideoList(
                     useExternalDownloader = useExternalDownloader,
+                    // AM (REDOWNLOAD)
+                    replaceExisting = replaceExisting,
                     episode = episode,
                     anime = anime,
                     showAllQualities = showAllQualities,
@@ -486,6 +495,8 @@ fun EpisodeOptionsDialog(
 @Composable
 private fun VideoList(
     useExternalDownloader: Boolean,
+    // AM (REDOWNLOAD)
+    replaceExisting: Boolean,
     episode: Episode,
     anime: Anime,
     showAllQualities: Boolean,
@@ -525,6 +536,11 @@ private fun VideoList(
                         true,
                         it,
                         currentVideo,
+                        // AM (REDOWNLOAD): opened on a copy that is already
+                        // here, so the queue is told to take the episode
+                        // anyway and the old copy is given up only once this
+                        // one has finished.
+                        replaceExisting = replaceExisting,
                     )
                 }
 

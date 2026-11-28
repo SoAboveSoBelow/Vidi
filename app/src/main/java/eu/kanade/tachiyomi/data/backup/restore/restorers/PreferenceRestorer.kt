@@ -63,15 +63,21 @@ class PreferenceRestorer(
             try {
                 when (value) {
                     is IntPreferenceValue -> {
-                        if (prefs[key] is Int?) {
-                            val newValue = if (key == LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY) {
-                                backupCategoriesById[value.value.toString()]
-                                    ?.let { categoriesByName[it.name]?.id?.toInt() }
-                            } else {
-                                value.value
+                        // AM (DEFAULT_CATEGORIES): a backup taken before the
+                        // default became a set carries one id here. It is
+                        // remapped by name as it always was, then written into
+                        // the set rather than back into the dead int key - so
+                        // an old backup still restores the default it held.
+                        if (key == LibraryPreferences.DEFAULT_CATEGORY_PREF_KEY) {
+                            val id = backupCategoriesById[value.value.toString()]
+                                ?.let { categoriesByName[it.name]?.id?.toString() }
+                            if (id != null) {
+                                val pref = preferenceStore
+                                    .getStringSet(LibraryPreferences.DEFAULT_CATEGORIES_PREF_KEY)
+                                pref += setOf(id)
                             }
-
-                            newValue?.let { preferenceStore.getInt(key).set(it) }
+                        } else if (prefs[key] is Int?) {
+                            preferenceStore.getInt(key).set(value.value)
                         }
                     }
                     is LongPreferenceValue -> {

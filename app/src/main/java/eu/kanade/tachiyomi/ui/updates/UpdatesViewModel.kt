@@ -7,6 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.util.fastFilter
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+// AM (TRASH)
+import animiru.domain.trash.model.TrashedItem
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
@@ -20,6 +22,8 @@ import eu.kanade.presentation.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.updates.UpdatesUiModel
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
+// AM (TRASH)
+import eu.kanade.tachiyomi.data.trash.TrashManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.util.lang.toLocalDate
@@ -47,6 +51,7 @@ import kotlinx.datetime.minus
 import logcat.LogPriority
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.interactor.GetAnime
@@ -70,6 +75,8 @@ class UpdatesViewModel(
     private val context: Context,
     private val sourceManager: SourceManager,
     private val downloadManager: DownloadManager,
+    // AM (TRASH)
+    private val trashManager: TrashManager,
     private val downloadCache: DownloadCache,
     private val updateEpisode: UpdateEpisode,
     private val setSeenStatus: SetSeenStatus,
@@ -236,9 +243,19 @@ class UpdatesViewModel(
                     // <-- AM (CUSTOM_INFORMATION)
                     update.sourceId,
                 )
+                // AM (TRASH)
+                val trashed = trashManager.isDownloadTrashed(
+                    update.episodeName,
+                    update.scanlator,
+                    update.episodeUrl,
+                    // AM (CUSTOM_INFORMATION)
+                    update.ogAnimeTitle,
+                    sourceManager.getOrStub(update.sourceId),
+                )
                 val downloadState = when {
                     activeDownload != null -> activeDownload.status
-                    downloaded -> Download.State.DOWNLOADED
+                    // AM (TRASH)
+                    downloaded && !trashed -> Download.State.DOWNLOADED
                     else -> Download.State.NOT_DOWNLOADED
                 }
                 UpdatesItem(
@@ -248,6 +265,8 @@ class UpdatesViewModel(
                     // AM (FILE_SIZE) -->
                     fileSize = null,
                     // <-- AM (FILE_SIZE)
+                    // AM (TRASH)
+                    trashed = trashed,
                 )
             }
     }
@@ -283,14 +302,54 @@ class UpdatesViewModel(
                 }
                 // AY -->
                 EpisodeDownloadAction.SHOW_QUALITIES -> {
-                    val update = items.singleOrNull()?.update ?: return@launch
-                    showQualitiesDialog(update)
+                    val item = items.singleOrNull() ?: return@launch
+                    // AM (REDOWNLOAD): a copy already here, downloaded or
+                    // trashed, makes what this starts a replacement - same
+                    // rule as the entry screen.
+                    showQualitiesDialog(
+                        update = item.update,
+                        replaceExisting = item.trashed ||
+                            item.downloadStateProvider() == Download.State.DOWNLOADED,
+                    )
                 }
                 // <-- AY
+                // AM (TRASH) -->
+                EpisodeDownloadAction.RESTORE -> {
+                    val item = items.singleOrNull() ?: return@launch
+                    withIOContext { trashRowFor(item)?.let { trashManager.restore(it) } }
+                }
+                EpisodeDownloadAction.DELETE_PERMANENTLY -> {
+                    val item = items.singleOrNull() ?: return@launch
+                    setDialog(Dialog.ConfirmPurge(item))
+                    // The selection is cleared below on every other action; a
+                    // confirmation is still mid-flight, so it keeps its row.
+                    return@launch
+                }
+                // <-- AM (TRASH)
             }
             toggleAllSelection(false)
         }
     }
+
+    // AM (TRASH) -->
+    /** The trash row for [item]'s copy, or null when there is not one. */
+    private suspend fun trashRowFor(item: UpdatesItem): TrashedItem? =
+        trashManager.downloadTrashRowFor(
+            item.update.episodeName,
+            item.update.scanlator,
+            item.update.episodeUrl,
+            // AM (CUSTOM_INFORMATION)
+            item.update.ogAnimeTitle,
+            sourceManager.getOrStub(item.update.sourceId),
+        )
+
+    /** Deletes [item]'s trashed copy for good. Confirmed, because nothing follows it. */
+    fun purgeTrashedEpisode(item: UpdatesItem) {
+        viewModelScope.launchIO {
+            trashRowFor(item)?.let { trashManager.purge(it) }
+        }
+    }
+    // <-- AM (TRASH)
 
     private fun startDownloadingNow(episodeId: Long) {
         downloadManager.startDownloadNow(episodeId)
@@ -393,13 +452,15 @@ class UpdatesViewModel(
     }
 
     // AY -->
-    private fun showQualitiesDialog(update: UpdatesWithRelations) {
+    private fun showQualitiesDialog(update: UpdatesWithRelations, replaceExisting: Boolean = false) {
         setDialog(
             Dialog.ShowQualities(
                 update.episodeName,
                 update.episodeId,
                 update.animeId,
                 update.sourceId,
+                // AM (REDOWNLOAD)
+                replaceExisting = replaceExisting,
             ),
         )
     }
@@ -562,6 +623,9 @@ class UpdatesViewModel(
 
     sealed interface Dialog {
         data class DeleteConfirmation(val toDelete: List<UpdatesItem>) : Dialog
+
+        // AM (TRASH)
+        data class ConfirmPurge(val item: UpdatesItem) : Dialog
         data object FilterSheet : Dialog
 
         // AY -->
@@ -570,6 +634,8 @@ class UpdatesViewModel(
             val episodeId: Long,
             val animeId: Long,
             val sourceId: Long,
+            // AM (REDOWNLOAD)
+            val replaceExisting: Boolean = false,
         ) : Dialog
         // <-- AY
     }
@@ -597,4 +663,7 @@ data class UpdatesItem(
     // AM (FILE_SIZE) -->
     var fileSize: Long?,
     // <-- AM (FILE_SIZE)
+    // AM (TRASH)
+    /** The copy is in the trash - see EpisodeList.Item.trashed. */
+    val trashed: Boolean = false,
 )

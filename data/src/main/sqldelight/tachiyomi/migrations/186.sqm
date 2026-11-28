@@ -1,0 +1,19 @@
+-- AM (TRASH): see data/trashed_items.sq for what a row means and why it has no
+-- foreign keys.
+CREATE TABLE trashed_items(
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    root INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    anime_id INTEGER NOT NULL,
+    episode_id INTEGER,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    thumbnail_url TEXT,
+    size INTEGER NOT NULL,
+    date_trashed INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX trashed_items_root_path_index ON trashed_items(root, path);
+
+CREATE INDEX trashed_items_date_trashed_index ON trashed_items(date_trashed);

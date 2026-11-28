@@ -1,6 +1,7 @@
 package aniyomi.ui.browse.scroller
 
 import android.content.Context
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -29,6 +30,13 @@ import eu.kanade.tachiyomi.data.database.models.Episode as DbEpisode
 import eu.kanade.tachiyomi.ui.player.LibraryProgressStore
 import eu.kanade.tachiyomi.ui.player.PlaybackProgressStore
 import eu.kanade.tachiyomi.ui.player.SessionKey
+// AM (SHARED_PLAYER_GESTURES) -->
+import eu.kanade.tachiyomi.ui.player.PlayerUpdates
+import eu.kanade.tachiyomi.ui.player.components.MAX_BRIGHTNESS
+import eu.kanade.tachiyomi.ui.player.components.MIN_BRIGHTNESS
+import eu.kanade.tachiyomi.ui.player.domain.AudioManager as PlayerAudioManager
+import eu.kanade.tachiyomi.ui.player.domain.VideoZoomState
+// <-- AM (SHARED_PLAYER_GESTURES)
 import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +77,17 @@ import tachiyomi.domain.history.model.HistoryOrigin
  * draws it.
  */
 class ScrollerPlaybackState internal constructor(
+    // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING) -->
+    /**
+     * Whether this feed is the whole of its screen, as a source's listing is.
+     *
+     * The starting value of [feedInViewport], so that an entry's feed is
+     * suppressed from the moment it is built rather than from the moment its
+     * layout first reports - a feed that must not open playing cannot start
+     * out allowed to play and be corrected.
+     */
+    private val feedIsWholeScreen: Boolean,
+    // <-- AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
     private val pool: ScrollerPlayerPool,
     private val resolver: ClipVideoResolver,
     private val detailsFetcher: ScrollerDetailsFetcher,
@@ -263,11 +282,46 @@ class ScrollerPlaybackState internal constructor(
     }
     // <-- AM (A_A_FEED_BEHIND_A_SCREEN_IS_NOT_BEING_WATCHED)
 
+    // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING) -->
+    /**
+     * Whether the feed is what its screen is showing.
+     *
+     * An episode feed is part of an entry screen rather than the whole of it:
+     * the cover, the description and the episode header sit above it, and
+     * while the user is up there the feed is in the same position a feed
+     * behind another screen is - loaded, ready, and not being watched. A card
+     * playing under the description is the entry playing itself at someone
+     * reading it.
+     *
+     * Deliberately NOT a condition on which card is active. The active card is
+     * what the load window is centred on, so suppressing playback by clearing
+     * it would also stop the feed preparing itself, and the card the user
+     * scrolls to would have to resolve and load from nothing at the moment
+     * they arrive. The cards stay loaded and paused on their first frame
+     * exactly as they are in a feed whose screen is in the background, and
+     * come up to speed the instant this turns over.
+     *
+     * The browse feed never sets this, because its feed IS its screen.
+     */
+    private var feedInViewport = feedIsWholeScreen
+
+    fun setFeedInViewport(inViewport: Boolean) {
+        if (feedInViewport == inViewport) return
+        feedInViewport = inViewport
+        applyPlayState()
+    }
+    // <-- AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
+
     /** Exactly one instance plays: the card being looked at, if it is loaded. */
     private fun applyPlayState() {
         // AM (A_A_FEED_BEHIND_A_SCREEN_IS_NOT_BEING_WATCHED): nothing is the
         // active card while the feed is not the screen in front.
-        val active = activeAnimeId.takeIf { screenInFront }
+        // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING): nor while the feed is not what
+        // that screen is showing - unless a card is expanded, which is the
+        // user watching it outright and says nothing about the feed behind.
+        val active = activeAnimeId.takeIf {
+            screenInFront && (fullscreenAnimeId != null || feedInViewport)
+        }
         pool.forEach { id, player ->
             // Mute state before play state: only the active card may hold
             // audio focus, and a non-active card holding it is what paused the
@@ -978,6 +1032,95 @@ class ScrollerPlaybackState internal constructor(
     /** How long the controls wait before hiding, the player's own setting. */
     val controlsTimeToDisappearMs: Int get() = playerPreferences.playerTimeToDisappear.get()
 
+    // AM (SHARED_PLAYER_GESTURES) -->
+    /**
+     * What the expanded view's gestures move, for the half of them that are not
+     * already here.
+     *
+     * Seeking and play/pause were, because the expanded view has had the
+     * player's own controls over the card from the start. The zoom, the volume
+     * and the brightness are what a swipe and a pinch need, and they are kept
+     * here rather than in the composable for the same reason the rest is: the
+     * view is a Dialog that is torn down and rebuilt - a rotation, a step to
+     * the next card - and state inside it would not survive that, so a pinch
+     * would be undone by turning the phone.
+     *
+     * Only the expanded view reads them. A card in the feed is a card in a
+     * list: it scrolls, so a vertical drag on it belongs to the list, and
+     * there is no room on one for a volume slider anyway.
+     */
+    val zoom = VideoZoomState { update -> playerUpdate = update }
+
+    /** The readout the controls put over the video - "1.4x" and the like. */
+    var playerUpdate by mutableStateOf<PlayerUpdates>(PlayerUpdates.None)
+
+    private val audio = PlayerAudioManager(context)
+
+    val maxVolume: Int get() = audio.getMaxVolume()
+
+    var currentVolume by mutableIntStateOf(audio.getVolume())
+        private set
+
+    /**
+     * The expanded view's brightness, as the player stores it:
+     * BRIGHTNESS_OVERRIDE_NONE until a gesture sets one, so until then the
+     * screen is left at whatever the system says.
+     */
+    var currentBrightness by mutableFloatStateOf(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        private set
+
+    var isVolumeSliderShown by mutableStateOf(false)
+        private set
+    var isBrightnessSliderShown by mutableStateOf(false)
+        private set
+
+    /**
+     * What a horizontal drag has moved by: where it started and by how much,
+     * both in seconds, or null when no drag is seeking.
+     *
+     * The controls' own readout - the one that says "+01:20" over the video -
+     * is drawn from this, the same pair the player keeps in its playback data.
+     */
+    var gestureSeekAmount by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+
+    // Named as PlayerViewModel names its own setter for the same value; a
+    // plain setGestureSeekAmount would collide with the property's on the JVM.
+    fun updateGestureSeekAmount(value: Pair<Int, Int>?) {
+        gestureSeekAmount = value
+    }
+
+    fun changeVolumeTo(volume: Int) {
+        val newVolume = volume.coerceIn(0..maxVolume)
+        audio.setVolume(newVolume)
+        currentVolume = newVolume
+    }
+
+    fun changeBrightnessTo(brightness: Float) {
+        currentBrightness = brightness.coerceIn(MIN_BRIGHTNESS, MAX_BRIGHTNESS)
+    }
+
+    fun displayVolumeSlider(show: Boolean) {
+        isVolumeSliderShown = show
+    }
+
+    fun displayBrightnessSlider(show: Boolean) {
+        isBrightnessSliderShown = show
+    }
+
+    /**
+     * Called as the expanded view closes: the sliders and the readout belong to
+     * it, and the zoom is a thing done to one card rather than to the feed.
+     */
+    private fun resetExpandedViewState() {
+        isVolumeSliderShown = false
+        isBrightnessSliderShown = false
+        gestureSeekAmount = null
+        playerUpdate = PlayerUpdates.None
+        zoom.reset()
+    }
+    // <-- AM (SHARED_PLAYER_GESTURES)
+
     /**
      * A single tap, by where it landed.
      *
@@ -1140,6 +1283,8 @@ class ScrollerPlaybackState internal constructor(
         if (fullscreenAnimeId == null) return
         fullscreenAnimeId = null
         isSeeking = false
+        // AM (SHARED_PLAYER_GESTURES)
+        resetExpandedViewState()
         if (controlsForAnimeId == null) stopControlsPoll()
     }
     // <-- AM (BROWSE_SCROLLER_CONTROLS)
@@ -1312,6 +1457,9 @@ fun rememberScrollerPlayback(source: AnimeSource?): ScrollerPlaybackState? =
 fun rememberScrollerPlayback(
     source: AnimeSource?,
     feedKey: ScrollerSession.FeedKey?,
+    // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING): false for a feed with a screen
+    // above it - see ScrollerPlaybackState.feedIsWholeScreen.
+    feedIsWholeScreen: Boolean = true,
 ): ScrollerPlaybackState? {
     // <-- AM (ENTRY_SCROLLER)
     val context = LocalContext.current
@@ -1337,6 +1485,8 @@ fun rememberScrollerPlayback(
                 val graph = context.appGraph
                 val videoOutput = if (graph.decoderPreferences.gpuNext.get()) "gpu-next" else "gpu"
                 ScrollerPlaybackState(
+                    // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
+                    feedIsWholeScreen = feedIsWholeScreen,
                     pool = ScrollerPlayerPool(
                         factory = graph.mpvPlayerFactory,
                         videoOutput = videoOutput,

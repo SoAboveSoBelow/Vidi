@@ -15,7 +15,6 @@ import eu.kanade.presentation.more.storage.StorageScreenState
 import eu.kanade.presentation.more.storage.data.StorageData
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
-import eu.kanade.tachiyomi.util.storage.size
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,9 +35,6 @@ import tachiyomi.domain.category.interactor.GetVisibleCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.source.service.SourceManager
-import tachiyomi.source.local.io.Format
-import tachiyomi.source.local.io.LocalSourceFileSystem
-import tachiyomi.source.local.isLocal
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.seconds
 
@@ -53,7 +49,6 @@ class StorageViewModel(
     private val getVisibleCategories: GetVisibleCategories,
     private val updateAnime: UpdateAnime,
     private val sourceManager: SourceManager,
-    private val sourceFileSystem: LocalSourceFileSystem,
     private val libraryPreferences: LibraryPreferences,
 ) : ViewModel() {
 
@@ -196,26 +191,13 @@ class StorageViewModel(
             .map { it.id }
     }
 
-    private fun getSize(anime: Anime): Long {
-        return if (anime.isLocal()) {
-            sourceFileSystem
-                .getAnimeDirectory(anime.url)
-                ?.size()
-                ?: 0L
-        } else {
-            downloadManager.getDownloadSize(anime)
-        }
-    }
+    // AM (TRASH): both of these had the local branch written out again here,
+    // beside the identical one in the download manager. One copy now, in the
+    // manager, which is also where the trash is subtracted - so content in the
+    // trash stops being counted as the entry's on this screen too.
+    private fun getSize(anime: Anime): Long = downloadManager.getDownloadSize(anime)
 
-    private fun getCount(anime: Anime): Int {
-        return if (anime.isLocal()) {
-            sourceFileSystem
-                .getFilesInAnimeDirectory(anime.url)
-                .count { Format.isSupported(it) }
-        } else {
-            downloadManager.getDownloadCount(anime)
-        }
-    }
+    private fun getCount(anime: Anime): Int = downloadManager.getDownloadCount(anime)
 
     fun setSelectedCategory(category: Category) {
         _selectedCategory.update { category }
@@ -227,14 +209,12 @@ class StorageViewModel(
         viewModelScope.launchNonCancellable {
             skipDownloadChangeFlow.value = true
 
-            if (anime.isLocal()) {
-                sourceFileSystem
-                    .getAnimeDirectory(anime.url)
-                    ?.delete()
-            } else {
-                val source = sourceManager.get(anime.source) ?: return@launchNonCancellable
-                downloadManager.deleteAnime(anime, source)
-            }
+            // AM (TRASH): one path for both kinds now. This used to reach past
+            // the download manager and delete a local entry's directory itself,
+            // which is how local deletion ended up outside everything the rest
+            // of the app does on a deletion - including, now, the trash.
+            val source = sourceManager.getOrStub(anime.source)
+            downloadManager.deleteAnime(anime, source)
 
             if (removeFromLibrary) {
                 updateAnime.awaitUpdateFavorite(storageData.anime.id, false)

@@ -47,6 +47,8 @@ import eu.kanade.presentation.anime.components.SetIntervalDialog
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
 import eu.kanade.presentation.queue.AddToQueueDialog
 import eu.kanade.presentation.components.NavigatorAdaptiveSheet
+// AM (TRASH)
+import eu.kanade.presentation.more.download.TrashConfirmDeleteDialog
 import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsGesturesScreen.SkipIntroLengthDialog
 import eu.kanade.presentation.util.AssistContentScreen
 import eu.kanade.presentation.util.Screen
@@ -89,6 +91,7 @@ import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
+import tachiyomi.domain.source.model.StubSource
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.i18n.stringResource
@@ -399,11 +402,22 @@ class AnimeScreen(
                             episodeId = dialog.episode.id,
                             animeId = dialog.anime.id,
                             sourceId = dialog.source.id,
+                            // AM (REDOWNLOAD)
+                            replaceExisting = dialog.replaceExisting,
                         ),
                         onDismissRequest = onDismissRequest,
                     )
                 }
                 // <-- AY
+                // AM (TRASH) -->
+                is AnimeViewModel.Dialog.ConfirmPurge -> {
+                    TrashConfirmDeleteDialog(
+                        name = dialog.item.episode.name,
+                        onConfirm = { viewModel.purgeTrashedEpisode(dialog.item) },
+                        onDismissRequest = onDismissRequest,
+                    )
+                }
+                // <-- AM (TRASH)
                 // AM (CUSTOM_INFORMATION) -->
                 is AnimeViewModel.Dialog.EditAnimeInfo -> {
                     EditAnimeDialog(
@@ -533,7 +547,15 @@ class AnimeScreen(
             },
             onDownloadEpisode = viewModel::runEpisodeDownloadActions.takeIf {
                 // AY -->
-                !successState.source.isLocalOrStub() && successState.anime.fetchType == FetchType.Episodes
+                // AM (TRASH): local entries have this now. The exclusion was
+                // right while the only action behind it was "download" and
+                // "delete a download", neither of which a local entry has -
+                // but its files are deletable through the same menu now, and
+                // leaving the callback null was why the Delete item in that
+                // menu did nothing at all: the menu is the indicator's own
+                // state, so it opened and had nowhere to send the tap.
+                // A stub source still has nothing to act on.
+                successState.source !is StubSource && successState.anime.fetchType == FetchType.Episodes
                 // <-- AY
             },
             onAddToLibraryClicked = {

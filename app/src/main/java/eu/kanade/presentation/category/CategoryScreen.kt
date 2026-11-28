@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -22,6 +24,7 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import tachiyomi.domain.category.model.Category
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.components.material.topSmallPaddingValues
@@ -39,22 +42,50 @@ fun CategoryScreen(
     // <-- AY
     onClickDelete: (Category) -> Unit,
     onChangeOrder: (Category, Int) -> Unit,
+    // AM (DEFAULT_CATEGORIES) -->
+    onClickDefaultMode: () -> Unit,
+    onToggleDefault: (Category) -> Unit,
+    // <-- AM (DEFAULT_CATEGORIES)
     navigateUp: () -> Unit,
 ) {
     val lazyListState = rememberLazyListState()
     Scaffold(
         topBar = { scrollBehavior ->
             AppBar(
-                title = stringResource(MR.strings.action_edit_categories),
+                // AM (DEFAULT_CATEGORIES): the bar says which of the two things
+                // the list is doing, because the rows look different in each.
+                title = if (state.defaultMode) {
+                    stringResource(AMMR.strings.am_action_select_default_categories)
+                } else {
+                    stringResource(MR.strings.action_edit_categories)
+                },
                 navigateUp = navigateUp,
+                // AM (DEFAULT_CATEGORIES): a labelled button rather than an
+                // icon - "Default" is a word with no obvious glyph, and an
+                // unlabelled one here would be guesswork.
+                actions = {
+                    TextButton(onClick = onClickDefaultMode) {
+                        Text(
+                            text = if (state.defaultMode) {
+                                stringResource(AMMR.strings.am_action_done)
+                            } else {
+                                stringResource(MR.strings.label_default)
+                            },
+                        )
+                    }
+                },
                 scrollBehavior = scrollBehavior,
             )
         },
         floatingActionButton = {
-            CategoryFloatingActionButton(
-                lazyListState = lazyListState,
-                onCreate = onClickCreate,
-            )
+            // AM (DEFAULT_CATEGORIES): creating a category mid-selection would
+            // cover the list with a dialog about something else.
+            if (!state.defaultMode) {
+                CategoryFloatingActionButton(
+                    lazyListState = lazyListState,
+                    onCreate = onClickCreate,
+                )
+            }
         },
     ) { paddingValues ->
         if (state.isEmpty) {
@@ -75,6 +106,11 @@ fun CategoryScreen(
             // <-- AY
             onClickDelete = onClickDelete,
             onChangeOrder = onChangeOrder,
+            // AM (DEFAULT_CATEGORIES) -->
+            defaultMode = state.defaultMode,
+            defaultCategoryIds = state.defaultCategoryIds,
+            onToggleDefault = onToggleDefault,
+            // <-- AM (DEFAULT_CATEGORIES)
         )
     }
 }
@@ -90,6 +126,11 @@ private fun CategoryContent(
     // <-- AY
     onClickDelete: (Category) -> Unit,
     onChangeOrder: (Category, Int) -> Unit,
+    // AM (DEFAULT_CATEGORIES) -->
+    defaultMode: Boolean,
+    defaultCategoryIds: Set<Long>,
+    onToggleDefault: (Category) -> Unit,
+    // <-- AM (DEFAULT_CATEGORIES)
 ) {
     val categoriesState = remember { categories.toMutableStateList() }
     val reorderableState = rememberReorderableLazyListState(lazyListState, paddingValues) { from, to ->
@@ -126,6 +167,11 @@ private fun CategoryContent(
                     onHide = { onClickHide(category) },
                     // <-- AY
                     onDelete = { onClickDelete(category) },
+                    // AM (DEFAULT_CATEGORIES) -->
+                    defaultMode = defaultMode,
+                    isDefault = category.id in defaultCategoryIds,
+                    onToggleDefault = { onToggleDefault(category) },
+                    // <-- AM (DEFAULT_CATEGORIES)
                 )
             }
         }

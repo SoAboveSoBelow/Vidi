@@ -474,4 +474,35 @@
     <!-- AM (A_HISTORY_HAS_A_THRESHOLD) -->
     <string name="am_pref_history_threshold">Viewed threshold</string>
     <string name="am_pref_history_threshold_summary">Watched for %s before it is added to history, in the player and the scroller</string>
+
+    <!-- AM (DEFAULT_CATEGORIES) -->
+    <string name="am_action_select_default_categories">Default categories</string>
+    <string name="am_action_done">Done</string>
+
+    <!-- AM (TRASH) -->
+    <string name="am_label_trash">Trash</string>
+    <string name="am_trash_empty">Nothing has been deleted</string>
+    <string name="am_trash_whole_entry">All content</string>
+    <string name="am_action_restore">Restore</string>
+    <string name="am_action_delete_permanently">Delete permanently</string>
+    <string name="am_action_empty_trash">Empty trash</string>
+    <string name="am_trash_delete_confirm_title">Delete permanently?</string>
+    <string name="am_trash_delete_confirm">%1$s will be deleted from this device. This cannot be undone.</string>
+    <string name="am_trash_delete_all_confirm">Everything in the trash will be deleted from this device. This cannot be undone.</string>
+    <string name="am_trash_restore_failed">Can\'t restore: a newer copy is in its place</string>
+    <string name="am_trash_settings">Trash</string>
+    <string name="am_pref_trash_scope">What deleting keeps</string>
+    <string name="am_trash_scope_all">Everything</string>
+    <string name="am_trash_scope_local">Local content only</string>
+    <string name="am_trash_scope_none">Nothing</string>
+    <string name="am_pref_trash_retention">Delete from trash after</string>
+    <string name="am_trash_retention_1_month">1 month</string>
+    <string name="am_trash_retention_2_weeks">2 weeks</string>
+    <string name="am_trash_retention_1_week">1 week</string>
+    <string name="am_trash_retention_5_days">5 days</string>
+    <string name="am_trash_retention_3_days">3 days</string>
+    <string name="am_trash_retention_1_day">1 day</string>
+    <string name="am_trash_retention_8_hours">8 hours</string>
+    <string name="am_trash_retention_2_hours">2 hours</string>
+    <string name="am_trash_retention_never">Never</string>
 </resources>

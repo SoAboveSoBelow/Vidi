@@ -28,7 +28,6 @@ import eu.kanade.domain.episode.interactor.SetSeenStatus
 import eu.kanade.presentation.anime.DownloadAction
 import eu.kanade.presentation.library.components.LibraryToolbarTitle
 import eu.kanade.tachiyomi.animesource.model.SAnime
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.track.TrackStatus
@@ -911,10 +910,15 @@ class LibraryViewModel(
 
             if (deleteEpisodes) {
                 animes.forEach { anime ->
-                    val source = sourceManager.get(anime.source) as? AnimeHttpSource
-                    if (source != null) {
-                        downloadManager.deleteAnime(anime, source)
-                    }
+                    // AM (TRASH): getOrStub, not `as? AnimeHttpSource`. The cast
+                    // was why a local entry removed from the library kept its
+                    // files: the local source is not an http source, so the null
+                    // branch skipped it silently - the dialog offered to delete
+                    // the content and then did nothing. The download manager is
+                    // what decides how a source's content is deleted, including
+                    // sending it to the trash, so it is the thing that should be
+                    // asked rather than the call site guessing from a type.
+                    downloadManager.deleteAnime(anime, sourceManager.getOrStub(anime.source))
                 }
             }
         }

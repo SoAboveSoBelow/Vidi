@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.download
 import android.content.Context
 import animiru.domain.download.model.PlannedDownloadOrigin
 import animiru.domain.download.repository.PlannedDownloadRepository
+import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
@@ -11,6 +12,9 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
+// AM (TRASH)
+import eu.kanade.tachiyomi.data.trash.TrashManager
+import eu.kanade.tachiyomi.util.storage.size
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.drop
@@ -29,6 +33,8 @@ import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.episode.interactor.GetEpisode
+// AM (TRASH)
+import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.aniyomi.AYMR
@@ -57,6 +63,8 @@ class DownloadManager(
     private val getCategories: GetCategories,
     private val getAnime: GetAnime,
     private val getEpisode: GetEpisode,
+    // AM (TRASH)
+    private val getEpisodesByAnimeId: GetEpisodesByAnimeId,
     private val sourceManager: SourceManager,
     private val downloadPreferences: DownloadPreferences,
     private val downloader: Downloader,
@@ -64,6 +72,8 @@ class DownloadManager(
     // AM (PLANNED_DOWNLOADS) -->
     private val plannedDownloadRepository: PlannedDownloadRepository,
     // <-- AM (PLANNED_DOWNLOADS)
+    // AM (TRASH)
+    private val trashManager: TrashManager,
 ) {
 
     val isRunning: Boolean
@@ -223,10 +233,14 @@ class DownloadManager(
         /** Set to save into the local source - see [LocalSourceTarget]. */
         localSourceTarget: LocalSourceTarget? = null,
         // <-- AM (LOCAL_SOURCE_DOWNLOAD)
+        // AM (REDOWNLOAD)
+        /** Set when this replaces a copy already here - see [Download.replaceExisting]. */
+        replaceExisting: Boolean = false,
     ) {
         // AY -->
         val filteredEpisodes = getEpisodesToDownload(episodes)
-        downloader.queueEpisodes(anime, filteredEpisodes, autoStart, alt, video, localSourceTarget)
+        // AM (REDOWNLOAD)
+        downloader.queueEpisodes(anime, filteredEpisodes, autoStart, alt, video, localSourceTarget, replaceExisting)
         // <-- AY
     }
 
@@ -348,27 +362,42 @@ class DownloadManager(
      */
     // AM (LOCAL_ENTRIES_HAVE_NO_DOWNLOADS) -->
     /**
-     * Whether removing [anime] from the library leaves downloads worth offering
+     * Whether removing [anime] from the library leaves content worth offering
      * to delete.
      *
-     * Deliberately not `getDownloadCount(anime) > 0`, which is what both removal
-     * offers used to ask: for a local entry that count is the number of video
-     * files in the entry's OWN folder (see getDownloadCount below, and the
-     * storage screen, which is what that branch is for). Those files are the
-     * source, not downloads of it, so the offer appeared for every local entry
-     * and accepting it would have deleted the entry's content. A local entry
-     * never has downloads.
+     * The exclusion of local entries that used to be here is gone. It was there
+     * because accepting the offer deleted the entry's own content with no way
+     * back, which made the offer a trap - for a local entry the files ARE the
+     * entry, not downloads of it. With the trash in front of the deletion that
+     * is no longer unrecoverable, so a local entry answers the same question
+     * every other entry answers: is there content here to delete.
+     *
+     * AM (TRASH): what happens to it afterwards is the trash scope's business,
+     * not this method's - a deletion the scope does not catch still deletes.
      */
     fun hasDeletableDownloads(anime: Anime): Boolean {
-        return !anime.isLocal() && getDownloadCount(anime) > 0
+        return getDownloadCount(anime) > 0
     }
     // <-- AM (LOCAL_ENTRIES_HAVE_NO_DOWNLOADS)
+
+    // AM (TRASH)
+    /** Whether [episode]'s copy is in the trash - see [TrashManager.isEpisodeTrashed]. */
+    fun isEpisodeTrashed(episode: Episode, anime: Anime, source: AnimeSource): Boolean =
+        trashManager.isEpisodeTrashed(episode, anime, source)
 
     fun getDownloadCount(anime: Anime): Int {
         return if (anime.isLocal()) {
             // AM (STORAGE_SCREEN) -->
+            // AM (TRASH): a trashed local entry has no content to offer, and a
+            // trashed file of a live one is not part of its count. The files
+            // are still on disk - that is what the trash IS - so this is the
+            // only thing that can tell the difference.
+            if (trashManager.isLocalContentTrashed(anime.url)) return 0
             localSourceFileSystem.getFilesInAnimeDirectory(anime.url)
-                .count { Format.isSupported(it) }
+                .count {
+                    Format.isSupported(it) &&
+                        !trashManager.isLocalContentTrashed("${anime.url}/${it.name}")
+                }
             // <-- AM (STORAGE_SCREEN)
         } else {
             cache.getDownloadCount(anime)
@@ -390,7 +419,18 @@ class DownloadManager(
      * @param anime the anime to check.
      */
     fun getDownloadSize(anime: Anime): Long {
-        return cache.getDownloadSize(anime)
+        // AM (TRASH) -->
+        // The local branch the storage screen used to keep for itself. One
+        // answer to "how much space is this entry using", so the trash is
+        // subtracted in one place rather than in each screen that asks.
+        if (!anime.isLocal()) return cache.getDownloadSize(anime)
+        if (trashManager.isLocalContentTrashed(anime.url)) return 0L
+        val directory = localSourceFileSystem.getAnimeDirectory(anime.url) ?: return 0L
+        val trashed = localSourceFileSystem.getFilesInAnimeDirectory(anime.url)
+            .filter { trashManager.isLocalContentTrashed("${anime.url}/${it.name}") }
+            .sumOf { it.size() }
+        return (directory.size() - trashed).coerceAtLeast(0L)
+        // <-- AM (TRASH)
     }
     // <-- AM (STORAGE_SCREEN)
 
@@ -438,6 +478,30 @@ class DownloadManager(
 
             removeFromDownloadQueue(filteredEpisodes)
 
+            // AM (TRASH) -->
+            // A local entry's episodes are files in its own directory, not
+            // downloads of it, so they are deleted where they live. This branch
+            // is new: it used to be unreachable, because a local entry was
+            // never offered for deletion in the first place.
+            if (anime.isLocal()) {
+                if (trashManager.catches(anime)) {
+                    trashManager.trashLocalFiles(filteredEpisodes, anime)
+                } else {
+                    filteredEpisodes.forEach { findLocalFile(it.url)?.delete() }
+                }
+                return@launchIO
+            }
+
+            // Tagged rather than deleted, and taken out of the cache either
+            // way: what makes content gone as far as the app is concerned is
+            // the cache not holding it, which is also what a restore undoes.
+            if (trashManager.catches(anime)) {
+                trashManager.trashDownloads(filteredEpisodes, anime, source)
+                cache.removeEpisodes(filteredEpisodes, anime)
+                return@launchIO
+            }
+            // <-- AM (TRASH)
+
             val (animeDir, episodeDirs) = provider.findEpisodeDirs(filteredEpisodes, anime, source)
             episodeDirs.forEach { it.delete() }
             cache.removeEpisodes(filteredEpisodes, anime)
@@ -461,6 +525,33 @@ class DownloadManager(
             if (removeQueued) {
                 downloader.removeFromQueue(anime)
             }
+
+            // AM (TRASH) -->
+            // For a local entry the directory IS the entry, so this is where
+            // "delete a local entry" happens - the storage screen used to reach
+            // past this class to do it itself.
+            if (anime.isLocal()) {
+                if (trashManager.catches(anime)) {
+                    trashManager.trashLocalEntry(anime)
+                } else {
+                    localSourceFileSystem.getAnimeDirectory(anime.url)?.delete()
+                }
+                return@launchIO
+            }
+
+            if (trashManager.catches(anime)) {
+                // A row per episode rather than one for the entry's directory.
+                // The entry's own screen has to be able to restore or purge ONE
+                // episode, and a single row covering everything under it would
+                // make both of those act on all of it. trashDownloads resolves
+                // each episode's directory, so episodes that were never
+                // downloaded cost nothing here.
+                trashManager.trashDownloads(getEpisodesByAnimeId.await(anime.id), anime, source)
+                cache.removeAnime(anime)
+                return@launchIO
+            }
+            // <-- AM (TRASH)
+
             // AM (CUSTOM_INFORMATION) -->
             provider.findAnimeDir(anime.ogTitle, source)?.delete()
             // <-- AM (CUSTOM_INFORMATION)
@@ -474,6 +565,22 @@ class DownloadManager(
             }
         }
     }
+
+    // AM (TRASH) -->
+    /**
+     * The file a local episode's url addresses.
+     *
+     * Split at the last separator, the way the app already resolves one (see
+     * DownloadProvider.getEpisodeFileSize): what precedes it addresses the
+     * entry directory in whichever local root owns it - a nested entry inside
+     * an app folder included - and the rest is the file's name in it.
+     */
+    private fun findLocalFile(url: String): UniFile? {
+        val parent = url.substringBeforeLast('/', "")
+        if (parent.isEmpty()) return null
+        return localSourceFileSystem.getAnimeDirectory(parent)?.findFile(url.substringAfterLast('/'))
+    }
+    // <-- AM (TRASH)
 
     private fun removeFromDownloadQueue(episodes: List<Episode>) {
         val wasRunning = downloader.isRunning

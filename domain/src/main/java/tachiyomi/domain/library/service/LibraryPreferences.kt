@@ -150,7 +150,23 @@ class LibraryPreferences(
 
     // region Category
 
-    val defaultCategory: Preference<Int> = preferenceStore.getInt(DEFAULT_CATEGORY_PREF_KEY, -1)
+    // AM (DEFAULT_CATEGORIES) -->
+    /**
+     * The categories an entry is filed under when it is added to the library
+     * without being asked - set on the Edit categories screen rather than in
+     * settings, because that screen is where the categories themselves are.
+     *
+     * A set rather than the single id this used to be, so adding something can
+     * file it in several places at once. Empty - the default - means there is
+     * no answer, so adding asks, which is what the old -1 did; the old 0, "file
+     * it under nothing without asking", has no spelling here, since a set has
+     * only the one empty state and asking is the safer of the two to keep.
+     */
+    val defaultCategories: Preference<Set<String>> = preferenceStore.getStringSet(
+        DEFAULT_CATEGORIES_PREF_KEY,
+        emptySet(),
+    )
+    // <-- AM (DEFAULT_CATEGORIES)
 
     val lastUsedCategory: Preference<Int> = preferenceStore.getInt(Preference.appStateKey("last_used_category"), 0)
 
@@ -501,11 +517,21 @@ class LibraryPreferences(
         const val UNCAPPED_TAG_LIMIT = MAX_TAG_LIMIT + 1
         // <-- AM (TAG_LIMIT)
 
+        /**
+         * AM (DEFAULT_CATEGORIES): the single-id preference [defaultCategories]
+         * replaced. Still named here because two things outlive it: the
+         * migration that reads it once, and a backup taken before the change,
+         * whose value is folded into the new set on restore.
+         */
         const val DEFAULT_CATEGORY_PREF_KEY = "default_category"
+
+        // AM (DEFAULT_CATEGORIES)
+        const val DEFAULT_CATEGORIES_PREF_KEY = "default_categories"
         private const val LIBRARY_UPDATE_CATEGORIES_PREF_KEY = "library_update_categories"
         private const val LIBRARY_UPDATE_CATEGORIES_EXCLUDE_PREF_KEY = "library_update_categories_exclude"
         val categoryPreferenceKeys = setOf(
-            DEFAULT_CATEGORY_PREF_KEY,
+            // AM (DEFAULT_CATEGORIES)
+            DEFAULT_CATEGORIES_PREF_KEY,
             LIBRARY_UPDATE_CATEGORIES_PREF_KEY,
             LIBRARY_UPDATE_CATEGORIES_EXCLUDE_PREF_KEY,
         )

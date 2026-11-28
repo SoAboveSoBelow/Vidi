@@ -22,12 +22,10 @@ class CategoryPreferencesCleanupMigration(
     override suspend fun invoke(migrationContext: MigrationContext): Boolean = withIOContext {
         val allCategories = getCategories.await().map { it.id.toString() }.toSet()
 
-        val defaultCategory = libraryPreferences.defaultCategory.get()
-        if (defaultCategory.toString() !in allCategories) {
-            libraryPreferences.defaultCategory.delete()
-        }
-
         val categoryPreferences = listOf(
+            // AM (DEFAULT_CATEGORIES): a set now, so the same garbage-id sweep
+            // covers it instead of a special case of its own.
+            libraryPreferences.defaultCategories,
             libraryPreferences.updateCategories,
             libraryPreferences.updateCategoriesExclude,
             downloadPreferences.removeExcludeCategories,

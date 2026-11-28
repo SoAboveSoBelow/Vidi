@@ -106,6 +106,10 @@ fun AnimeEpisodeListItem(
     // AM (FILE_SIZE) -->
     fileSize: Long?,
     // <-- AM (FILE_SIZE)
+    // AM (TRASH)
+    trashed: Boolean = false,
+    // AM (REDOWNLOAD)
+    canRedownload: Boolean = true,
     // AM (MINIMAL_EPISODE_LIST) -->
     minimalView: Boolean = false,
     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -205,6 +209,10 @@ fun AnimeEpisodeListItem(
                     // AM (FILE_SIZE) -->
                     fileSize = fileSize,
                     // <-- AM (FILE_SIZE)
+                    // AM (TRASH)
+                    trashed = trashed,
+                    // AM (REDOWNLOAD)
+                    canRedownload = canRedownload,
                     // AM (MINIMAL_EPISODE_LIST) -->
                     minimalView = minimalView,
                     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -251,6 +259,10 @@ fun AnimeEpisodeListItem(
                                     // AM (FILE_SIZE) -->
                                     fileSize = fileSize,
                                     // <-- AM (FILE_SIZE)
+                                    // AM (TRASH)
+                                    trashed = trashed,
+                                    // AM (REDOWNLOAD)
+                                    canRedownload = canRedownload,
                                 )
                             }
                         }
@@ -273,6 +285,10 @@ fun AnimeEpisodeListItem(
                                     // AM (FILE_SIZE) -->
                                     fileSize = fileSize,
                                     // <-- AM (FILE_SIZE)
+                                    // AM (TRASH)
+                                    trashed = trashed,
+                                    // AM (REDOWNLOAD)
+                                    canRedownload = canRedownload,
                                 )
                             }
                         }
@@ -311,6 +327,10 @@ fun AnimeEpisodeListItem(
                                 // AM (FILE_SIZE) -->
                                 fileSize = fileSize,
                                 // <-- AM (FILE_SIZE)
+                                // AM (TRASH)
+                                trashed = trashed,
+                                // AM (REDOWNLOAD)
+                                canRedownload = canRedownload,
                             )
                         }
                     }
@@ -376,6 +396,10 @@ private fun RowScope.SimpleEpisodeListItemImpl(
     // AM (FILE_SIZE) -->
     fileSize: Long?,
     // <-- AM (FILE_SIZE)
+    // AM (TRASH)
+    trashed: Boolean = false,
+    // AM (REDOWNLOAD)
+    canRedownload: Boolean = true,
     // AM (MINIMAL_EPISODE_LIST) -->
     minimalView: Boolean = false,
     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -413,6 +437,10 @@ private fun RowScope.SimpleEpisodeListItemImpl(
         // AM (FILE_SIZE) -->
         fileSize = fileSize,
         // <-- AM (FILE_SIZE)
+        // AM (TRASH)
+        trashed = trashed,
+        // AM (REDOWNLOAD)
+        canRedownload = canRedownload,
     )
 }
 // <-- AY
@@ -669,6 +697,10 @@ private fun BookmarkDownloadIcons(
     // AM (FILE_SIZE) -->
     fileSize: Long?,
     // <-- AM (FILE_SIZE)
+    // AM (TRASH)
+    trashed: Boolean = false,
+    // AM (REDOWNLOAD)
+    canRedownload: Boolean = true,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (bookmark) {
@@ -692,6 +724,10 @@ private fun BookmarkDownloadIcons(
             // AM (FILE_SIZE) -->
             fileSize = fileSize,
             // <-- AM (FILE_SIZE)
+            // AM (TRASH)
+            trashed = trashed,
+            // AM (REDOWNLOAD)
+            canRedownload = canRedownload,
         )
     }
 }

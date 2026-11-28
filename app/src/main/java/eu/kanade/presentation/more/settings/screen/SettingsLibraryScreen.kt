@@ -10,7 +10,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.util.fastMap
 import androidx.core.content.ContextCompat
 import aniyomi.domain.merge.model.DedupeMode
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -75,12 +74,6 @@ object SettingsLibraryScreen : SearchableSettings {
         val scope = rememberCoroutineScope()
         val userCategoriesCount = allCategories.filterNot(Category::isSystemCategory).size
 
-        // For default category
-        val ids = listOf(libraryPreferences.defaultCategory.defaultValue()) +
-            allCategories.fastMap { it.id.toInt() }
-        val labels = listOf(stringResource(MR.strings.default_category_summary)) +
-            allCategories.fastMap { it.visualName }
-
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.categories),
             preferenceItems = listOf(
@@ -93,11 +86,11 @@ object SettingsLibraryScreen : SearchableSettings {
                     ),
                     onClick = { navigator.push(CategoryScreen()) },
                 ),
-                Preference.PreferenceItem.ListPreference(
-                    preference = libraryPreferences.defaultCategory,
-                    entries = ids.zip(labels).toMap(),
-                    title = stringResource(MR.strings.default_category),
-                ),
+                // AM (DEFAULT_CATEGORIES): the default category list used to sit
+                // here. It is set on the Edit categories screen above instead -
+                // choosing which categories are the default is a thing you do
+                // while looking at your categories, not two screens away from
+                // them, and it takes any number of them now.
                 Preference.PreferenceItem.SwitchPreference(
                     preference = libraryPreferences.categorizedDisplaySettings,
                     title = stringResource(MR.strings.categorized_display_settings),

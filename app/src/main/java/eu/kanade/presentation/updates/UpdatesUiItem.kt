@@ -54,6 +54,7 @@ import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.selectedBackground
+import tachiyomi.source.local.LocalSource
 import java.util.concurrent.TimeUnit
 
 internal fun LazyListScope.updatesLastUpdatedItem(
@@ -292,6 +293,11 @@ private fun UpdatesUiItem(
             // AM (FILE_SIZE) -->
             fileSize = fileSizeAsync,
             // <-- AM (FILE_SIZE)
+            // AM (TRASH)
+            trashed = updatesItem.trashed,
+            // AM (REDOWNLOAD): nothing to pick for a local entry - see
+            // EpisodeDownloadIndicator.
+            canRedownload = updatesItem.update.sourceId != LocalSource.ID,
         )
     }
 }

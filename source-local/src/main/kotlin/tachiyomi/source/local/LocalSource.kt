@@ -2,6 +2,8 @@ package tachiyomi.source.local
 
 import android.content.Context
 import android.os.Looper
+// AM (TRASH)
+import animiru.domain.trash.service.TrashIndex
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.hippo.unifile.UniFile
@@ -76,6 +78,8 @@ class LocalSource(
     private val thumbnailManager: LocalEpisodeThumbnailManager,
     private val fetchTypeManager: LocalFetchTypeManager,
     // <-- AY
+    // AM (TRASH)
+    private val trashIndex: TrashIndex,
 ) : AnimeSource, UnmeteredSource, SnapshotInvalidatingSource {
 
     @Suppress("PrivatePropertyName")
@@ -302,6 +306,12 @@ class LocalSource(
         val groupPrefixes = snapshot.groups.map { "${it.url}/" }
 
         var entries = snapshot.entries
+            // AM (TRASH): an entry in the trash is one the user deleted, and
+            // the only reason it is still here is that deleting it tagged the
+            // directory rather than removing it. Filtered off the snapshot
+            // rather than kept out of it, so the snapshot stays a record of
+            // what is on disk and restoring needs no re-scan to undo.
+            .filterNot { trashIndex.isLocalTrashed(it.url) }
             .filter { entry ->
                 when {
                     selectedGroup != null -> entry.url.startsWith("$selectedGroup/")
@@ -616,6 +626,12 @@ class LocalSource(
      * so it's kept separate from thumbnail generation, which doesn't.
      */
     suspend fun scanEpisodeFiles(anime: SAnime): List<SEpisode> = withIOContext {
+        // AM (TRASH): the whole entry is in the trash, so it has no episodes -
+        // the directory is still there, which is exactly why this has to be
+        // asked. Without it a library entry whose content was deleted would
+        // still open on a full episode list.
+        if (trashIndex.isLocalTrashed(anime.url)) return@withIOContext emptyList()
+
         // AM (LOCAL_SOURCE_SINGLE_LISTING): the directory was listed twice here,
         // once for episodes.json and once for the videos - the same listing
         // answers both.
@@ -640,6 +656,10 @@ class LocalSource(
             // Only keep supported formats
             .filterNot { it.name.orEmpty().startsWith('.') }
             .filter { Format.isSupported(it) }
+            // AM (TRASH): a trashed file of an entry that is itself still here.
+            // Keyed by the same url the episode below is given, which is what
+            // the trash row holds for it.
+            .filterNot { trashIndex.isLocalTrashed("${anime.url}/${it.name}") }
             .map { episodeFile ->
                 SEpisode.create().apply {
                     url = "${anime.url}/${episodeFile.name}"

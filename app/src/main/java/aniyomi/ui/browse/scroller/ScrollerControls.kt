@@ -31,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -41,14 +43,24 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import eu.kanade.tachiyomi.ui.player.PlayerViewModel
 import eu.kanade.tachiyomi.ui.player.PlayerViewModel.PlayerEvent
+import eu.kanade.tachiyomi.ui.player.components.BrightnessOverlay
 import eu.kanade.tachiyomi.ui.player.components.FeedVideoSurfaceBox
 import eu.kanade.tachiyomi.ui.player.components.MpvSurface
 import eu.kanade.tachiyomi.ui.player.controls.LocalPlayerButtonsClickEvent
 import eu.kanade.tachiyomi.ui.player.controls.MiddlePlayerControls
 import eu.kanade.tachiyomi.ui.player.controls.components.ControlAvailability
 import eu.kanade.tachiyomi.ui.player.controls.PlayerControls
+// AM (SHARED_PLAYER_GESTURES) -->
+import eu.kanade.tachiyomi.ui.player.controls.PlayerSeekGestures
+import eu.kanade.tachiyomi.ui.player.controls.PlayerSliderGestures
+import eu.kanade.tachiyomi.ui.player.controls.PlayerZoomGestures
+import eu.kanade.tachiyomi.ui.player.controls.playerDragGestures
+import eu.kanade.tachiyomi.ui.player.controls.playerWheelZoom
+// <-- AM (SHARED_PLAYER_GESTURES)
 import eu.kanade.tachiyomi.ui.player.controls.components.SeekbarWithTimers
 import kotlinx.coroutines.delay
+import mihon.app.di.appGraph
+import tachiyomi.presentation.core.util.collectAsState
 import kotlin.time.Duration.Companion.milliseconds
 
 // AM (BROWSE_SCROLLER_CONTROLS) -->
@@ -273,6 +285,97 @@ fun ScrollerFullscreenPlayer(
     // arrival is something to dismiss before that can happen.
     var controlsShown by remember { mutableStateOf(false) }
 
+    // AM (SHARED_PLAYER_GESTURES) -->
+    // The expanded view's side of the shared arbiter. The preferences are the
+    // player's own, read the same way GestureHandler reads them, so a gesture
+    // turned off for the player is off here too.
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val gesturePreferences = remember { context.appGraph.gesturePreferences }
+    val playerPreferences = remember { context.appGraph.playerPreferences }
+    val brightnessManager = remember { context.appGraph.brightnessManager }
+    val horizontalGesture by gesturePreferences.gestureHorizontalSeek.collectAsState()
+    val gestureVolumeBrightness by gesturePreferences.gestureVolumeBrightness.collectAsState()
+    val swapVolumeBrightness by gesturePreferences.swapVolumeBrightness.collectAsState()
+    val pinchZoom by gesturePreferences.gesturePinchZoom.collectAsState()
+
+    // AM (SHARED_PLAYER_GESTURES) -->
+    // The settings the controls themselves read. PlayerViewModel seeds exactly
+    // these fields from exactly these preferences; the expanded view runs the
+    // same controls without a view model, so it has to seed them too - left at
+    // their defaults they were not "unset", they were a second set of answers
+    // disagreeing with the player's.
+    val reduceMotion by playerPreferences.reduceMotion.collectAsState()
+    val displayVolumeAsPercentage by playerPreferences.displayVolPer.collectAsState()
+    val showLoadingCirclePref by playerPreferences.showLoadingCircle.collectAsState()
+    val smoothSeeking by gesturePreferences.playerSmoothSeek.collectAsState()
+    val showSeekBarOnGesture by gesturePreferences.showSeekBar.collectAsState()
+
+    // Seeded from the preference and then session state, which is what the
+    // player does with it: tapping the duration flips it for the sitting, and
+    // the setting is what it starts as.
+    var invertDuration by remember { mutableStateOf(playerPreferences.invertDuration.get()) }
+    // <-- AM (SHARED_PLAYER_GESTURES)
+
+    val seekGestures = object : PlayerSeekGestures {
+        override fun position(): Int = playback.controlsPosition.toInt()
+
+        override fun duration(): Int = playback.controlsDuration.toInt()
+
+        // Nothing to open: a card's seek moves the file as the finger moves
+        // (see onSeek), so there is no pending value to start accumulating and
+        // a seek here would be a jump to where it already is.
+        override fun onSeekBegin(fromPosition: Int) = Unit
+
+        override fun onSeekDrag(fromPosition: Int, toPosition: Int) {
+            val duration = playback.controlsDuration
+            playback.onSeek(animeId, toPosition.toFloat().coerceIn(0f, duration))
+            // Clamped the way the player clamps it, so the readout cannot
+            // claim a jump past either end of the clip.
+            playback.updateGestureSeekAmount(
+                fromPosition to (toPosition - fromPosition)
+                    .coerceIn(-fromPosition, duration.toInt() - fromPosition),
+            )
+        }
+
+        override fun onSeekEnd() {
+            playback.onSeekFinished(animeId, playback.seekPosition)
+            playback.updateGestureSeekAmount(null)
+        }
+
+        // The same thing, deliberately. Abandoning is only distinct where the
+        // seek was pending; here the file has already followed the drag, so
+        // what is left to do is let go of the thumb either way.
+        override fun onSeekCancel() = onSeekEnd()
+    }
+
+    val sliderGestures = object : PlayerSliderGestures {
+        override val maxVolume: Int get() = playback.maxVolume
+
+        // No boost here: that is mpv's own volume past 100%, and this view
+        // shows one clip's instance rather than a session that owns it.
+        override val volumeBoostCap: Int get() = 0
+
+        override fun currentVolume(): Int = playback.currentVolume
+        override fun currentMpvVolume(): Int? = null
+        override fun currentBrightness(): Float = playback.currentBrightness
+        override fun systemBrightness(): Float = brightnessManager.getCurrentBrightness()
+        override fun changeVolumeTo(volume: Int) = playback.changeVolumeTo(volume)
+        override fun changeMpvVolumeTo(volume: Int) = Unit
+        override fun changeBrightnessTo(brightness: Float) = playback.changeBrightnessTo(brightness)
+        override fun showVolumeSlider() = playback.displayVolumeSlider(true)
+        override fun showBrightnessSlider() = playback.displayBrightnessSlider(true)
+    }
+
+    val zoomGestures = object : PlayerZoomGestures {
+        override fun currentZoom(): Float = playback.zoom.videoZoom.value
+        override fun transformBy(scaleFactor: Float, deltaXFraction: Float, deltaYFraction: Float) =
+            playback.zoom.transformVideoBy(scaleFactor, deltaXFraction, deltaYFraction)
+
+        override fun settle(): Boolean = playback.zoom.settleVideoZoom()
+    }
+    // <-- AM (SHARED_PLAYER_GESTURES)
+
     LaunchedEffect(controlsShown, playback.controlsPaused, playback.isSeeking, resetControls) {
         if (controlsShown && !playback.controlsPaused && !playback.isSeeking) {
             delay(playback.controlsTimeToDisappearMs.milliseconds)
@@ -315,7 +418,9 @@ fun ScrollerFullscreenPlayer(
             // Same geometry both sides, so expanding is a change of scale and
             // nothing else.
             if (player != null) {
-                FeedVideoSurfaceBox(aspect = aspect) {
+                // AM (SHARED_PLAYER_GESTURES): the pinch rides on this box's
+                // layer, exactly as the player's rides on its own.
+                FeedVideoSurfaceBox(aspect = aspect, zoom = playback.zoom) {
                     MpvSurface(
                         player = player.player,
                         videoOutput = videoOutput,
@@ -326,6 +431,17 @@ fun ScrollerFullscreenPlayer(
                 }
             }
             // <-- AM (ENTRY_SCROLLER)
+
+            // AM (SHARED_PLAYER_GESTURES): the player's own brightness overlay,
+            // pointed at THIS window - a dialog has its own, and the activity's
+            // attributes do not reach the screen while one is in front. Nothing
+            // is persisted: a swipe here is about this clip, not about what the
+            // next episode opens at.
+            BrightnessOverlay(
+                brightness = playback.currentBrightness,
+                window = (LocalView.current.parent as? DialogWindowProvider)?.window,
+                persist = false,
+            )
 
             Box(
                 modifier = Modifier
@@ -350,7 +466,55 @@ fun ScrollerFullscreenPlayer(
                                 }
                             },
                         )
-                    },
+                    }
+                    // AM (SHARED_PLAYER_GESTURES) -->
+                    // The player's own drag gestures, the same arbiter running
+                    // over this card instead of a session: horizontal seeks,
+                    // vertical moves volume or brightness, two fingers zoom and
+                    // pan, and a vertical swipe steps the feed where the player
+                    // would step the episode. Every preference that governs
+                    // them there governs them here, because they are literally
+                    // the same code - see PlayerDragGestures.
+                    .playerWheelZoom(
+                        enabled = pinchZoom,
+                        zoom = zoomGestures,
+                        haptics = haptics,
+                        // AM (SHARED_PLAYER_GESTURES)
+                        surface = animeId,
+                    )
+                    .playerDragGestures(
+                        enabled = true,
+                        horizontalSeek = horizontalGesture,
+                        volumeBrightness = gestureVolumeBrightness,
+                        // AM (ENTRY_SCROLLER) -->
+                        // A vertical swipe steps the feed, which is what the
+                        // player's episode switch means here - and it does so
+                        // whatever the player's switch-on-swipe setting says,
+                        // because this is not that gesture: the feed IS a
+                        // vertical pager, a drag moves between its cards
+                        // everywhere else in it, and an expanded card is still
+                        // one of its cards. Honouring a setting that is off by
+                        // default would make the expanded view the one place
+                        // in the feed where swiping does nothing.
+                        //
+                        // The player's own precedence then applies unchanged:
+                        // a vertical drag that steps cards is not also moving
+                        // volume or brightness, exactly as in the real player
+                        // with that setting on.
+                        verticalSwipeSwitch = onStep != null,
+                        pinchZoom = pinchZoom,
+                        swapVolumeBrightness = swapVolumeBrightness,
+                        haptics = haptics,
+                        seek = seekGestures,
+                        sliders = sliderGestures,
+                        zoom = zoomGestures,
+                        onSwitch = { next -> onStep?.invoke(next) },
+                        // AM (SHARED_PLAYER_GESTURES): every handler above is
+                        // this card's, so the detector is this card's too -
+                        // see playerDragGestures.
+                        surface = animeId,
+                    ),
+                // <-- AM (SHARED_PLAYER_GESTURES)
             )
 
             CompositionLocalProvider(
@@ -359,7 +523,9 @@ fun ScrollerFullscreenPlayer(
             ) {
                 PlayerControls(
                     stateData = PlayerViewModel.PlayerStateData(
-                        maxVolume = 0,
+                        // AM (SHARED_PLAYER_GESTURES): a real figure now, since
+                        // the volume slider the swipe raises is drawn against it.
+                        maxVolume = playback.maxVolume,
                         isEpisodeOnline = false,
                         isPipAvailable = false,
                         // AM (ENTRY_SCROLLER)
@@ -369,21 +535,52 @@ fun ScrollerFullscreenPlayer(
                     uiData = PlayerViewModel.PlayerUiData(
                         animeTitle = title,
                         controlsShown = controlsShown,
-                        seekBarShown = controlsShown,
+                        // AM (SHARED_PLAYER_GESTURES): and while a drag is
+                        // seeking, if the player's own setting says so.
+                        seekBarShown = controlsShown ||
+                            (showSeekBarOnGesture && playback.gestureSeekAmount != null),
                         // AM (ENTRY_SCROLLER): stepping to a card whose
                         // instance is not up yet shows the player's own
-                        // spinner rather than closing the expanded view.
-                        showLoadingCircle = player == null,
+                        // spinner rather than closing the expanded view - when
+                        // the setting allows a spinner at all.
+                        showLoadingCircle = player == null && showLoadingCirclePref,
                         playerTimeToDisappearMs = playback.controlsTimeToDisappearMs,
+                        // AM (SHARED_PLAYER_GESTURES) -->
+                        // The sliders and the zoom readout a gesture raises.
+                        // The controls put them away themselves, through the
+                        // events handled below, so nothing here times them.
+                        isVolumeSliderShown = playback.isVolumeSliderShown,
+                        isBrightnessSliderShown = playback.isBrightnessSliderShown,
+                        playerUpdate = playback.playerUpdate,
+                        // The settings the controls read, from the preferences
+                        // PlayerViewModel reads them from.
+                        swapVolumeAndBrightness = swapVolumeBrightness,
+                        displayVolumeAsPercentage = displayVolumeAsPercentage,
+                        reduceMotion = reduceMotion,
+                        invertDuration = invertDuration,
+                        smoothSeeking = smoothSeeking,
+                        // No boost: mpv's volume past 100% belongs to a session
+                        // that owns the instance, and the slider draws a boost
+                        // range whenever this is non-zero.
+                        boostCap = 0,
+                        // <-- AM (SHARED_PLAYER_GESTURES)
                     ),
                     playbackData = PlayerViewModel.PlayerPlaybackData(
                         paused = playback.controlsPaused,
                         position = playback.controlsPosition.toInt(),
                         duration = playback.controlsDuration.toInt(),
-                        currentVolume = 0,
-                        currentBrightness = 0f,
+                        // AM (SHARED_PLAYER_GESTURES) -->
+                        currentVolume = playback.currentVolume,
+                        currentBrightness = playback.currentBrightness,
                         isSeeking = playback.isSeeking,
                         seekPosition = playback.seekPosition,
+                        // What a horizontal drag reads out over the video -
+                        // "+01:20" against where it started. The controls draw
+                        // it from these two, so without them the gesture moved
+                        // the clip with nothing on screen saying by how much.
+                        gestureSeekAmount = playback.gestureSeekAmount,
+                        isGestureSeeking = playback.gestureSeekAmount != null,
+                        // <-- AM (SHARED_PLAYER_GESTURES)
                     ),
                     onBack = playback::exitFullscreen,
                     onPlayerEvent = { event ->
@@ -410,6 +607,22 @@ fun ScrollerFullscreenPlayer(
                              * handed to the feed's own dispatcher, which is
                              * also what the card's gestures use.
                              */
+                            // AM (SHARED_PLAYER_GESTURES) -->
+                            // The controls put away what a gesture raised:
+                            // both sliders and the zoom readout are hidden by
+                            // the controls' own timers, which reach the host
+                            // as these three events.
+                            is PlayerEvent.ShowVolumeSlider ->
+                                playback.displayVolumeSlider(event.show)
+                            is PlayerEvent.ShowBrightnessSlider ->
+                                playback.displayBrightnessSlider(event.show)
+                            is PlayerEvent.ShowPlayerUpdate ->
+                                playback.playerUpdate = event.update
+                            // Tapping the duration flips it for the sitting,
+                            // as it does in the player.
+                            is PlayerEvent.ToggleDurationTimer ->
+                                invertDuration = !invertDuration
+                            // <-- AM (SHARED_PLAYER_GESTURES)
                             is PlayerEvent.ExecuteCustomButtonById -> playback.dispatchControl(
                                 cardId = animeId,
                                 action = ControlAction.nativeActionForButtonId(event.id)

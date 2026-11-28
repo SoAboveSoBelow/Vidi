@@ -9,6 +9,8 @@ import androidx.compose.ui.util.fastAny
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import animiru.domain.anime.interactor.GetDisplayedTags
+// AM (TRASH)
+import animiru.domain.trash.model.TrashedItem
 import animiru.domain.episode.interactor.GetEpisodeTags
 import animiru.domain.episode.interactor.SetEpisodeTags
 import animiru.domain.episode.model.EpisodeTag
@@ -92,6 +94,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
+// AM (TRASH)
+import eu.kanade.tachiyomi.data.trash.TrashManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.torrent.service.TorrentServerService
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
@@ -153,6 +157,7 @@ import tachiyomi.domain.anime.model.NoSeasonsException
 import tachiyomi.domain.anime.model.applyFilter
 import tachiyomi.domain.anime.repository.AnimeRepository
 import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.category.interactor.GetDefaultCategories
 import tachiyomi.domain.category.interactor.SetAnimeCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.download.service.DownloadPreferences
@@ -202,6 +207,8 @@ class AnimeViewModel(
     private val trackerManager: TrackerManager,
     private val trackEpisode: TrackEpisode,
     private val downloadManager: DownloadManager,
+    // AM (TRASH)
+    private val trashManager: TrashManager,
     private val downloadCache: DownloadCache,
     // AY -->
     private val getAnimeAndEpisodesAndSeasons: GetAnimeWithEpisodesAndSeasons,
@@ -225,6 +232,8 @@ class AnimeViewModel(
     private val updateEpisode: UpdateEpisode,
     private val updateAnime: UpdateAnime,
     private val getCategories: GetCategories,
+    // AM (DEFAULT_CATEGORIES)
+    private val getDefaultCategories: GetDefaultCategories,
     private val getTracks: GetTracks,
     private val addTracks: AddTracks,
     private val setAnimeCategories: SetAnimeCategories,
@@ -562,6 +571,9 @@ class AnimeViewModel(
         }
 
         observeDownloads()
+
+        // AM (TRASH)
+        observeTrash()
 
         viewModelScope.launchIO {
             // AY -->
@@ -991,8 +1003,10 @@ class AnimeViewModel(
             // removal - so adding something back offers the categories it
             // had. An entry that has none falls back to the default, if
             // there is one, so the common case is one tap on OK.
+            // AM (DEFAULT_CATEGORIES): all of the defaults now, not the one id
+            // the preference used to hold.
             val checked = getAnimeCategoryIds(anime).ifEmpty {
-                listOfNotNull(libraryPreferences.defaultCategory.get().toLong().takeIf { id -> id > 0 })
+                getDefaultCategories.storedIds().toList()
             }
             updateSuccessState {
                 it.copy(
@@ -1089,18 +1103,18 @@ class AnimeViewModel(
 
                 // Now check if user previously set categories, when available
                 val categories = getCategories()
-                val defaultCategoryId = libraryPreferences.defaultCategory.get().toLong()
-                val defaultCategory = categories.find { it.id == defaultCategoryId }
+                // AM (DEFAULT_CATEGORIES)
+                val defaultCategories = getDefaultCategories.resolve(categories)
                 when {
-                    // Default category set
-                    defaultCategory != null -> {
+                    // Default categories set
+                    defaultCategories.isNotEmpty() -> {
                         val result = updateAnime.awaitUpdateFavorite(anime.id, true)
                         if (!result) return@launchIO
-                        moveAnimeToCategory(defaultCategory)
+                        moveAnimeToCategories(defaultCategories)
                     }
 
-                    // Automatic 'Default' or no categories
-                    defaultCategoryId == 0L || categories.isEmpty() -> {
+                    // Nothing to choose from
+                    categories.isEmpty() -> {
                         val result = updateAnime.awaitUpdateFavorite(anime.id, true)
                         if (!result) return@launchIO
                         moveAnimeToCategory(null)
@@ -1304,6 +1318,58 @@ class AnimeViewModel(
         }
     }
 
+    // AM (TRASH) -->
+    /**
+     * Keeps the rows' trashed marks current.
+     *
+     * The episode list is built once and then patched in place - by
+     * [updateDownloadState] for the queue, and by this for the trash. Trashing
+     * or restoring changes nothing the episode flow or the download queue
+     * emits, so without this a deleted episode would keep its old mark until
+     * the screen was left and reopened.
+     */
+    private fun observeTrash() {
+        viewModelScope.launchIO {
+            trashManager.changes.collect {
+                updateSuccessState { state ->
+                    val episodes = state.episodes.map { item ->
+                        val owner = item.owner ?: state.anime
+                        val trashed = downloadManager.isEpisodeTrashed(
+                            item.episode,
+                            owner,
+                            sourceManager.getOrStub(owner.source),
+                        )
+                        if (trashed == item.trashed) {
+                            item
+                        } else {
+                            item.copy(
+                                trashed = trashed,
+                                // A restored copy is downloaded again, and a
+                                // trashed one stops being - the mark and the
+                                // state have to move together or the row shows
+                                // a tick on something that is in the trash.
+                                downloadState = if (trashed) {
+                                    Download.State.NOT_DOWNLOADED
+                                } else {
+                                    Download.State.DOWNLOADED
+                                },
+                            )
+                        }
+                    }
+                    state.copy(episodes = episodes)
+                }
+            }
+        }
+    }
+
+    /** The trash row for [item]'s copy, or null when there is not one. */
+    private suspend fun trashRowFor(item: EpisodeList.Item): TrashedItem? {
+        val state = successState ?: return null
+        val owner = item.owner ?: state.anime
+        return trashManager.trashRowFor(item.episode, owner, sourceManager.getOrStub(owner.source))
+    }
+    // <-- AM (TRASH)
+
     private fun updateDownloadState(download: Download) {
         updateSuccessState { successState ->
             val modifiedIndex = successState.episodes.indexOfFirst { it.id == download.episode.id }
@@ -1369,14 +1435,26 @@ class AnimeViewModel(
                     owner.source,
                 )
             }
+            // AM (TRASH) -->
+            val trashed = downloadManager.isEpisodeTrashed(
+                episode,
+                owner,
+                sourceManager.getOrStub(owner.source),
+            )
             val downloadState = when {
                 activeDownload != null -> activeDownload.status
-                downloaded -> Download.State.DOWNLOADED
+                // A local episode's file IS the episode, so a local entry
+                // reports every episode as downloaded - except the ones whose
+                // file is in the trash.
+                downloaded && !trashed -> Download.State.DOWNLOADED
                 else -> Download.State.NOT_DOWNLOADED
             }
+            // <-- AM (TRASH)
 
             EpisodeList.Item(
                 episode = episode,
+                // AM (TRASH)
+                trashed = trashed,
                 // AM (EPISODE_NAMES) -->
                 displayName = displayNames[episode.id] ?: episode.name,
                 // <-- AM (EPISODE_NAMES)
@@ -1782,10 +1860,35 @@ class AnimeViewModel(
             }
             // AY -->
             EpisodeDownloadAction.SHOW_QUALITIES -> {
-                val episode = items.singleOrNull()?.episode ?: return
-                showQualitiesDialog(episode)
+                val item = items.singleOrNull() ?: return
+                // AM (REDOWNLOAD): the same sheet, told whether what it starts
+                // is a replacement - which it is whenever a copy is already
+                // here, downloaded or trashed.
+                showQualitiesDialog(
+                    episode = item.episode,
+                    replaceExisting = item.trashed || item.isDownloaded,
+                )
             }
             // <-- AY
+            // AM (TRASH) -->
+            EpisodeDownloadAction.RESTORE -> {
+                val item = items.singleOrNull() ?: return
+                viewModelScope.launchIO {
+                    val row = trashRowFor(item) ?: return@launchIO
+                    if (!trashManager.restore(row)) {
+                        withUIContext {
+                            snackbarHostState.showSnackbar(
+                                context.stringResource(AMMR.strings.am_trash_restore_failed),
+                            )
+                        }
+                    }
+                }
+            }
+            EpisodeDownloadAction.DELETE_PERMANENTLY -> {
+                val item = items.singleOrNull() ?: return
+                updateSuccessState { it.copy(dialogStack = listOf(Dialog.ConfirmPurge(item))) }
+            }
+            // <-- AM (TRASH)
         }
     }
 
@@ -2681,7 +2784,16 @@ class AnimeViewModel(
         data class SetFetchInterval(val anime: Anime) : Dialog
 
         // AY -->
-        data class ShowQualities(val episode: Episode, val anime: Anime, val source: AnimeSource) : Dialog
+        data class ShowQualities(
+            val episode: Episode,
+            val anime: Anime,
+            val source: AnimeSource,
+            // AM (REDOWNLOAD)
+            val replaceExisting: Boolean = false,
+        ) : Dialog
+
+        // AM (TRASH)
+        data class ConfirmPurge(val item: EpisodeList.Item) : Dialog
         // <-- AY
 
         // AM (CUSTOM_INFORMATION) -->
@@ -3841,9 +3953,22 @@ class AnimeViewModel(
         updateSuccessState { it.copy(dialogStack = listOf(Dialog.ChangeAnimeSkipIntro)) }
     }
 
-    private fun showQualitiesDialog(episode: Episode) {
-        updateSuccessState { it.copy(dialogStack = listOf(Dialog.ShowQualities(episode, it.anime, it.source))) }
+    private fun showQualitiesDialog(episode: Episode, replaceExisting: Boolean = false) {
+        updateSuccessState {
+            // AM (REDOWNLOAD)
+            it.copy(dialogStack = listOf(Dialog.ShowQualities(episode, it.anime, it.source, replaceExisting)))
+        }
     }
+
+    // AM (TRASH) -->
+    /** Deletes [item]'s trashed copy for good. Confirmed, because nothing follows it. */
+    fun purgeTrashedEpisode(item: EpisodeList.Item) {
+        viewModelScope.launchIO {
+            val row = trashRowFor(item) ?: return@launchIO
+            trashManager.purge(row)
+        }
+    }
+    // <-- AM (TRASH)
     // <-- AY
 
     // AM (CUSTOM_INFORMATION) -->
@@ -4336,6 +4461,16 @@ sealed class EpisodeList {
         // AM (FILE_SIZE) -->
         var fileSize: Long? = null,
         // <-- AM (FILE_SIZE)
+        // AM (TRASH) -->
+        /**
+         * The copy of this episode is in the trash - deleted, still on the
+         * device, one tap from being back.
+         *
+         * Kept beside [downloadState] rather than inside it: that is the state
+         * of a download job, and a file somebody deleted is not one.
+         */
+        val trashed: Boolean = false,
+        // <-- AM (TRASH)
         val selected: Boolean = false,
     ) : EpisodeList() {
         val id = episode.id
