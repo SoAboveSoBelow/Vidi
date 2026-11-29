@@ -54,11 +54,11 @@ class EpisodeLoader(
      */
     /*
      * AM (TRASH): skipCache being the default is what lets an episode in the
-     * trash still be played from the copy that is still on disk. The cache is
-     * where trashed downloads are hidden, and this asks the filesystem instead -
-     * so the player finds the file, rather than re-fetching something the device
-     * already has. Deliberate, and the reason the trash tags directories instead
-     * of moving them.
+     * trash still be played from the copy that is still on disk. The cached
+     * answer is where trashed downloads are hidden, and this asks the
+     * filesystem instead - so the player finds the file, rather than
+     * re-fetching something the device already has. Deliberate, and the reason
+     * the trash tags directories instead of moving them.
      */
     fun isDownload(episode: Episode, anime: Anime, skipCache: Boolean = true): Boolean {
         return downloadManager.isEpisodeDownloaded(

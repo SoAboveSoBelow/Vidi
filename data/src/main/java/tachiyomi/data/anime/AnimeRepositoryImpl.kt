@@ -92,6 +92,11 @@ class AnimeRepositoryImpl(
         return database.animesQueries.getFavoriteBySourceId(sourceId, AnimeMapper::mapAnime).subscribeToList()
     }
 
+    // AM (DOWNLOAD_REGISTRY)
+    override suspend fun getAllBySourceId(sourceId: Long): List<Anime> {
+        return database.animesQueries.getAllBySourceId(sourceId, AnimeMapper::mapAnime).awaitList()
+    }
+
     // AM (MERGED_SOURCES)
     override fun getLibraryEntriesBySourceId(sourceId: Long): Flow<List<Anime>> {
         return database.animesQueries.getLibraryEntriesBySourceId(sourceId, AnimeMapper::mapAnime).subscribeToList()

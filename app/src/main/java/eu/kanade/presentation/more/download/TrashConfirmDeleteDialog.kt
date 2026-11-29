@@ -7,6 +7,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
+import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
 
 /**
@@ -17,7 +18,8 @@ import tachiyomi.presentation.core.i18n.stringResource
  * time, and three copies of it would be three chances for one of them to stop
  * asking.
  *
- * [name] is what is about to go: an episode, an entry, or nothing when the
+ * [name] is what is about to go: an episode or an entry. [count] takes its
+ * place for a selection, which has no one name to give. Neither means the
  * whole trash is being emptied.
  */
 @Composable
@@ -25,16 +27,21 @@ fun TrashConfirmDeleteDialog(
     onConfirm: () -> Unit,
     onDismissRequest: () -> Unit,
     name: String? = null,
+    count: Int? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismissRequest,
         title = { Text(text = stringResource(AMMR.strings.am_trash_delete_confirm_title)) },
         text = {
             Text(
-                text = if (name != null) {
-                    stringResource(AMMR.strings.am_trash_delete_confirm, name)
-                } else {
-                    stringResource(AMMR.strings.am_trash_delete_all_confirm)
+                text = when {
+                    name != null -> stringResource(AMMR.strings.am_trash_delete_confirm, name)
+                    count != null -> pluralStringResource(
+                        AMMR.plurals.am_trash_delete_selection_confirm,
+                        count,
+                        count,
+                    )
+                    else -> stringResource(AMMR.strings.am_trash_delete_all_confirm)
                 },
             )
         },

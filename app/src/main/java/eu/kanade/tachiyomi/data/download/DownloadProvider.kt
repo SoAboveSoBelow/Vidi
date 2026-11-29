@@ -13,6 +13,8 @@ import eu.kanade.tachiyomi.util.storage.size
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.displayablePath
+import tachiyomi.core.common.storage.extension
+import tachiyomi.core.common.storage.nameWithoutExtension
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
@@ -38,18 +40,75 @@ class DownloadProvider(
     // AM (FILE_SIZE) -->
     private val localFileSystem: LocalSourceFileSystem,
     // <-- AM (FILE_SIZE)
+    // AM (DOWNLOAD_REGISTRY): where each download actually is, asked before any
+    // name is rebuilt from titles.
+    private val registry: DownloadRegistry,
 ) {
 
     private val downloadsDir: UniFile?
         get() = storageManager.getDownloadsDirectory()
 
+    // AM (DOWNLOAD_REGISTRY) -->
     /**
-     * Returns the download directory for an anime. For internal use only.
-     *
-     * @param animeTitle the title of the anime to query.
-     * @param source the source of the anime.
+     * The source and entry folder names [anime]'s downloads live under: the
+     * recorded ones when it has downloads, otherwise the ones its title gives.
+     * Where new downloads go, so a retitled entry, or one downloaded under
+     * another filename setting, keeps filling the folder it already has rather
+     * than starting a second one under whatever its title gives now.
      */
-    internal fun getAnimeDir(animeTitle: String, source: AnimeSource): Result<UniFile> {
+    fun folderNamesOf(anime: Anime, source: AnimeSource): Pair<String, String> {
+        registry.snapshot.folderOf(source.id, anime.url)?.let { return it.sourceDirName to it.folderName }
+        val sourceDirName = registry.snapshot.sourceDirNames[source.id] ?: getSourceDirName(source)
+        // AM (CUSTOM_INFORMATION)
+        return sourceDirName to getAnimeDirName(anime.ogTitle)
+    }
+
+    /**
+     * The `<source>/<folder>/<name>` path of an episode's download, as trash rows
+     * spell it: the recorded one, or for an unrecorded copy the one its names
+     * give - [found] being the copy itself when the caller already has it, so
+     * a legacy spelling or a bare video file is named as it is on disk.
+     */
+    fun downloadPathOf(
+        episodeName: String,
+        episodeScanlator: String?,
+        episodeUrl: String,
+        animeTitle: String,
+        source: AnimeSource,
+        found: UniFile? = null,
+    ): String {
+        registry.snapshot.locate(source.id, episodeUrl)?.let { return it.path }
+        val name = found?.let { episodeIndexName(it) }
+            ?: getEpisodeDirName(episodeName, episodeScanlator, episodeUrl)
+        val sourceDirName = registry.snapshot.sourceDirNames[source.id] ?: getSourceDirName(source)
+        return "$sourceDirName/${getAnimeDirName(animeTitle)}/$name"
+    }
+
+    /** The recorded download of the episode [episodeKey] of [sourceId], if it is on disk. */
+    fun findDownload(sourceId: Long, episodeKey: Long): UniFile? =
+        registry.snapshot.locateKey(sourceId, episodeKey)?.let { resolve(it) }
+
+    /** The download a [location] records, if it is still on disk. */
+    fun resolve(location: DownloadRegistry.Location): UniFile? {
+        val folder = downloadsDir?.findFile(location.sourceDirName)?.findFile(location.folderName) ?: return null
+        return findEpisodeEntry(folder, listOf(location.name))
+    }
+
+    /** The folder [anime]'s downloads are in, recorded or by title. */
+    fun findAnimeDir(anime: Anime, source: AnimeSource): UniFile? {
+        val (sourceDirName, animeDirName) = folderNamesOf(anime, source)
+        return downloadsDir?.findFile(sourceDirName)?.findFile(animeDirName)
+    }
+    // <-- AM (DOWNLOAD_REGISTRY)
+
+    /**
+     * Returns the download directory for an anime, creating whichever of the
+     * source and entry folders is missing. For internal use only.
+     *
+     * AM (DOWNLOAD_REGISTRY): by folder names rather than by title - see
+     * [folderNamesOf] for which ones.
+     */
+    internal fun getAnimeDir(sourceDirName: String, animeDirName: String): Result<UniFile> {
         val downloadsDir = downloadsDir
         if (downloadsDir == null) {
             logcat(LogPriority.ERROR) { "Failed to create download directory" }
@@ -58,7 +117,6 @@ class DownloadProvider(
             )
         }
 
-        val sourceDirName = getSourceDirName(source)
         val sourceDir = downloadsDir.createDirectory(sourceDirName)
         if (sourceDir == null) {
             val displayablePath = downloadsDir.displayablePath + "/$sourceDirName"
@@ -68,7 +126,6 @@ class DownloadProvider(
             )
         }
 
-        val animeDirName = getAnimeDirName(animeTitle)
         val animeDir = sourceDir.createDirectory(animeDirName)
         if (animeDir == null) {
             val displayablePath = sourceDir.displayablePath + "/$animeDirName"
@@ -156,7 +213,9 @@ class DownloadProvider(
      * @param source the source to query.
      */
     fun findSourceDir(source: AnimeSource): UniFile? {
-        return downloadsDir?.findFile(getSourceDirName(source))
+        // AM (DOWNLOAD_REGISTRY): the recorded name, which survives the source
+        // renaming itself.
+        return downloadsDir?.findFile(registry.snapshot.sourceDirNames[source.id] ?: getSourceDirName(source))
     }
 
     /**
@@ -186,10 +245,13 @@ class DownloadProvider(
         animeTitle: String,
         source: AnimeSource,
     ): UniFile? {
-        val animeDir = findAnimeDir(animeTitle, source)
-        return getValidEpisodeDirNames(episodeName, episodeScanlator, episodeUrl).asSequence()
-            .mapNotNull { animeDir?.findFile(it) }
-            .firstOrNull()
+        // AM (DOWNLOAD_REGISTRY): where it was recorded, and only for a copy
+        // with no record - or whose recorded place is gone - by its names.
+        registry.snapshot.locate(source.id, episodeUrl)?.let { location ->
+            resolve(location)?.let { return it }
+        }
+        val animeDir = findAnimeDir(animeTitle, source) ?: return null
+        return findEpisodeEntry(animeDir, getValidEpisodeDirNames(episodeName, episodeScanlator, episodeUrl))
     }
 
     /**
@@ -200,15 +262,96 @@ class DownloadProvider(
      * @param source the source of the episode.
      */
     fun findEpisodeDirs(episodes: List<Episode>, anime: Anime, source: AnimeSource): Pair<UniFile?, List<UniFile>> {
-        // AM (CUSTOM_INFORMATION) -->
-        val animeDir = findAnimeDir(anime.ogTitle, source) ?: return null to emptyList()
-        // <-- AM (CUSTOM_INFORMATION)
+        // AM (DOWNLOAD_REGISTRY): the entry's recorded folder, falling back to
+        // the one its title gives.
+        val animeDir = findAnimeDir(anime, source)
+            // AM (CUSTOM_INFORMATION)
+            ?: findAnimeDir(anime.ogTitle, source)
+            ?: return null to emptyList()
+        // AM (EPISODE_FILE_DOWNLOADS): each folder is listed once for the whole
+        // batch rather than once per name per episode.
+        val listings = HashMap<String, Map<String?, UniFile>>()
+        fun listing(dir: UniFile): Map<String?, UniFile> =
+            listings.getOrPut(dir.uri.toString()) { dir.listFiles().orEmpty().associateBy { it.name } }
+
         return animeDir to episodes.mapNotNull { episode ->
-            getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url).asSequence()
-                .mapNotNull { animeDir.findFile(it) }
-                .firstOrNull()
+            // AM (DOWNLOAD_REGISTRY): recorded copies first, in whichever folder
+            // they were recorded in.
+            val location = registry.snapshot.locate(source.id, episode.url)
+            val recorded = location?.let { loc ->
+                val folder = if (loc.folderName == animeDir.name) {
+                    animeDir
+                } else {
+                    downloadsDir?.findFile(loc.sourceDirName)?.findFile(loc.folderName)
+                }
+                folder?.let { episodeEntryIn(listing(it), loc.name) }
+            }
+            recorded ?: getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url)
+                .firstNotNullOfOrNull { episodeEntryIn(listing(animeDir), it) }
         }
     }
+
+    // AM (EPISODE_FILE_DOWNLOADS) -->
+
+    /**
+     * The download of an episode under [animeDir], found by any of [names].
+     *
+     * A download is normally a directory named after the episode, but the
+     * download index has always also counted a bare video file whose name
+     * without its extension is the episode's - an older layout, or a file put
+     * there by hand. Every lookup goes through here so that whatever the index
+     * calls downloaded can also be played, deleted, trashed and restored; a
+     * lookup that only matched directories found nothing for those, while the
+     * index went on reporting them as present.
+     *
+     * Listed once rather than probed name by name: on a document tree a probe
+     * is itself a listing, and each name has up to three spellings to try.
+     * Matched on names alone, so the listing costs no per-file type query.
+     */
+    fun findEpisodeEntry(animeDir: UniFile, names: List<String>): UniFile? {
+        val byName = animeDir.listFiles().orEmpty().associateBy { it.name }
+        return names.firstNotNullOfOrNull { episodeEntryIn(byName, it) }
+    }
+
+    /**
+     * The entry for [name] in a listing: the directory of that name, which is
+     * what a download made by this app is, and otherwise a video file of it.
+     */
+    private fun episodeEntryIn(byName: Map<String?, UniFile>, name: String): UniFile? =
+        byName[name] ?: EPISODE_FILE_EXTENSIONS.firstNotNullOfOrNull { byName["$name.$it"] }
+
+    /**
+     * The name the download index knows [file] by, or null when it is not an
+     * episode download at all.
+     *
+     * The one definition both the index walk and the trash's paths use, so a
+     * tagged copy and the index entry it hides are always spelled the same.
+     */
+    fun episodeIndexName(file: UniFile): String? {
+        val name = file.name?.takeIf { it.isNotBlank() } ?: return null
+        return when {
+            // Ignore incomplete downloads
+            name.endsWith(Downloader.TMP_DIR_SUFFIX) -> null
+            file.isDirectory -> name
+            file.extension?.let { it in EPISODE_FILE_EXTENSIONS } == true -> file.nameWithoutExtension
+            else -> null
+        }
+    }
+
+    /**
+     * Renames an episode download to [indexName], keeping a bare file's
+     * extension - without it the file would stop being a download at all.
+     */
+    fun renameEpisodeEntry(entry: UniFile, indexName: String): Boolean {
+        val extension = entry.extension?.takeIf { !entry.isDirectory && it in EPISODE_FILE_EXTENSIONS }
+        return entry.renameTo(if (extension != null) "$indexName.$extension" else indexName)
+    }
+
+    companion object {
+        /** The video files the download index counts as an episode on their own. */
+        val EPISODE_FILE_EXTENSIONS = setOf("mp4", "mkv")
+    }
+    // <-- AM (EPISODE_FILE_DOWNLOADS)
 
     /**
      * Returns the download directory name for a source.
@@ -322,11 +465,6 @@ class DownloadProvider(
         }
     }
 
-    fun isEpisodeDirNameChanged(oldEpisode: Episode, newEpisode: Episode): Boolean {
-        return getEpisodeDirName(oldEpisode.name, oldEpisode.scanlator, oldEpisode.url) !=
-            getEpisodeDirName(newEpisode.name, newEpisode.scanlator, newEpisode.url)
-    }
-
     /**
      * Returns valid downloaded episode directory names.
      *
@@ -343,6 +481,18 @@ class DownloadProvider(
             addAll(legacyEpisodeDirNames)
         }
     }
+
+    // AM (DOWNLOAD_REGISTRY) -->
+    /**
+     * Every name an entry's folder could have been given, for matching a folder
+     * the download registry has no record of: both settings of the non-ASCII
+     * filename option, since a folder made before it was last changed was named
+     * under the other one. Episodes need no equivalent - their legacy names
+     * already cover both settings.
+     */
+    fun adoptableAnimeDirNames(animeTitle: String): Set<String> =
+        setOf(false, true).mapTo(HashSet()) { DiskUtil.buildValidFilename(animeTitle, disallowNonAscii = it) }
+    // <-- AM (DOWNLOAD_REGISTRY)
 
     // AM (FILE_SIZE) -->
 

@@ -10,11 +10,14 @@
 -- the trash can still be played from the file that never went anywhere.
 --
 -- What the tag costs instead is that two places have to agree the content is
--- gone, since it is still on disk: DownloadCache skips tagged directories while
--- indexing, and the local source skips tagged entries while listing. Both are
--- single points, which is why the row is keyed by PATH rather than by episode
--- id - those two work in directory names, and a tag they cannot match is a tag
--- that does nothing.
+-- gone, since it is still on disk: DownloadCache's readers subtract tagged
+-- downloads, and the local source skips tagged entries while listing.
+--
+-- AM (DOWNLOAD_REGISTRY): a download row is matched by episode_key - the
+-- episode's identity, which no rename touches - and path is only where its
+-- files are. Rows without a key (a superseded copy, or a row whose episode was
+-- gone before it could be keyed) are still matched by path. Local rows stay
+-- keyed by path: the local source works in directory names.
 --
 --   root 0 DOWNLOADS - path is `<source dir>/<entry dir>/<episode dir>`
 --   root 1 LOCAL     - path is the local entry's url, which addresses its
@@ -39,7 +42,14 @@ CREATE TABLE trashed_items(
     subtitle TEXT,
     thumbnail_url TEXT,
     size INTEGER NOT NULL,
-    date_trashed INTEGER NOT NULL
+    date_trashed INTEGER NOT NULL,
+    -- AM (DOWNLOAD_REGISTRY): what a download row tags, by identity rather than
+    -- by place - DownloadKey of the episode's url, which with source_id names
+    -- the episode on every install whatever its folder is called. Null for a
+    -- local row, and for a superseded copy: that copy shares its episode's
+    -- identity with the live download that replaced it, and must not hide it.
+    -- path is then only where the files are.
+    episode_key INTEGER
 );
 
 -- The identity of a row: one directory is in the trash once. Re-deleting the
@@ -47,6 +57,8 @@ CREATE TABLE trashed_items(
 CREATE UNIQUE INDEX trashed_items_root_path_index ON trashed_items(root, path);
 
 CREATE INDEX trashed_items_date_trashed_index ON trashed_items(date_trashed);
+
+CREATE INDEX trashed_items_episode_key_index ON trashed_items(source_id, episode_key);
 
 getAll:
 SELECT *
@@ -57,7 +69,7 @@ ORDER BY date_trashed DESC;
 -- it is read whenever the download cache or the local source rebuilds, and the
 -- titles and sizes beside them are of no use there.
 getHandles:
-SELECT root, path, source_id
+SELECT root, path, source_id, episode_key
 FROM trashed_items;
 
 getById:
@@ -72,6 +84,32 @@ getByPath:
 SELECT *
 FROM trashed_items
 WHERE root = :root AND path = :path;
+
+-- AM (DOWNLOAD_REGISTRY): the row tagging an episode's download, by identity.
+getByEpisodeKey:
+SELECT *
+FROM trashed_items
+WHERE root = 0 AND source_id = :sourceId AND episode_key = :episodeKey
+LIMIT 1;
+
+-- AM (DOWNLOAD_REGISTRY): download rows written before episode_key existed,
+-- which TrashManager fills in once from their episodes' urls.
+getUnkeyedDownloads:
+SELECT *
+FROM trashed_items
+WHERE root = 0 AND episode_key IS NULL AND episode_id IS NOT NULL;
+
+setEpisodeKey:
+UPDATE trashed_items
+SET episode_key = :episodeKey
+WHERE _id = :id;
+
+-- AM (STABLE_EPISODE_IDENTITY): an episode the source now addresses by another
+-- url keeps its tag.
+rekey:
+UPDATE trashed_items
+SET episode_key = :newKey
+WHERE root = 0 AND source_id = :sourceId AND episode_key = :oldKey;
 
 countAsFlow:
 SELECT COUNT(*)
@@ -96,9 +134,12 @@ LIMIT 1;
 
 upsert:
 INSERT OR REPLACE INTO trashed_items(
-    root, path, source_id, anime_id, episode_id, title, subtitle, thumbnail_url, size, date_trashed
+    root, path, source_id, anime_id, episode_id, title, subtitle, thumbnail_url, size, date_trashed, episode_key
 )
-VALUES (:root, :path, :sourceId, :animeId, :episodeId, :title, :subtitle, :thumbnailUrl, :size, :dateTrashed);
+VALUES (
+    :root, :path, :sourceId, :animeId, :episodeId, :title, :subtitle, :thumbnailUrl, :size, :dateTrashed,
+    :episodeKey
+);
 
 deleteById:
 DELETE FROM trashed_items

@@ -303,16 +303,22 @@ class DownloadManager(
         val episodeDir = provider.findEpisodeDir(episode.name, episode.scanlator, episode.url, anime.ogTitle, source)
         // <-- AM (CUSTOM_INFORMATION)
         // AY -->
-        val files = episodeDir?.listFiles().orEmpty()
-        // AM (SEPARATE_AUDIO_DOWNLOAD) -->
-        // By name before by type. An entry stored as separate streams has its
-        // video written as the download's scratch file and renamed, and a SAF
-        // provider fixes a document's type when it is CREATED - so that file
-        // can keep application/octet-stream through the rename and never
-        // match a test for "video" in its type at all.
-        val file = files.firstOrNull { it.name.orEmpty().endsWith(Downloader.VIDEO_SUFFIX) }
-            ?: files.firstOrNull { "video" in it.type.orEmpty() }
-        // <-- AM (SEPARATE_AUDIO_DOWNLOAD)
+        // AM (EPISODE_FILE_DOWNLOADS): a download that is a bare video file is
+        // its own video - the lookup returns it as readily as a directory.
+        val file = if (episodeDir != null && !episodeDir.isDirectory) {
+            episodeDir
+        } else {
+            val files = episodeDir?.listFiles().orEmpty()
+            // AM (SEPARATE_AUDIO_DOWNLOAD) -->
+            // By name before by type. An entry stored as separate streams has
+            // its video written as the download's scratch file and renamed, and
+            // a SAF provider fixes a document's type when it is CREATED - so
+            // that file can keep application/octet-stream through the rename
+            // and never match a test for "video" in its type at all.
+            files.firstOrNull { it.name.orEmpty().endsWith(Downloader.VIDEO_SUFFIX) }
+                ?: files.firstOrNull { "video" in it.type.orEmpty() }
+            // <-- AM (SEPARATE_AUDIO_DOWNLOAD)
+        }
         // <-- AY
 
         if (file == null) {
@@ -492,12 +498,14 @@ class DownloadManager(
                 return@launchIO
             }
 
-            // Tagged rather than deleted, and taken out of the cache either
-            // way: what makes content gone as far as the app is concerned is
-            // the cache not holding it, which is also what a restore undoes.
+            // Tagged rather than deleted, and the cache is left alone: the
+            // files have not moved, and what makes content gone as far as the
+            // app is concerned is the tag, which the cache's readers subtract
+            // themselves. Taking the directories out of the index here instead
+            // would mean putting them back on every restore, which is a walk
+            // of the whole downloads tree for a database write.
             if (trashManager.catches(anime)) {
                 trashManager.trashDownloads(filteredEpisodes, anime, source)
-                cache.removeEpisodes(filteredEpisodes, anime)
                 return@launchIO
             }
             // <-- AM (TRASH)
@@ -546,15 +554,23 @@ class DownloadManager(
                 // make both of those act on all of it. trashDownloads resolves
                 // each episode's directory, so episodes that were never
                 // downloaded cost nothing here.
+                // The cache is left alone here for the same reason it is in
+                // [deleteEpisodes]: nothing moved, and the tag is what hides it.
                 trashManager.trashDownloads(getEpisodesByAnimeId.await(anime.id), anime, source)
-                cache.removeAnime(anime)
                 return@launchIO
             }
             // <-- AM (TRASH)
 
-            // AM (CUSTOM_INFORMATION) -->
-            provider.findAnimeDir(anime.ogTitle, source)?.delete()
-            // <-- AM (CUSTOM_INFORMATION)
+            // AM (DOWNLOAD_REGISTRY): the entry's recorded folder - and when
+            // another entry's downloads share it, only this entry's own
+            // downloads in it, since the folder is not this entry's alone.
+            if (cache.isFolderShared(anime)) {
+                provider.findEpisodeDirs(getEpisodesByAnimeId.await(anime.id), anime, source)
+                    .second
+                    .forEach { it.delete() }
+            } else {
+                provider.findAnimeDir(anime, source)?.delete()
+            }
             cache.removeAnime(anime)
 
             // Delete source directory if empty
@@ -646,71 +662,11 @@ class DownloadManager(
         }
     }
 
-    /**
-     * Renames anime download folder
-     *
-     * @param anime the anime
-     * @param newTitle the new anime title.
-     */
-    suspend fun renameAnime(anime: Anime, newTitle: String) {
-        val source = sourceManager.getOrStub(anime.source)
-        // AM (CUSTOM_INFORMATION) -->
-        val oldFolder = provider.findAnimeDir(anime.ogTitle, source) ?: return
-        // <-- AM (CUSTOM_INFORMATION)
-        val newName = provider.getAnimeDirName(newTitle)
-
-        if (oldFolder.name == newName) return
-
-        // just to be safe, don't allow downloads for this anime while renaming it
-        downloader.removeFromQueue(anime)
-
-        val capitalizationChanged = oldFolder.name.equals(newName, ignoreCase = true)
-        if (capitalizationChanged) {
-            val tempName = newName + Downloader.TMP_DIR_SUFFIX
-            if (!oldFolder.renameTo(tempName)) {
-                logcat(LogPriority.ERROR) { "Failed to rename anime download folder: ${oldFolder.name}" }
-                return
-            }
-        }
-
-        if (oldFolder.renameTo(newName)) {
-            cache.renameAnime(anime, oldFolder, newTitle)
-        } else {
-            logcat(LogPriority.ERROR) { "Failed to rename anime download folder: ${oldFolder.name}" }
-        }
-    }
-
-    /**
-     * Renames an already downloaded episode
-     *
-     * @param source the source of the anime.
-     * @param anime the anime of the episode.
-     * @param oldEpisode the existing episode with the old name.
-     * @param newEpisode the target episode with the new name.
-     */
-    suspend fun renameEpisode(source: AnimeSource, anime: Anime, oldEpisode: Episode, newEpisode: Episode) {
-        val oldNames = provider.getValidEpisodeDirNames(oldEpisode.name, oldEpisode.scanlator, oldEpisode.url)
-        // AM (CUSTOM_INFORMATION) -->
-        val animeDir = provider.getAnimeDir(anime.ogTitle, source).getOrElse { e ->
-            logcat(LogPriority.ERROR, e) { "Anime download folder doesn't exist. Skipping renaming after source sync" }
-            return
-        }
-        // <-- AM (CUSTOM_INFORMATION)
-
-        // Assume there's only 1 version of the episode name formats present
-        val oldDownload = oldNames.asSequence()
-            .mapNotNull { animeDir.findFile(it) }
-            .firstOrNull() ?: return
-
-        val newName = provider.getEpisodeDirName(newEpisode.name, newEpisode.scanlator, newEpisode.url)
-        if (oldDownload.name == newName) return
-
-        if (oldDownload.renameTo(newName)) {
-            cache.removeEpisode(oldEpisode, anime)
-            cache.addEpisode(newName, animeDir, anime)
-        } else {
-            logcat(LogPriority.ERROR) { "Could not rename downloaded episode: ${oldNames.joinToString()}" }
-        }
+    // AM (STABLE_EPISODE_IDENTITY)
+    /** An episode of [anime] the source now addresses by [newUrl] - see [DownloadCache.rekeyEpisode]. */
+    suspend fun rekeyEpisode(anime: Anime, oldUrl: String, newUrl: String) {
+        cache.rekeyEpisode(anime, oldUrl, newUrl)
+        trashManager.rekeyEpisode(anime.source, oldUrl, newUrl)
     }
 
     private suspend fun getEpisodesToDelete(episodes: List<Episode>, anime: Anime): List<Episode> {

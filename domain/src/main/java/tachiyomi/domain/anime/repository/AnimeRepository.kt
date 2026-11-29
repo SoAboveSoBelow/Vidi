@@ -36,6 +36,10 @@ interface AnimeRepository {
 
     fun getFavoritesBySourceId(sourceId: Long): Flow<List<Anime>>
 
+    // AM (DOWNLOAD_REGISTRY)
+    /** Every entry of [sourceId], in the library or not. */
+    suspend fun getAllBySourceId(sourceId: Long): List<Anime>
+
     // AM (MERGED_SOURCES) -->
     /**
      * [getFavoritesBySourceId] widened to everything [sourceId] contributes to

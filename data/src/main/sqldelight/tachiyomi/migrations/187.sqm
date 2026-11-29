@@ -1,0 +1,6 @@
+-- AM (DOWNLOAD_REGISTRY): download rows tag an episode by identity - see
+-- data/trashed_items.sq. Existing rows are left null and keyed by TrashManager
+-- from their episodes' urls, which a migration cannot hash.
+ALTER TABLE trashed_items ADD COLUMN episode_key INTEGER;
+
+CREATE INDEX trashed_items_episode_key_index ON trashed_items(source_id, episode_key);

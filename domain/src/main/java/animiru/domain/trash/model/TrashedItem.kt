@@ -34,7 +34,10 @@ enum class TrashRoot {
 data class TrashedItem(
     val id: Long,
     val root: TrashRoot,
-    /** The directory this row tags, relative to [root]. The row's real identity. */
+    /**
+     * The directory this row tags, relative to [root]. A local row's identity;
+     * for a download row with an [episodeKey], only where its files are.
+     */
     val path: String,
     val sourceId: Long,
     val animeId: Long,
@@ -48,9 +51,25 @@ data class TrashedItem(
     /** Bytes measured at deletion time - nothing writes into the directory after. */
     val size: Long,
     val dateTrashed: Long,
+    // AM (DOWNLOAD_REGISTRY)
+    /**
+     * The episode a download row tags, by [animiru.domain.download.model.DownloadKey]
+     * of its url - with [sourceId], what the row is matched by. Null for a local
+     * row, and for a superseded copy, which shares that identity with the live
+     * download that replaced it and must not hide it.
+     */
+    val episodeKey: Long? = null,
 ) {
 
     /** Whether the whole entry is in the trash, rather than one episode of it. */
     val isWholeEntry: Boolean get() = episodeId == null
 }
+// AM (DOWNLOAD_REGISTRY)
+/** What [animiru.domain.trash.service.TrashIndex] is built from: one row's handles. */
+data class TrashHandle(
+    val root: TrashRoot,
+    val path: String,
+    val sourceId: Long,
+    val episodeKey: Long?,
+)
 // <-- AM (TRASH)

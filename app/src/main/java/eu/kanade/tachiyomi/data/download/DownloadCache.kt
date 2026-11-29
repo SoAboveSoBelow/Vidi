@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.data.download
 
 import android.content.Context
-import androidx.core.net.toUri
 // AM (TRASH)
 import animiru.domain.trash.service.TrashIndex
 import com.hippo.unifile.UniFile
@@ -9,6 +8,8 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.data.download.DownloadRegistry.Companion.key
+import eu.kanade.tachiyomi.data.download.DownloadRegistry.Location
 import eu.kanade.tachiyomi.util.storage.size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -17,8 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.debounce
@@ -29,41 +29,31 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromByteArray
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encodeToByteArray
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
-import tachiyomi.core.common.storage.extension
-import tachiyomi.core.common.storage.nameWithoutExtension
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
+import tachiyomi.domain.anime.repository.AnimeRepository
 import tachiyomi.domain.episode.model.Episode
+import tachiyomi.domain.episode.repository.EpisodeRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.storage.service.StorageManager
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.io.File
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Cache where we dump the downloads directory from the filesystem. This class is needed because
- * directory checking is expensive and it slows down the app. The cache is invalidated by the time
- * defined in [renewInterval] as we don't have any control over the filesystem and the user can
- * delete the folders at any time without the app noticing.
+ * What is downloaded, answered without touching the filesystem.
+ *
+ * AM (DOWNLOAD_REGISTRY): answered from [DownloadRegistry], which records each
+ * download by its source's own identifiers and where it actually is. This class
+ * used to be a copy of the downloads folder's names, matched against names
+ * rebuilt from titles on every question; now it asks the registry by source id
+ * and episode url, and its only remaining job with the filesystem is the
+ * reconcile - catching what changed on disk behind the app's back, and recording
+ * folders the registry does not know yet.
  */
 @Inject
 @SingleIn(AppScope::class)
@@ -74,6 +64,11 @@ class DownloadCache(
     private val storageManager: StorageManager,
     // AM (TRASH)
     private val trashIndex: TrashIndex,
+    // AM (DOWNLOAD_REGISTRY) -->
+    private val registry: DownloadRegistry,
+    private val animeRepository: AnimeRepository,
+    private val episodeRepository: EpisodeRepository,
+    // <-- AM (DOWNLOAD_REGISTRY)
 ) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -84,15 +79,28 @@ class DownloadCache(
         .shareIn(scope, SharingStarted.Lazily, 1)
 
     /**
-     * The interval after which this cache should be invalidated. 1 hour shouldn't cause major
-     * issues, as the cache is only used for UI feedback.
+     * How often the reconcile runs on its own. It exists for changes made outside
+     * the app - a folder deleted in a file manager - which nothing announces.
      */
     private val renewInterval = 1.hours.inWholeMilliseconds
 
-    /**
-     * The last time the cache was refreshed.
-     */
+    /** When the last reconcile, or the load that made one unnecessary, finished. */
+    @Volatile
     private var lastRenew = 0L
+
+    /**
+     * Downloads on disk that matched no entry when last tried - orphans of an
+     * entry that is gone, or of a url the source has since changed. Remembered
+     * so the hourly reconcile does not query every entry of their source again
+     * for nothing; forgotten when a re-index is asked for or the storage moves,
+     * either of which can change the answer. Only the reconcile touches it, and
+     * only one reconcile runs at a time.
+     */
+    private val unadoptable = HashSet<String>()
+
+    /** Whether the registry has been read; nothing reconciles against an unread one. */
+    @Volatile
+    private var loaded = false
     private var renewalJob: Job? = null
 
     private val _isInitializing = MutableStateFlow(false)
@@ -100,45 +108,36 @@ class DownloadCache(
         .debounce(1.seconds) // Don't notify if it finishes quickly enough
         .stateIn(scope, SharingStarted.WhileSubscribed(), false)
 
-    private val diskCacheFile: File
-        get() = File(context.cacheDir, "dl_index_cache_v3")
-
-    private val rootDownloadsDirMutex = Mutex()
-    private var rootDownloadsDir = RootDirectory(storageManager.getDownloadsDirectory())
-
     init {
-        // Attempt to read cache file
-        scope.launch {
-            rootDownloadsDirMutex.withLock {
-                try {
-                    if (diskCacheFile.exists()) {
-                        val diskCache = diskCacheFile.inputStream().use {
-                            ProtoBuf.decodeFromByteArray<RootDirectory>(it.readBytes())
-                        }
-                        rootDownloadsDir = diskCache
-                        lastRenew = System.currentTimeMillis()
-                    }
-                } catch (e: Throwable) {
-                    logcat(LogPriority.ERROR, e) { "Failed to initialize from disk cache" }
-                    diskCacheFile.delete()
-                }
-            }
-        }
+        // AM (DOWNLOAD_REGISTRY): the index this class used to persist in the
+        // app's cache folder, replaced by the registry kept with the downloads.
+        File(context.cacheDir, "dl_index_cache_v3").delete()
+
+        renewalJob = scope.launchIO { load(reconcile = false) }
 
         storageManager.changes
-            .onEach { invalidateCache() }
+            .onEach { reload() }
             .launchIn(scope)
 
-        // AM (TRASH): trashing and restoring both change what this index should
-        // hold while the filesystem is untouched, so the index is what has to
-        // be rebuilt - there is no file event to notice.
+        // AM (TRASH): a trash change moves no files - tagging is a database
+        // write - so nothing recorded becomes wrong. What the trash covers is
+        // subtracted by the readers instead (see [isTrashed]), and this only
+        // tells the screens showing download state to redraw.
         trashIndex.changes
-            .onEach { invalidateCache() }
+            .onEach { notifyObservers() }
+            .launchIn(scope)
+
+        registry.changes
+            .onEach { notifyObservers() }
             .launchIn(scope)
     }
 
     /**
      * Returns true if the episode is downloaded.
+     *
+     * AM (DOWNLOAD_REGISTRY): looked up by [sourceId] and [episodeUrl] alone. The
+     * names are kept for [skipCache], which asks the filesystem and, for a copy
+     * with no record, can only find it by name.
      *
      * @param episodeName the name of the episode to query.
      * @param episodeScanlator scanlator of the episode to query
@@ -162,18 +161,11 @@ class DownloadCache(
 
         renewCache()
 
-        val sourceDir = rootDownloadsDir.sourceDirs[sourceId]
-        if (sourceDir != null) {
-            val animeDir = sourceDir.animeDirs[provider.getAnimeDirName(animeTitle)]
-            if (animeDir != null) {
-                return provider.getValidEpisodeDirNames(
-                    episodeName,
-                    episodeScanlator,
-                    episodeUrl,
-                ).any { it in animeDir.episodeDirs }
-            }
-        }
-        return false
+        val location = registry.snapshot.locate(sourceId, episodeUrl) ?: return false
+        // AM (TRASH): the files are still on the device, which is what is
+        // recorded - but a tagged copy is deleted as far as the rest of the app
+        // is concerned, so the answer is no.
+        return !isTrashed(location)
     }
 
     /**
@@ -181,12 +173,8 @@ class DownloadCache(
      */
     fun getTotalDownloadCount(): Int {
         renewCache()
-
-        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
-            sourceDir.animeDirs.values.sumOf { animeDir ->
-                animeDir.episodeDirs.size
-            }
-        }
+        // AM (TRASH)
+        return registry.snapshot.all().count { !isTrashed(it) }
     }
 
     /**
@@ -196,17 +184,12 @@ class DownloadCache(
      */
     fun getDownloadCount(anime: Anime): Int {
         renewCache()
-
-        val sourceDir = rootDownloadsDir.sourceDirs[anime.source]
-        if (sourceDir != null) {
-            // AM (CUSTOM_INFORMATION) -->
-            val animeDir = sourceDir.animeDirs[provider.getAnimeDirName(anime.ogTitle)]
-            // <-- AM (CUSTOM_INFORMATION)
-            if (animeDir != null) {
-                return animeDir.episodeDirs.size
-            }
-        }
-        return 0
+        // AM (DOWNLOAD_REGISTRY): this entry's own downloads - another entry
+        // whose title names the same folder no longer counts toward it.
+        return registry.snapshot.ofAnime(anime.source, anime.url)
+            .distinctBy { it.episodeKey }
+            // AM (TRASH)
+            .count { !isTrashed(it) }
     }
 
     // AM (STORAGE_SCREEN) -->
@@ -217,63 +200,162 @@ class DownloadCache(
     fun getTotalDownloadSize(): Long {
         renewCache()
 
-        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
-            sourceDir.dir?.size() ?: 0L
-        }
+        val root = storageManager.getDownloadsDirectory() ?: return 0L
+        val sourceDirNames = registry.snapshot.sourceDirNames.values.mapTo(HashSet()) { it.lowercase() }
+        return root.listFiles().orEmpty()
+            .filter { dir -> dir.isDirectory && dir.name?.lowercase()?.let { it in sourceDirNames } == true }
+            .sumOf { it.size() }
     }
 
     /**
      * Returns the total size of downloaded episodes for an anime.
+     *
+     * AM (DOWNLOAD_REGISTRY): the entry's folder as a whole, as before - unless
+     * another entry shares it, in which case only this entry's own downloads.
      *
      * @param anime the anime to check.
      */
     fun getDownloadSize(anime: Anime): Long {
         renewCache()
 
-        return rootDownloadsDir.sourceDirs[anime.source]?.animeDirs?.get(
-            provider.getAnimeDirName(
-                // AM (CUSTOM_INFORMATION) -->
-                anime.ogTitle,
-                // <-- AM (CUSTOM_INFORMATION)
-            ),
-        )?.dir?.size() ?: 0
+        val snapshot = registry.snapshot
+        val root = storageManager.getDownloadsDirectory() ?: return 0L
+        return snapshot.ofAnime(anime.source, anime.url)
+            .groupBy { it.sourceDirName to it.folderName }
+            .entries
+            .sumOf { (dirs, locations) ->
+                val folder = root.findFile(dirs.first)?.findFile(dirs.second) ?: return@sumOf 0L
+                if (!snapshot.isShared(anime.source, dirs.second)) {
+                    folder.size()
+                } else {
+                    locations.sumOf { provider.findEpisodeEntry(folder, listOf(it.name))?.size() ?: 0L }
+                }
+            }
     }
     // <-- AM (STORAGE_SCREEN)
 
+    // AM (TRASH) -->
+
     /**
-     * Adds an episode that has just been download to this cache.
+     * Whether a recorded download is tagged.
      *
-     * @param episodeDirName the downloaded episodes's directory name.
-     * @param animeUniFile the directory of the anime.
-     * @param anime the anime of the episode.
+     * The trash is applied here rather than left out of the record, because
+     * tagging moves nothing: a record with the tagged copies taken out of it
+     * would need them put back on every restore. Asked once per episode per
+     * redraw, so it costs a map lookup, and nothing at all while the trash is
+     * empty.
      */
-    suspend fun addEpisode(episodeDirName: String, animeUniFile: UniFile, anime: Anime) {
-        rootDownloadsDirMutex.withLock {
-            // Retrieve the cached source directory or cache a new one
-            var sourceDir = rootDownloadsDir.sourceDirs[anime.source]
-            if (sourceDir == null) {
-                val source = sourceManager.get(anime.source) ?: return
-                val sourceUniFile = provider.findSourceDir(source) ?: return
-                sourceDir = SourceDirectory(sourceUniFile)
-                rootDownloadsDir.sourceDirs += anime.source to sourceDir
-            }
-
-            // Retrieve the cached anime directory or cache a new one
-            // AM (CUSTOM_INFORMATION) -->
-            val animeDirName = provider.getAnimeDirName(anime.ogTitle)
-            // <-- AM (CUSTOM_INFORMATION)
-            var animeDir = sourceDir.animeDirs[animeDirName]
-            if (animeDir == null) {
-                animeDir = AnimeDirectory(animeUniFile)
-                sourceDir.animeDirs += animeDirName to animeDir
-            }
-
-            // Save the episode directory
-            animeDir.episodeDirs += episodeDirName
-        }
-
-        notifyChanges()
+    private fun isTrashed(location: Location): Boolean {
+        if (trashIndex.isEmpty()) return false
+        // AM (DOWNLOAD_REGISTRY): by identity, and by place only for the rows
+        // that have none.
+        return trashIndex.isDownloadKeyTrashed(location.sourceId, location.episodeKey) ||
+            trashIndex.isDownloadTrashed(location.sourceDirName, location.folderName, location.name)
     }
+
+    /**
+     * Forgets the recorded download of the episode [episodeKey] of [sourceId] -
+     * a keyed trash row's copy, purged, which is found by its identity.
+     */
+    suspend fun removeDownloadKey(sourceId: Long, episodeKey: Long) {
+        val location = registry.snapshot.locateKey(sourceId, episodeKey) ?: return
+        registry.apply(listOf(DownloadRegistry.RemoveAt(location.sourceDirName, location.folderName, location.name)))
+    }
+
+    /**
+     * Forgets whatever is recorded at `<source>/<folder>/<name>`.
+     *
+     * For a copy that actually left the disk while it was in the trash - a
+     * purge, or one a replacement download took the name of. Trashing itself
+     * never calls this: nothing moved, and the readers already treat a tagged
+     * copy as gone.
+     */
+    suspend fun removeDownloadHandle(path: String) {
+        val (sourceDirName, folderName, name) = splitDownloadHandle(path) ?: return
+        registry.apply(listOf(DownloadRegistry.RemoveAt(sourceDirName, folderName, name)))
+    }
+
+    /**
+     * Records the copy at `<source>/<folder>/<name>` as the download of
+     * [episodeId] - a restore that had to rename a superseded copy back, the
+     * one case where something leaves the trash under a name it had no record
+     * under.
+     *
+     * An entry or episode that no longer has a row cannot be recorded by its
+     * identifiers, so that case falls back to a reconcile, which records what it
+     * can match by name. It is rare enough that a walk is the right price.
+     */
+    suspend fun addDownloadHandle(path: String, sourceId: Long, animeId: Long, episodeId: Long?) {
+        val (sourceDirName, folderName, name) = splitDownloadHandle(path) ?: return
+        val episode = episodeId?.let { episodeRepository.getEpisodeById(it) }
+        val anime = try {
+            animeRepository.getAnimeById(animeId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (episode == null || anime == null) {
+            invalidateCache()
+            return
+        }
+        registry.apply(
+            listOf(DownloadRegistry.Put(sourceId, sourceDirName, folderName, key(anime.url), key(episode.url), name)),
+        )
+    }
+
+    /** `<source>/<folder>/<name>` split, or null for any other shape. */
+    private fun splitDownloadHandle(path: String): Triple<String, String, String>? {
+        val parts = path.split('/')
+        if (parts.size != 3 || parts.any { it.isEmpty() }) return null
+        return Triple(parts[0], parts[1], parts[2])
+    }
+    // <-- AM (TRASH)
+
+    // AM (DOWNLOAD_REGISTRY) -->
+
+    /**
+     * Records a download that has just finished: [name] in [folderName] under
+     * [sourceDirName], as the copy of [episode] of [anime].
+     */
+    suspend fun recordDownload(
+        anime: Anime,
+        episode: Episode,
+        sourceDirName: String,
+        folderName: String,
+        name: String,
+    ) {
+        registry.apply(
+            listOf(
+                DownloadRegistry.Put(
+                    sourceId = anime.source,
+                    sourceDirName = sourceDirName,
+                    folderName = folderName,
+                    animeKey = key(anime.url),
+                    episodeKey = key(episode.url),
+                    name = name,
+                ),
+            ),
+        )
+    }
+
+    /**
+     * An episode of [anime] the source now addresses by [newUrl] instead of
+     * [oldUrl]. Written to disk before returning, so it is never behind the
+     * database row it has to keep matching - see [DownloadRegistry.Rekey].
+     */
+    suspend fun rekeyEpisode(anime: Anime, oldUrl: String, newUrl: String) {
+        if (registry.snapshot.locate(anime.source, oldUrl) == null) return
+        registry.apply(listOf(DownloadRegistry.Rekey(anime.source, key(anime.url), key(oldUrl), key(newUrl))))
+        registry.flush()
+    }
+
+    /** Whether another entry also has downloads in [anime]'s folder. */
+    fun isFolderShared(anime: Anime): Boolean {
+        val folder = registry.snapshot.folderOf(anime.source, anime.url) ?: return false
+        return registry.snapshot.isShared(anime.source, folder.folderName)
+    }
+    // <-- AM (DOWNLOAD_REGISTRY)
 
     /**
      * Removes an episode that has been deleted from this cache.
@@ -282,19 +364,7 @@ class DownloadCache(
      * @param anime the anime of the episode.
      */
     suspend fun removeEpisode(episode: Episode, anime: Anime) {
-        rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[anime.source] ?: return
-            // AM (CUSTOM_INFORMATION) -->
-            val animeDir = sourceDir.animeDirs[provider.getAnimeDirName(anime.ogTitle)] ?: return
-            // <-- AM (CUSTOM_INFORMATION)
-            provider.getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url).forEach {
-                if (it in animeDir.episodeDirs) {
-                    animeDir.episodeDirs -= it
-                }
-            }
-        }
-
-        notifyChanges()
+        removeEpisodes(listOf(episode), anime)
     }
 
     /**
@@ -304,21 +374,8 @@ class DownloadCache(
      * @param anime the anime of the episode.
      */
     suspend fun removeEpisodes(episodes: List<Episode>, anime: Anime) {
-        rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[anime.source] ?: return
-            // AM (CUSTOM_INFORMATION) -->
-            val animeDir = sourceDir.animeDirs[provider.getAnimeDirName(anime.ogTitle)] ?: return
-            // <-- AM (CUSTOM_INFORMATION)
-            episodes.forEach { episode ->
-                provider.getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url).forEach {
-                    if (it in animeDir.episodeDirs) {
-                        animeDir.episodeDirs -= it
-                    }
-                }
-            }
-        }
-
-        notifyChanges()
+        val animeKey = key(anime.url)
+        registry.apply(episodes.map { DownloadRegistry.Remove(anime.source, animeKey, key(it.url)) })
     }
 
     /**
@@ -327,250 +384,250 @@ class DownloadCache(
      * @param anime the anime to remove.
      */
     suspend fun removeAnime(anime: Anime) {
-        rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[anime.source] ?: return
-            // AM (CUSTOM_INFORMATION) -->
-            val animeDirName = provider.getAnimeDirName(anime.ogTitle)
-            // <-- AM (CUSTOM_INFORMATION)
-            if (sourceDir.animeDirs.containsKey(animeDirName)) {
-                sourceDir.animeDirs -= animeDirName
-            }
-        }
-
-        notifyChanges()
-    }
-
-    /**
-     * Renames an anime in this cache.
-     *
-     * @param anime the anime being renamed.
-     * @param animeUniFile the anime's new directory.
-     * @param newTitle the anime's new title.
-     */
-    suspend fun renameAnime(anime: Anime, animeUniFile: UniFile, newTitle: String) {
-        rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[anime.source] ?: return
-            // AM (CUSTOM_INFORMATION) -->
-            val oldAnimeDirName = provider.getAnimeDirName(anime.ogTitle)
-            // <-- AM (CUSTOM_INFORMATION)
-            var oldEpisodeDirs: MutableSet<String>? = null
-            // Save the old name's cached episode dirs
-            if (sourceDir.animeDirs.containsKey(oldAnimeDirName)) {
-                oldEpisodeDirs = sourceDir.animeDirs[oldAnimeDirName]?.episodeDirs
-                sourceDir.animeDirs -= oldAnimeDirName
-            }
-
-            // Retrieve/create the cached anime directory for new name
-            val newAnimeDirName = provider.getAnimeDirName(newTitle)
-            var animeDir = sourceDir.animeDirs[newAnimeDirName]
-            if (animeDir == null) {
-                animeDir = AnimeDirectory(animeUniFile)
-                sourceDir.animeDirs += newAnimeDirName to animeDir
-            }
-
-            // Add the old episodes to new name's cache
-            if (!oldEpisodeDirs.isNullOrEmpty()) {
-                animeDir.episodeDirs += oldEpisodeDirs
-            }
-        }
-
-        notifyChanges()
+        registry.apply(listOf(DownloadRegistry.RemoveAnime(anime.source, key(anime.url))))
     }
 
     suspend fun removeSource(source: AnimeSource) {
-        rootDownloadsDirMutex.withLock {
-            rootDownloadsDir.sourceDirs -= source.id
-        }
-
-        notifyChanges()
-    }
-
-    fun invalidateCache() {
-        lastRenew = 0L
-        renewalJob?.cancel()
-        diskCacheFile.delete()
-        renewCache()
+        registry.apply(listOf(DownloadRegistry.RemoveSource(source.id)))
     }
 
     /**
-     * Renews the downloads cache.
+     * Reconciles now, with the indexing banner up.
+     *
+     * AM (DOWNLOAD_REGISTRY): nothing recorded is discarded first. The record is
+     * the only thing that knows which entry each folder belongs to; checking it
+     * against the disk is what this asks for, not starting over without it.
      */
-    private fun renewCache() {
-        // Avoid renewing cache if in the process nor too often
-        if (lastRenew + renewInterval >= System.currentTimeMillis() || renewalJob?.isActive == true) {
-            return
-        }
-
-        renewalJob = scope.launchIO {
-            if (lastRenew == 0L) {
-                _isInitializing.emit(true)
+    fun invalidateCache() {
+        synchronized(this) {
+            renewalJob?.cancel()
+            renewalJob = scope.launchIO {
+                unadoptable.clear()
+                if (loaded) reconcile(showProgress = true) else load(reconcile = true)
             }
+        }
+    }
+
+    /** The downloads folder moved: read its record, and reconcile it straight away. */
+    private fun reload() {
+        synchronized(this) {
+            loaded = false
+            renewalJob?.cancel()
+            renewalJob = scope.launchIO {
+                unadoptable.clear()
+                load(reconcile = true)
+            }
+        }
+    }
+
+    /**
+     * Reads the record for the current downloads folder.
+     *
+     * A folder with no record yet is reconciled at once, banner up, since until
+     * that finishes nothing in it reads as downloaded - the first launch after
+     * the registry existed is the case that takes a while. A folder that has one
+     * is trusted until the next scheduled reconcile, which is what makes startup
+     * a single read.
+     */
+    private suspend fun load(reconcile: Boolean) {
+        val found = registry.load()
+        loaded = true
+        if (found && !reconcile) {
+            lastRenew = System.currentTimeMillis()
+            notifyObservers()
+        } else {
+            reconcile(showProgress = true)
+        }
+    }
+
+    /** Starts a reconcile in the background when the last one is old enough. */
+    private fun renewCache() {
+        if (!loaded) return
+        // Avoid renewing cache if in the process nor too often
+        if (lastRenew + renewInterval >= System.currentTimeMillis()) return
+        synchronized(this) {
+            if (renewalJob?.isActive == true) return
+            renewalJob = scope.launchIO { reconcile(showProgress = false) }
+        }
+    }
+
+    // AM (DOWNLOAD_REGISTRY) -->
+
+    /** One source folder as the reconcile found it. */
+    private class WalkedSource(
+        val name: String,
+        /** Entry folder name to the download names in it; a null value is a folder that could not be listed. */
+        val folders: Map<String, Set<String>?>?,
+    )
+
+    /**
+     * Checks the record against the disk and records what it is missing.
+     *
+     * Two directions: recorded downloads that are no longer there are forgotten,
+     * and folders with no record are matched to their entries by name - the way
+     * every download was found before the registry - and recorded from then on.
+     *
+     * Only what the disk positively shows is acted on. Storage that is missing,
+     * or a downloads folder that lists as empty while downloads are recorded in
+     * it, says the storage is not readable right now - an unmounted card or a
+     * revoked grant - and not that everything on it was deleted; so is a folder
+     * that cannot be listed. Those change nothing.
+     */
+    private suspend fun reconcile(showProgress: Boolean) {
+        if (showProgress) _isInitializing.value = true
+        try {
+            val root = storageManager.getDownloadsDirectory()
+            if (root == null || !root.exists()) return
 
             // Try to wait until extensions and sources have loaded
-            var sources = emptyList<AnimeSource>()
-            withTimeoutOrNull(30.seconds) {
-                sourceManager.isInitialized.first { it }
+            withTimeoutOrNull(30.seconds) { sourceManager.isInitialized.first { it } }
 
-                sources = getSources()
-            }
+            val walked = walk(root) ?: return
+            val snapshot = registry.snapshot
+            if (walked.isEmpty() && !snapshot.isEmpty()) return
 
-            val sourceMap = sources.associate { provider.getSourceDirName(it).lowercase() to it.id }
+            val ops = ArrayList<DownloadRegistry.Op>()
+            forgetMissing(snapshot, walked, ops)
+            adoptUnrecorded(snapshot, walked, ops)
+            registry.apply(ops, ensureFile = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logcat(LogPriority.ERROR, e) { "DownloadCache: failed to reconcile" }
+        } finally {
+            lastRenew = System.currentTimeMillis()
+            if (showProgress) _isInitializing.value = false
+            notifyObservers()
+        }
+    }
 
-            rootDownloadsDirMutex.withLock {
-                val updatedRootDir = RootDirectory(storageManager.getDownloadsDirectory())
-
-                updatedRootDir.sourceDirs = updatedRootDir.dir?.listFiles().orEmpty()
-                    .filter { it.isDirectory && !it.name.isNullOrBlank() }
-                    .mapNotNull { dir ->
-                        val sourceId = sourceMap[dir.name!!.lowercase()]
-                        sourceId?.let { it to SourceDirectory(dir) }
-                    }
-                    .toMap()
-
-                updatedRootDir.sourceDirs.values.map { sourceDir ->
+    /** The downloads folder's source folders and what is in them, or null when it cannot be listed. */
+    private suspend fun walk(root: UniFile): Map<String, WalkedSource>? {
+        val sourceDirs = root.listFiles() ?: return null
+        return coroutineScope {
+            sourceDirs
+                .filter { it.isDirectory && !it.name.isNullOrBlank() }
+                .map { dir ->
                     async {
-                        // AM (TRASH): the directory names the index is keyed by
-                        // are the ones this walk is reading, both produced by
-                        // DownloadProvider - so a tagged directory is matched
-                        // here by name rather than resolved through the entry
-                        // it used to belong to, which may no longer exist.
-                        val sourceDirName = sourceDir.dir?.name.orEmpty()
-
-                        sourceDir.animeDirs = sourceDir.dir?.listFiles().orEmpty()
-                            .filter { it.isDirectory && !it.name.isNullOrBlank() }
-                            .associate { it.name!! to AnimeDirectory(it) }
-
-                        sourceDir.animeDirs.forEach { (animeDirName, animeDir) ->
-                            val episodeDirs = animeDir.dir?.listFiles().orEmpty()
-                                .mapNotNull {
-                                    when {
-                                        // Ignore incomplete downloads
-                                        it.name?.endsWith(Downloader.TMP_DIR_SUFFIX) == true -> null
-                                        // Folder of videos
-                                        it.isDirectory -> it.name
-                                        // AY -->
-                                        // MP4 files
-                                        it.isFile && it.extension == "mp4" -> it.nameWithoutExtension
-                                        // MKV files
-                                        it.isFile && it.extension == "mkv" -> it.nameWithoutExtension
-                                        // <-- AY
-                                        // Anything else is irrelevant
-                                        else -> null
-                                    }
+                        val folders = dir.listFiles()
+                            ?.filter { it.isDirectory && !it.name.isNullOrBlank() }
+                            ?.associate { folder ->
+                                // AM (EPISODE_FILE_DOWNLOADS): a folder of videos,
+                                // or a bare video file - spelled by the provider,
+                                // so the lookups that act on a download find
+                                // exactly what this counts as one.
+                                folder.name!! to folder.listFiles()?.mapNotNullTo(HashSet()) {
+                                    provider.episodeIndexName(it)
                                 }
-                                .toMutableSet()
-
-                            // AM (TRASH): the episodes of this entry that are
-                            // tagged. Subtracted rather than tested one by one
-                            // so an entry with nothing in the trash - the usual
-                            // case - costs one set lookup for the whole folder.
-                            val trashed = trashIndex.trashedEpisodeDirs(sourceDirName, animeDirName)
-                            if (trashed.isNotEmpty()) {
-                                episodeDirs.removeAll(trashed)
                             }
-
-                            animeDir.episodeDirs = episodeDirs
-                        }
+                        dir.name!!.lowercase() to WalkedSource(dir.name!!, folders)
                     }
                 }
-                    .awaitAll()
+                .awaitAll()
+                .toMap()
+        }
+    }
 
-                rootDownloadsDir = updatedRootDir
-            }
-
-            _isInitializing.emit(false)
-        }.also {
-            it.invokeOnCompletion(onCancelling = true) { exception ->
-                if (exception != null && exception !is CancellationException) {
-                    logcat(LogPriority.ERROR, exception) { "DownloadCache: failed to create cache" }
+    /** Forgets recorded downloads the disk positively shows are gone. */
+    private fun forgetMissing(
+        snapshot: DownloadRegistry.Snapshot,
+        walked: Map<String, WalkedSource>,
+        ops: MutableList<DownloadRegistry.Op>,
+    ) {
+        snapshot.all().forEach { location ->
+            val gone = when (val source = walked[location.sourceDirName.lowercase()]) {
+                null -> true
+                else -> {
+                    val folders = source.folders ?: return@forEach
+                    if (!folders.containsKey(location.folderName)) {
+                        true
+                    } else {
+                        val names = folders[location.folderName] ?: return@forEach
+                        location.name !in names
+                    }
                 }
-                lastRenew = System.currentTimeMillis()
-                notifyChanges()
             }
+            if (gone) ops += DownloadRegistry.RemoveAt(location.sourceDirName, location.folderName, location.name)
+        }
+    }
+
+    /**
+     * Records the downloads on disk that the registry has no record of, by
+     * matching them to their entries the way they used to be found: an entry
+     * folder by its title, an episode by its names.
+     *
+     * Every entry of the source is a candidate, not only the library's, since
+     * downloads can outlive an entry's place in it - and more than one entry can
+     * claim a folder, each taking the episodes whose names are its own.
+     */
+    private suspend fun adoptUnrecorded(
+        snapshot: DownloadRegistry.Snapshot,
+        walked: Map<String, WalkedSource>,
+        ops: MutableList<DownloadRegistry.Op>,
+    ) {
+        val recorded = snapshot.all().mapTo(HashSet()) {
+            "${it.sourceDirName.lowercase()}/${it.folderName}/${it.name}"
         }
 
-        // Mainly to notify the indexing notifier UI
-        notifyChanges()
-    }
+        // A source folder belongs to the source it is recorded for, and failing
+        // that to the installed source whose name it carries.
+        val sourceIds = HashMap<String, Long>()
+        (sourceManager.getAll() + sourceManager.getStubSources()).forEach {
+            sourceIds[provider.getSourceDirName(it).lowercase()] = it.id
+        }
+        snapshot.sourceDirNames.forEach { (id, name) -> sourceIds[name.lowercase()] = id }
 
-    private fun getSources(): List<AnimeSource> {
-        return sourceManager.getAll() + sourceManager.getStubSources()
-    }
+        for ((lowerName, source) in walked) {
+            val folders = source.folders ?: continue
+            val sourceId = sourceIds[lowerName] ?: continue
+            val unrecorded = folders.mapNotNull { (folder, names) ->
+                names?.filterTo(HashSet()) { name ->
+                    val path = "$lowerName/$folder/$name"
+                    path !in recorded && path !in unadoptable
+                }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { folder to it }
+            }
+            if (unrecorded.isEmpty()) continue
 
-    private fun notifyChanges() {
+            val candidatesByFolder = HashMap<String, MutableList<Anime>>()
+            animeRepository.getAllBySourceId(sourceId).forEach { anime ->
+                // AM (CUSTOM_INFORMATION): folders are named after the source's
+                // own title, never a custom one.
+                provider.adoptableAnimeDirNames(anime.ogTitle).forEach { folder ->
+                    candidatesByFolder.getOrPut(folder) { ArrayList() } += anime
+                }
+            }
+
+            for ((folder, names) in unrecorded) {
+                for (anime in candidatesByFolder[folder].orEmpty()) {
+                    if (names.isEmpty()) break
+                    val animeKey = key(anime.url)
+                    for (episode in episodeRepository.getEpisodeByAnimeId(anime.id)) {
+                        val name = provider.getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url)
+                            .firstOrNull { it in names }
+                            ?: continue
+                        names -= name
+                        ops += DownloadRegistry.Put(
+                            sourceId = sourceId,
+                            sourceDirName = source.name,
+                            folderName = folder,
+                            animeKey = animeKey,
+                            episodeKey = key(episode.url),
+                            name = name,
+                        )
+                    }
+                }
+                names.forEach { unadoptable += "$lowerName/$folder/$it" }
+            }
+        }
+    }
+    // <-- AM (DOWNLOAD_REGISTRY)
+
+    /** Tells the screens showing download state to redraw. */
+    private fun notifyObservers() {
         scope.launchNonCancellable {
             _changes.send(Unit)
-        }
-        updateDiskCache()
-    }
-
-    private var updateDiskCacheJob: Job? = null
-    private fun updateDiskCache() {
-        updateDiskCacheJob?.cancel()
-        updateDiskCacheJob = scope.launchIO {
-            delay(1.seconds)
-            ensureActive()
-            val bytes = ProtoBuf.encodeToByteArray(rootDownloadsDir)
-            ensureActive()
-            try {
-                diskCacheFile.writeBytes(bytes)
-            } catch (e: Throwable) {
-                logcat(
-                    priority = LogPriority.ERROR,
-                    throwable = e,
-                    message = { "Failed to write disk cache file" },
-                )
-            }
-        }
-    }
-}
-
-/**
- * Class to store the files under the root downloads directory.
- */
-@Serializable
-private class RootDirectory(
-    @Serializable(with = UniFileAsStringSerializer::class)
-    val dir: UniFile?,
-    var sourceDirs: Map<Long, SourceDirectory> = mapOf(),
-)
-
-/**
- * Class to store the files under a source directory.
- */
-@Serializable
-private class SourceDirectory(
-    @Serializable(with = UniFileAsStringSerializer::class)
-    val dir: UniFile?,
-    var animeDirs: Map<String, AnimeDirectory> = mapOf(),
-)
-
-/**
- * Class to store the files under an anime directory.
- */
-@Serializable
-private class AnimeDirectory(
-    @Serializable(with = UniFileAsStringSerializer::class)
-    val dir: UniFile?,
-    var episodeDirs: MutableSet<String> = mutableSetOf(),
-)
-
-private object UniFileAsStringSerializer : KSerializer<UniFile?> {
-    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("UniFile", PrimitiveKind.STRING)
-
-    override fun serialize(encoder: Encoder, value: UniFile?) {
-        return if (value == null) {
-            encoder.encodeNull()
-        } else {
-            encoder.encodeString(value.uri.toString())
-        }
-    }
-
-    override fun deserialize(decoder: Decoder): UniFile? {
-        return if (decoder.decodeNotNullMark()) {
-            UniFile.fromUri(Injekt.get<Context>(), decoder.decodeString().toUri())
-        } else {
-            decoder.decodeNull()
         }
     }
 }

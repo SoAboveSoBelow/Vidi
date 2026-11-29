@@ -3136,13 +3136,18 @@ class AnimeViewModel(
 
     /**
      * Moves the whole selection - across every season it spans - to the end
-     * of [targetSeason], keeping its relative order. The selection is kept, so
-     * the moved episodes can be dragged into place once there.
+     * of [targetSeason], keeping its relative order.
+     *
+     * The selection ends with the move: the ids are captured first, so clearing
+     * it costs the move nothing, and leaving a selection of episodes that are
+     * no longer where the user selected them only means the next bulk action
+     * lands somewhere unexpected.
      */
     fun moveSelectionToSeason(targetSeason: Long) {
         val state = successState ?: return
         val ids = state.selectedEpisodes.map { it.id }
         if (ids.isEmpty()) return
+        toggleAllSelection(false)
         // AM (CUSTOM_EPISODE_ORDER): inside reorder mode the move joins that
         // session, which is what prunes a season it empties. Outside it there is
         // no session to join, so it is written straight through - the same split
@@ -3177,6 +3182,9 @@ class AnimeViewModel(
         // first write does would make two seasons out of one gesture.
         if (!isCreatingSeason.compareAndSet(false, true)) return
         val ids = state.selectedEpisodes.map { it.id }
+        // Same as [moveSelectionToSeason]: the move has its ids, and the
+        // selection has nothing left to act on.
+        toggleAllSelection(false)
         viewModelScope.launchIO {
             try {
                 val number = manageEntrySeasons.create(state.anime, name = null)

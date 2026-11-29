@@ -2,6 +2,7 @@
 package eu.kanade.tachiyomi.data.trash
 
 import android.content.Context
+import animiru.domain.download.model.DownloadKey
 import animiru.domain.trash.model.TrashRoot
 import animiru.domain.trash.model.TrashedItem
 import animiru.domain.trash.repository.TrashRepository
@@ -13,13 +14,20 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.util.storage.size
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
+import tachiyomi.domain.episode.repository.EpisodeRepository
 import tachiyomi.domain.storage.service.StorageManager
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.isLocal
@@ -36,9 +44,10 @@ import kotlin.time.Clock
  * episode in the trash still be played.
  *
  * Both halves of each operation are here rather than at the call sites, because
- * the halves have to agree: a tagged download must also leave the download
- * cache, and a restored one must come back into it, or the trash and the entry
- * screen would disagree about what exists.
+ * the halves have to agree. Tagging touches no cache - the download index
+ * tracks the filesystem, and its readers subtract what is tagged - so the only
+ * thing to tell it about is content that actually left the disk: a purge, a
+ * sweep, and a copy a replacement download took the name of.
  */
 @Inject
 @SingleIn(AppScope::class)
@@ -48,9 +57,27 @@ class TrashManager(
     private val trashPreferences: TrashPreferences,
     private val trashIndex: TrashIndex,
     private val provider: DownloadProvider,
+    // The download index tracks the filesystem, so it is told when a copy
+    // actually leaves it - tagging and untagging are not its business.
+    private val downloadCache: DownloadCache,
     private val localFileSystem: LocalSourceFileSystem,
     private val storageManager: StorageManager,
+    // AM (DOWNLOAD_REGISTRY)
+    private val episodeRepository: EpisodeRepository,
 ) {
+
+    // AM (DOWNLOAD_REGISTRY)
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                keyOlderRows()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Trash: failed to key older rows" }
+            }
+        }
+    }
 
     /**
      * Whether deleting [anime]'s content should put it in the trash rather than
@@ -74,10 +101,6 @@ class TrashManager(
      * directories cannot say which episode each one was.
      */
     suspend fun trashDownloads(episodes: List<Episode>, anime: Anime, source: AnimeSource) {
-        val sourceDirName = provider.getSourceDirName(source)
-        // AM (CUSTOM_INFORMATION): the download folder is named after the
-        // source's own title, not a custom one.
-        val animeDirName = provider.getAnimeDirName(anime.ogTitle)
         val now = Clock.System.now().toEpochMilliseconds()
 
         val items = episodes.mapNotNull { episode ->
@@ -88,12 +111,27 @@ class TrashManager(
                 anime.ogTitle,
                 source,
             ) ?: return@mapNotNull null
-            val dirName = dir.name ?: return@mapNotNull null
 
             TrashedItem(
                 id = 0,
                 root = TrashRoot.Downloads,
-                path = TrashIndex.downloadPath(sourceDirName, animeDirName, dirName),
+                // AM (DOWNLOAD_REGISTRY): where the copy is recorded, spelled
+                // as the download registry spells it - a tag spelled any other
+                // way would hide nothing. A copy with no record is spelled by
+                // the name it was found under, which for a bare video file is
+                // its name without the extension.
+                path = provider.downloadPathOf(
+                    episode.name,
+                    episode.scanlator,
+                    episode.url,
+                    // AM (CUSTOM_INFORMATION): the download folder is named
+                    // after the source's own title, not a custom one.
+                    anime.ogTitle,
+                    source,
+                    found = dir,
+                ),
+                // AM (DOWNLOAD_REGISTRY): what the row is matched by.
+                episodeKey = DownloadKey.of(episode.url),
                 sourceId = anime.source,
                 animeId = anime.id,
                 episodeId = episode.id,
@@ -171,9 +209,9 @@ class TrashManager(
      * Takes [item] out of the trash, leaving the files alone.
      *
      * Dropping the row is the whole restore: the content never moved, so the
-     * row was the only thing hiding it. The download cache rebuilds itself off
-     * the index's change notification and finds the directory where it always
-     * was, and the local source's next listing stops filtering the entry out.
+     * row was the only thing hiding it. The download index still holds the
+     * directory where it always was and stops subtracting it, and the local
+     * source's next listing stops filtering the entry out.
      */
     suspend fun restore(item: TrashedItem): Boolean {
         val name = item.path.substringAfterLast('/')
@@ -185,8 +223,17 @@ class TrashManager(
             // room is not something "restore" should decide on its own.
             val liveName = name.removeSuffix(TRASHED_DIR_SUFFIX)
             val parent = downloadsPath(item.path.substringBeforeLast('/')) ?: return false
-            if (parent.findFile(liveName) != null) return false
-            if (downloadsPath(item.path)?.renameTo(liveName) != true) return false
+            if (provider.findEpisodeEntry(parent, listOf(liveName)) != null) return false
+            val entry = provider.findEpisodeEntry(parent, listOf(name)) ?: return false
+            if (!provider.renameEpisodeEntry(entry, liveName)) return false
+            // The directory is back under a name the download registry has no
+            // record of, so this is the one restore that has to record it.
+            downloadCache.addDownloadHandle(
+                path = "${item.path.substringBeforeLast('/')}/$liveName",
+                sourceId = item.sourceId,
+                animeId = item.animeId,
+                episodeId = item.episodeId,
+            )
         }
         trashRepository.remove(item.id)
         scheduleSweep()
@@ -200,14 +247,17 @@ class TrashManager(
             logcat(LogPriority.WARN) { "Trash: failed to delete ${item.path}" }
         }
         trashRepository.remove(item.id)
+        dropFromDownloadIndex(item)
         scheduleSweep()
     }
 
     suspend fun purgeAll() {
-        trashRepository.getAll().forEach { item ->
+        val items = trashRepository.getAll()
+        items.forEach { item ->
             resolve(item)?.delete()
         }
         trashRepository.clear()
+        items.forEach { dropFromDownloadIndex(it) }
         scheduleSweep()
     }
 
@@ -225,9 +275,52 @@ class TrashManager(
         expired.forEach { item ->
             resolve(item)?.delete()
             trashRepository.remove(item.id)
+            dropFromDownloadIndex(item)
         }
         scheduleSweep()
         return expired.size
+    }
+
+    // AM (STABLE_EPISODE_IDENTITY)
+    /** An episode of [sourceId] the source now addresses by [newUrl] keeps its tag. */
+    suspend fun rekeyEpisode(sourceId: Long, oldUrl: String, newUrl: String) {
+        if (trashIndex.isEmpty()) return
+        trashRepository.rekey(sourceId, DownloadKey.of(oldUrl), DownloadKey.of(newUrl))
+    }
+
+    // AM (DOWNLOAD_REGISTRY)
+    /**
+     * Keys the download rows written before rows carried an episode key, from
+     * their episodes' urls - once, since a keyed row is never unkeyed again.
+     *
+     * A superseded copy is left unkeyed on purpose: it shares its episode's
+     * identity with the live download that replaced it. So is a row whose
+     * episode is gone, which has no url to key by; both stay matched by place.
+     */
+    private suspend fun keyOlderRows() {
+        trashRepository.getUnkeyedDownloads().forEach { item ->
+            if (item.path.endsWith(TRASHED_DIR_SUFFIX)) return@forEach
+            val episode = item.episodeId?.let { episodeRepository.getEpisodeById(it) } ?: return@forEach
+            trashRepository.setEpisodeKey(item.id, DownloadKey.of(episode.url))
+        }
+    }
+
+    /**
+     * Tells the download index a tagged copy is no longer on the filesystem.
+     *
+     * Only downloads: the local source lists its own directories and asks the
+     * index nothing.
+     */
+    private suspend fun dropFromDownloadIndex(item: TrashedItem) {
+        if (item.root != TrashRoot.Downloads) return
+        // AM (DOWNLOAD_REGISTRY): a keyed row's copy by its identity, wherever
+        // it was recorded; a row without a key by its place.
+        val episodeKey = item.episodeKey
+        if (episodeKey != null) {
+            downloadCache.removeDownloadKey(item.sourceId, episodeKey)
+        } else {
+            downloadCache.removeDownloadHandle(item.path)
+        }
     }
 
     /** When the oldest row expires, or null when nothing will. */
@@ -248,8 +341,25 @@ class TrashManager(
 
     /** The file or directory [item] tags, or null if it is no longer there. */
     private fun resolve(item: TrashedItem): UniFile? = when (item.root) {
-        TrashRoot.Downloads -> downloadsPath(item.path)
+        // AM (DOWNLOAD_REGISTRY): a keyed row's copy wherever it is recorded -
+        // which survives its folder being renamed - and its stored place only
+        // when nothing is recorded.
+        TrashRoot.Downloads -> item.episodeKey?.let { provider.findDownload(item.sourceId, it) }
+            ?: downloadsEntry(item.path)
         TrashRoot.Local -> resolveLocal(item.path)
+    }
+
+    /**
+     * The episode download a `<source>/<entry>/<episode>` path names.
+     *
+     * AM (EPISODE_FILE_DOWNLOADS): the last segment is the name the download
+     * index knows the copy by, which for a bare video file is not its name on
+     * disk - so it is resolved the way every other lookup of a download is,
+     * rather than walked as one more directory.
+     */
+    private fun downloadsEntry(path: String): UniFile? {
+        val parent = downloadsPath(path.substringBeforeLast('/', "")) ?: return null
+        return provider.findEpisodeEntry(parent, listOf(path.substringAfterLast('/')))
     }
 
     /**
@@ -297,11 +407,13 @@ class TrashManager(
         return if (anime.isLocal()) {
             trashIndex.isLocalTrashed(anime.url) || trashIndex.isLocalTrashed(episode.url)
         } else {
-            trashIndex.isDownloadTrashed(
-                provider.getSourceDirName(source),
+            isDownloadTrashed(
+                episode.name,
+                episode.scanlator,
+                episode.url,
                 // AM (CUSTOM_INFORMATION)
-                provider.getAnimeDirName(anime.ogTitle),
-                provider.getEpisodeDirName(episode.name, episode.scanlator, episode.url),
+                anime.ogTitle,
+                source,
             )
         }
     }
@@ -319,11 +431,12 @@ class TrashManager(
         source: AnimeSource,
     ): Boolean {
         if (trashIndex.isEmpty()) return false
-        return trashIndex.isDownloadTrashed(
-            provider.getSourceDirName(source),
-            provider.getAnimeDirName(animeTitle),
-            provider.getEpisodeDirName(episodeName, episodeScanlator, episodeUrl),
-        )
+        // AM (DOWNLOAD_REGISTRY): by identity, and by where the copy is only
+        // for the rows that have none.
+        return trashIndex.isDownloadKeyTrashed(source.id, DownloadKey.of(episodeUrl)) ||
+            trashIndex.isDownloadPathTrashed(
+                provider.downloadPathOf(episodeName, episodeScanlator, episodeUrl, animeTitle, source),
+            )
     }
 
     /** [trashRowFor] keyed the same way [isDownloadTrashed] is. */
@@ -333,14 +446,12 @@ class TrashManager(
         episodeUrl: String,
         animeTitle: String,
         source: AnimeSource,
-    ): TrashedItem? = trashRepository.getByPath(
-        TrashRoot.Downloads,
-        TrashIndex.downloadPath(
-            provider.getSourceDirName(source),
-            provider.getAnimeDirName(animeTitle),
-            provider.getEpisodeDirName(episodeName, episodeScanlator, episodeUrl),
-        ),
-    )
+    ): TrashedItem? = trashRepository.getByEpisodeKey(source.id, DownloadKey.of(episodeUrl))
+        // AM (DOWNLOAD_REGISTRY)
+        ?: trashRepository.getByPath(
+            TrashRoot.Downloads,
+            provider.downloadPathOf(episodeName, episodeScanlator, episodeUrl, animeTitle, source),
+        )
 
     /**
      * The row tagging [episode]'s copy, for restoring or purging it from a
@@ -355,14 +466,13 @@ class TrashManager(
             trashRepository.getByPath(TrashRoot.Local, episode.url)
                 ?: trashRepository.getByPath(TrashRoot.Local, anime.url)
         } else {
-            trashRepository.getByPath(
-                TrashRoot.Downloads,
-                TrashIndex.downloadPath(
-                    provider.getSourceDirName(source),
-                    // AM (CUSTOM_INFORMATION)
-                    provider.getAnimeDirName(anime.ogTitle),
-                    provider.getEpisodeDirName(episode.name, episode.scanlator, episode.url),
-                ),
+            downloadTrashRowFor(
+                episode.name,
+                episode.scanlator,
+                episode.url,
+                // AM (CUSTOM_INFORMATION)
+                anime.ogTitle,
+                source,
             )
         }
     }
@@ -392,24 +502,34 @@ class TrashManager(
         // episode, so the older one goes now rather than accumulating.
         trashRepository.getByPath(TrashRoot.Downloads, asidePath)?.let { purge(it) }
 
-        val trashed = trashRepository.getByPath(TrashRoot.Downloads, path)
+        // AM (DOWNLOAD_REGISTRY): by identity first, as every other lookup of a
+        // tagged download is.
+        val trashed = trashRepository.getByEpisodeKey(anime.source, DownloadKey.of(episode.url))
+            ?: trashRepository.getByPath(TrashRoot.Downloads, path)
         if (trashed != null) {
             purge(trashed)
             return
         }
         if (!catches(anime)) {
             existing.delete()
+            downloadCache.removeDownloadHandle(path)
             return
         }
 
         val asideName = asidePath.substringAfterLast('/')
-        if (!existing.renameTo(asideName)) {
+        // AM (EPISODE_FILE_DOWNLOADS): a bare video file keeps its extension,
+        // or it would stop being a download and the restore could not find it.
+        if (!provider.renameEpisodeEntry(existing, asideName)) {
             // Nowhere to put it, and the replacement cannot wait on a name the
             // old copy will not let go of.
             logcat(LogPriority.WARN) { "Trash: could not set aside $path, deleting instead" }
             existing.delete()
+            downloadCache.removeDownloadHandle(path)
             return
         }
+        // This name is now free, and the index says otherwise until the
+        // replacement finishes and claims it.
+        downloadCache.removeDownloadHandle(path)
 
         trashRepository.add(
             TrashedItem(

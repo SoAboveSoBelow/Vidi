@@ -1,6 +1,7 @@
 // AM (TRASH) -->
 package animiru.data.trash
 
+import animiru.domain.trash.model.TrashHandle
 import animiru.domain.trash.model.TrashRoot
 import animiru.domain.trash.model.TrashedItem
 import animiru.domain.trash.repository.TrashRepository
@@ -9,7 +10,6 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.data.Database
 import tachiyomi.data.awaitList
@@ -36,14 +36,12 @@ class TrashRepositoryImpl(
         return database.trashed_itemsQueries.countAsFlow().subscribeToOne()
     }
 
-    override fun getHandlesAsFlow(): Flow<Map<TrashRoot, Set<String>>> {
+    override fun getHandlesAsFlow(): Flow<List<TrashHandle>> {
         return database.trashed_itemsQueries
-            .getHandles { root, path, _ -> TrashRoot.fromOrdinal(root) to path }
-            .subscribeToList()
-            .map { handles ->
-                handles.groupBy({ it.first }, { it.second })
-                    .mapValues { (_, paths) -> paths.toSet() }
+            .getHandles { root, path, sourceId, episodeKey ->
+                TrashHandle(TrashRoot.fromOrdinal(root), path, sourceId, episodeKey)
             }
+            .subscribeToList()
     }
 
     override suspend fun getById(id: Long): TrashedItem? {
@@ -55,6 +53,26 @@ class TrashRepositoryImpl(
             .getByPath(root.ordinal.toLong(), path, ::mapItem)
             .awaitOneOrNull()
     }
+
+    // AM (DOWNLOAD_REGISTRY) -->
+    override suspend fun getByEpisodeKey(sourceId: Long, episodeKey: Long): TrashedItem? {
+        return database.trashed_itemsQueries.getByEpisodeKey(sourceId, episodeKey, ::mapItem).awaitOneOrNull()
+    }
+
+    override suspend fun getUnkeyedDownloads(): List<TrashedItem> {
+        return database.trashed_itemsQueries.getUnkeyedDownloads(::mapItem).awaitList()
+    }
+
+    override suspend fun setEpisodeKey(id: Long, episodeKey: Long) {
+        withIOContext { database.trashed_itemsQueries.setEpisodeKey(episodeKey = episodeKey, id = id) }
+    }
+
+    override suspend fun rekey(sourceId: Long, oldKey: Long, newKey: Long) {
+        withIOContext {
+            database.trashed_itemsQueries.rekey(newKey = newKey, sourceId = sourceId, oldKey = oldKey)
+        }
+    }
+    // <-- AM (DOWNLOAD_REGISTRY)
 
     override suspend fun getExpired(cutoff: Long): List<TrashedItem> {
         return database.trashed_itemsQueries.getExpired(cutoff, ::mapItem).awaitList()
@@ -84,6 +102,8 @@ class TrashRepositoryImpl(
                         thumbnailUrl = item.thumbnailUrl,
                         size = item.size,
                         dateTrashed = item.dateTrashed,
+                        // AM (DOWNLOAD_REGISTRY)
+                        episodeKey = item.episodeKey,
                     )
                 }
             }
@@ -111,6 +131,8 @@ class TrashRepositoryImpl(
         thumbnailUrl: String?,
         size: Long,
         dateTrashed: Long,
+        // AM (DOWNLOAD_REGISTRY)
+        episodeKey: Long?,
     ): TrashedItem = TrashedItem(
         id = id,
         root = TrashRoot.fromOrdinal(root),
@@ -123,6 +145,7 @@ class TrashRepositoryImpl(
         thumbnailUrl = thumbnailUrl,
         size = size,
         dateTrashed = dateTrashed,
+        episodeKey = episodeKey,
     )
 }
 // <-- AM (TRASH)

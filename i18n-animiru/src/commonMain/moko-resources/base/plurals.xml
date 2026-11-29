@@ -24,6 +24,12 @@
         <item quantity="other">Missing %1$s seasons</item>
     </plurals>
 
+    <!-- AM (TRASH) -->
+    <plurals name="am_trash_delete_selection_confirm">
+        <item quantity="one">%1$d item will be deleted from this device. This cannot be undone.</item>
+        <item quantity="other">%1$d items will be deleted from this device. This cannot be undone.</item>
+    </plurals>
+
     <!-- AM (EXTRA_LOCAL_FOLDERS) -->
     <plurals name="am_granted_folders_remove_text">
         <item quantity="one">Stop covering this folder? Its videos stay where they are, and the entry stays in your library if you added it.</item>

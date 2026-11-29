@@ -10,7 +10,6 @@ import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.DownloadManager
-import eu.kanade.tachiyomi.data.download.DownloadProvider
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
@@ -32,7 +31,6 @@ import kotlin.time.Clock
 @Inject
 class SyncEpisodesWithSource(
     private val downloadManager: DownloadManager,
-    private val downloadProvider: DownloadProvider,
     private val episodeRepository: EpisodeRepository,
     private val shouldUpdateDbEpisode: ShouldUpdateDbEpisode,
     private val updateAnime: UpdateAnime,
@@ -77,7 +75,9 @@ class SyncEpisodesWithSource(
 
         val newEpisodes = mutableListOf<Episode>()
         val updatedEpisodes = mutableListOf<Episode>()
-        val removedEpisodes = dbEpisodes.filterNot { dbEpisode ->
+        // AM (STABLE_EPISODE_IDENTITY): narrowed below by the episodes that only
+        // changed address.
+        var removedEpisodes = dbEpisodes.filterNot { dbEpisode ->
             sourceEpisodes.any { sourceEpisode ->
                 dbEpisode.url == sourceEpisode.url
             }
@@ -115,21 +115,13 @@ class SyncEpisodesWithSource(
                 newEpisodes.add(toAddEpisode)
             } else {
                 if (shouldUpdateDbEpisode.await(dbEpisode, episode)) {
-                    val shouldRenameEpisode = downloadProvider.isEpisodeDirNameChanged(dbEpisode, episode) &&
-                        downloadManager.isEpisodeDownloaded(
-                            dbEpisode.name,
-                            dbEpisode.scanlator,
-                            dbEpisode.url,
-                            // AM (CUSTOM_INFORMATION) -->
-                            anime.ogTitle,
-                            // <-- AM (CUSTOM_INFORMATION)
-                            anime.source,
-                        )
-
-                    if (shouldRenameEpisode) {
-                        downloadManager.renameEpisode(source, anime, dbEpisode, episode)
-                    }
-
+                    // AM (DOWNLOAD_REGISTRY): the episode's download folder is
+                    // no longer renamed to follow its new name. Downloads are
+                    // found by where they are recorded, never by a name rebuilt
+                    // from the episode, so the rename only kept the folder
+                    // readable - and every rename was a location that trash
+                    // rows and other installs sharing the folder then had to be
+                    // told about. A folder keeps the name it was created with.
                     var toChangeEpisode = dbEpisode.copy(
                         name = episode.name,
                         episodeNumber = episode.episodeNumber,
@@ -162,6 +154,51 @@ class SyncEpisodesWithSource(
                 }
             }
         }
+
+        // AM (STABLE_EPISODE_IDENTITY) -->
+        // An episode the source now lists under another url is still the same
+        // episode, and its row is kept and given the new url rather than deleted
+        // and replaced. Replacing it gave it a new id, and everything keyed by
+        // the old one - history, progress, its custom name, tags and order, a
+        // planned download, a trash row, the recorded download - went with it.
+        val rekeyed = matchRekeyedEpisodes(removedEpisodes, newEpisodes)
+        if (rekeyed.isNotEmpty()) {
+            rekeyed.forEach { (dbEpisode, episode) ->
+                // Before the row: the registry write is flushed here, and a sync
+                // interrupted between the two simply finds the same pair next
+                // time, which re-keys nothing twice.
+                downloadManager.rekeyEpisode(anime, dbEpisode.url, episode.url)
+
+                var toChangeEpisode = dbEpisode.copy(
+                    url = episode.url,
+                    name = episode.name,
+                    episodeNumber = episode.episodeNumber,
+                    scanlator = episode.scanlator,
+                    // AY -->
+                    summary = episode.summary,
+                    // <-- AY
+                    sourceOrder = episode.sourceOrder,
+                    memo = episode.memo,
+                )
+                if (episode.dateUpload != 0L) {
+                    toChangeEpisode = toChangeEpisode.copy(dateUpload = episode.dateUpload)
+                }
+                // AY -->
+                if (!toChangeEpisode.fillermark) {
+                    toChangeEpisode = toChangeEpisode.copy(fillermark = episode.fillermark)
+                }
+                if (toChangeEpisode.previewUrl.isNullOrBlank()) {
+                    toChangeEpisode = toChangeEpisode.copy(previewUrl = episode.previewUrl)
+                }
+                // <-- AY
+                updatedEpisodes.add(toChangeEpisode)
+            }
+            val keptIds = rekeyed.mapTo(HashSet()) { it.first.id }
+            val takenUrls = rekeyed.mapTo(HashSet()) { it.second.url }
+            removedEpisodes = removedEpisodes.filterNot { it.id in keptIds }
+            newEpisodes.removeAll { it.url in takenUrls }
+        }
+        // <-- AM (STABLE_EPISODE_IDENTITY)
 
         // Return if there's nothing to add, delete, or update to avoid unnecessary db transactions.
         if (newEpisodes.isEmpty() && removedEpisodes.isEmpty() && updatedEpisodes.isEmpty()) {
@@ -237,4 +274,37 @@ class SyncEpisodesWithSource(
 
         return updatedToAdd.filterNot { it.url in changedEpisodeUrls || it.scanlator in excludedScanlators }
     }
+
+    // AM (STABLE_EPISODE_IDENTITY) -->
+    /**
+     * Pairs each episode the source stopped listing with the one it now lists
+     * in its place, where nothing but the url differs.
+     *
+     * Strict on purpose. A wrong pair moves one episode's history, progress and
+     * download onto another, which is worse than the loss this prevents - so a
+     * pair needs the same recognized episode number, scanlator, name and upload
+     * date, and has to be the only candidate on both sides. The date is what
+     * tells a re-addressed episode from a different one that happens to share
+     * a generic name: a season delisted while the next one, numbered from 1
+     * again, is added. Anything short of all of it - including a source that
+     * gives no dates, whose episodes carry the date they were first seen - falls
+     * back to being removed and added, as every url change used to.
+     */
+    private fun matchRekeyedEpisodes(removed: List<Episode>, added: List<Episode>): List<Pair<Episode, Episode>> {
+        if (removed.isEmpty() || added.isEmpty()) return emptyList()
+        fun identity(episode: Episode) = listOf(
+            episode.episodeNumber,
+            episode.scanlator.orEmpty(),
+            episode.name,
+            episode.dateUpload,
+        )
+        val addedByIdentity = added.filter { it.isRecognizedNumber }.groupBy(::identity)
+        return removed.filter { it.isRecognizedNumber }
+            .groupBy(::identity)
+            .mapNotNull { (identity, olds) ->
+                val news = addedByIdentity[identity] ?: return@mapNotNull null
+                if (olds.size == 1 && news.size == 1) olds.single() to news.single() else null
+            }
+    }
+    // <-- AM (STABLE_EPISODE_IDENTITY)
 }

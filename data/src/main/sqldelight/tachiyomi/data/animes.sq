@@ -205,6 +205,15 @@ FROM animes
 WHERE favorite = 1
 AND source = :sourceId;
 
+-- AM (DOWNLOAD_REGISTRY): every entry of one source, library or not, for
+-- matching download folders the download registry has no record of yet to the
+-- entries they were made for. A download can outlive its entry's place in the
+-- library, so favorite is deliberately not a filter.
+getAllBySourceId:
+SELECT *
+FROM animes
+WHERE source = :sourceId;
+
 -- AM (MERGED_SOURCES) -->
 -- The two queries above, widened from "favorited" to "in the library by any
 -- route". A source that only exists inside a merged entry carries favorite = 0

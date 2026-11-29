@@ -8,7 +8,6 @@ import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import animiru.domain.download.repository.PlannedDownloadRepository
 // AM (REDOWNLOAD)
-import animiru.domain.trash.service.TrashIndex
 import aniyomi.core.common.torrent.TorrentPreferences
 import aniyomi.core.common.torrent.TorrentServerApi
 import aniyomi.core.common.torrent.TorrentServerUtils
@@ -470,10 +469,15 @@ class Downloader(
         // path below are shared.
         // AM (LOCAL_SOURCE_DOWNLOAD): the one thing the destination changes
         // before the fetch - which directory the download lands in.
+        // AM (DOWNLOAD_REGISTRY): the folders this entry's downloads are
+        // recorded in, so a retitled entry keeps filling the folder it has
+        // rather than starting another - worked out once, because the record
+        // they come from changes when the copy this replaces is set aside.
+        val folderNames = provider.folderNamesOf(download.anime, download.source)
         val animeDir = (
             download.localSourceTarget
                 ?.let { provider.getLocalSourceDir(it) }
-                ?: provider.getAnimeDir(download.anime.ogTitle, download.source)
+                ?: provider.getAnimeDir(folderNames.first, folderNames.second)
             ).getOrElse { e ->
                 download.status = Download.State.ERROR
                 notifier.onError(e.message, download.episode.name, download.anime.title, download.anime.id)
@@ -568,13 +572,28 @@ class Downloader(
             // cancelled download, the process dying - left it untouched, which
             // is the whole point of doing this here rather than at queue time.
             if (download.replaceExisting && download.localSourceTarget == null) {
-                animeDir.findFile(episodeDirname)?.let { existing ->
+                // AM (EPISODE_FILE_DOWNLOADS) / AM (DOWNLOAD_REGISTRY): the old
+                // copy wherever it is recorded, under whatever name - a bare
+                // video file or a legacy spelling included, which a lookup of
+                // this exact directory name would miss and leave behind.
+                val episode = download.episode
+                provider.findEpisodeDir(
+                    episode.name,
+                    episode.scanlator,
+                    episode.url,
+                    // AM (CUSTOM_INFORMATION)
+                    download.anime.ogTitle,
+                    download.source,
+                )?.let { existing ->
                     trashManager.supersede(
-                        path = TrashIndex.downloadPath(
-                            provider.getSourceDirName(download.source),
+                        path = provider.downloadPathOf(
+                            episode.name,
+                            episode.scanlator,
+                            episode.url,
                             // AM (CUSTOM_INFORMATION)
-                            provider.getAnimeDirName(download.anime.ogTitle),
-                            episodeDirname,
+                            download.anime.ogTitle,
+                            download.source,
+                            found = existing,
                         ),
                         existing = existing,
                         anime = download.anime,
@@ -594,7 +613,14 @@ class Downloader(
             // of the downloads tree the cache indexes.
             val localTarget = download.localSourceTarget
             if (localTarget == null) {
-                cache.addEpisode(episodeDirname, animeDir, download.anime)
+                // AM (DOWNLOAD_REGISTRY)
+                cache.recordDownload(
+                    anime = download.anime,
+                    episode = download.episode,
+                    sourceDirName = folderNames.first,
+                    folderName = animeDir.name ?: folderNames.second,
+                    name = episodeDirname,
+                )
             } else {
                 flattenIntoLocalSource(animeDir, episodeDirname)
                 _localSourceSaved.tryEmit(localTarget)
