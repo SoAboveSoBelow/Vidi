@@ -1,0 +1,34 @@
+-- AM (A_COVERAGE_IS_A_SEQUENCE_NOT_A_PAGE): see data/source_sequence.sq.
+--
+-- The old rows are dropped rather than converted, and that is the honest
+-- migration rather than the lazy one. A run asserts that the user went PAST
+-- every page in it, and source_page_coverage never recorded that: it held each
+-- page's viewed count and whether the page's last entry had a history row,
+-- which is a guess about where the walk got to. Folding those rows into runs
+-- would assert pass evidence that was never collected, and the first thing the
+-- runs would then do is skip pages on the strength of it - precisely the
+-- over-hiding this model exists to avoid.
+--
+-- Nothing is lost that cannot be re-learned: the records are observations of
+-- ordinary browsing and are recorded again as a side effect of the next walk.
+-- What it costs is the requests that walk no longer gets to skip.
+--
+-- source_listing_health is left alone. It records which listings reorder
+-- themselves per request and must not be tracked at all, which is true of the
+-- listing however coverage is stored, and re-learning it costs a page of
+-- requests per listing.
+DROP TABLE IF EXISTS source_page_coverage;
+
+CREATE TABLE source_sequence(
+    source INTEGER NOT NULL,
+    listing_key TEXT NOT NULL,
+    start_page INTEGER NOT NULL,
+    end_page INTEGER NOT NULL,
+    page_size INTEGER NOT NULL,
+    head_anchors TEXT NOT NULL,
+    tail_anchors TEXT NOT NULL,
+    entry_count INTEGER NOT NULL,
+    viewed_count INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(source, listing_key, start_page)
+);

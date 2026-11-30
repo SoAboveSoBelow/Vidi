@@ -105,12 +105,23 @@ JOIN episodes EP
 ON EP._id = H.episode_id
 WHERE EP.anime_id = :animeId;
 
+-- AM (A_A_POSITION_IS_SOUGHT_WHERE_IT_COULD_BE): asked of every page the
+-- browse walk loads, and the question is only whether an anime has any history
+-- at all. EXISTS lets SQLite stop at the first viewed episode of each one,
+-- where a DISTINCT over the join reads every episode of every anime on the page
+-- and then throws the duplicates away - the difference being an anime with one
+-- episode and one with five hundred cost the same here.
 getViewedAnimeIdsAmong:
-SELECT DISTINCT EP.anime_id
-FROM episodes EP
-JOIN history H
-ON EP._id = H.episode_id
-WHERE EP.anime_id IN :animeIds AND H.last_seen > 0;
+SELECT A._id
+FROM animes A
+WHERE A._id IN :animeIds
+AND EXISTS (
+    SELECT 1
+    FROM episodes EP
+    JOIN history H
+    ON EP._id = H.episode_id
+    WHERE EP.anime_id = A._id AND H.last_seen > 0
+);
 
 getViewedAnimeIdsBySource:
 SELECT DISTINCT A._id

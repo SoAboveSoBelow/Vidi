@@ -95,6 +95,8 @@ fun BrowseSourceScroller(
     onCreatorSearch: ((String) -> Unit)? = null,
     // <-- AM (BROWSE_SCROLLER_CARD_ACTIONS)
     onActiveIndexChange: (Int) -> Unit = {},
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+    onEntryReached: (Long) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     // AM (ENTRY_SCROLLER): for the expanded view's previous/next step.
@@ -170,6 +172,8 @@ fun BrowseSourceScroller(
     val speed = rememberScrollSpeedTracker(listState)
 
     val currentOnActiveIndexChange by rememberUpdatedState(onActiveIndexChange)
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+    val currentOnEntryReached by rememberUpdatedState(onEntryReached)
 
     // Keyed on listState and playback, not the callback. A process-background
     // rebuild replaces playback while retaining both listState and the current
@@ -252,6 +256,10 @@ fun BrowseSourceScroller(
                 // where the feed already works that out. Peeked rather than
                 // read, so capturing it does not ask the pager for a page.
                 anchorTrail = anchorTrailFrom(animeList, index)
+                // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): the card
+                // being watched is a better statement of where the user is than
+                // the top of the viewport, and the feed already knows it.
+                animeId?.let { currentOnEntryReached(it) }
                 currentOnActiveIndexChange(index)
             }
     }

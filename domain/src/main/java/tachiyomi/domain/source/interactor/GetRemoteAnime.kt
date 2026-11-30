@@ -3,7 +3,7 @@ package tachiyomi.domain.source.interactor
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
-import tachiyomi.domain.source.model.SourcePageCoverage
+import tachiyomi.domain.source.model.SourceCoverageSequence
 import tachiyomi.domain.source.repository.SourcePagingSource
 import tachiyomi.domain.source.repository.SourceRepository
 
@@ -22,12 +22,39 @@ class GetRemoteAnime(
         // AM (A_SKIP_SERVES_THE_TRIM_ONLY): forwarded, not interpreted.
         skipCovered: () -> Boolean = { false },
         // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS): likewise.
-        coveredFraction: () -> Float = { SourcePageCoverage.COVERED_FRACTION },
+        coveredFraction: () -> Float = { SourceCoverageSequence.COVERED_FRACTION },
+        // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): likewise.
+        currentEntry: () -> Long? = { null },
+        // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): likewise.
+        noteViewedAtLoad: (Set<Long>) -> Unit = {},
     ): SourcePagingSource {
         return when (query) {
-            QUERY_POPULAR -> repository.getPopular(sourceId, listingKey, skipCovered, coveredFraction)
-            QUERY_LATEST -> repository.getLatest(sourceId, listingKey, skipCovered, coveredFraction)
-            else -> repository.search(sourceId, query, filterList, listingKey, skipCovered, coveredFraction)
+            QUERY_POPULAR -> repository.getPopular(
+                sourceId,
+                listingKey,
+                skipCovered,
+                coveredFraction,
+                currentEntry,
+                noteViewedAtLoad,
+            )
+            QUERY_LATEST -> repository.getLatest(
+                sourceId,
+                listingKey,
+                skipCovered,
+                coveredFraction,
+                currentEntry,
+                noteViewedAtLoad,
+            )
+            else -> repository.search(
+                sourceId,
+                query,
+                filterList,
+                listingKey,
+                skipCovered,
+                coveredFraction,
+                currentEntry,
+                noteViewedAtLoad,
+            )
         }
     }
 

@@ -239,7 +239,25 @@ class BrowseSourceViewModel(
      * re-collection reaches every entry's same verdict and the listing comes
      * back as it was left.
      */
-    private val viewedTrim: Flow<ViewedAnimeIds?> = combine(
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT) -->
+    /**
+     * The entry the listing has settled on, or null before it has settled once.
+     *
+     * Held here rather than in the pager because it is the UI that knows it and
+     * the pager that needs it: the layouts already work out where the user is
+     * for the anchor (see BrowseListingAnchor), and coverage needs the same
+     * answer to tell a page the user went PAST from a page that merely loaded.
+     * Read per load rather than collected, for the same reason the trim toggle
+     * is - a walk in progress should see where the user is now.
+     */
+    private val reachedEntry = MutableStateFlow<Long?>(null)
+
+    fun noteEntryReached(animeId: Long) {
+        reachedEntry.value = animeId
+    }
+    // <-- AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+
+    private val recordedTrim: Flow<ViewedAnimeIds?> = combine(
         state.map { it.listing }.distinctUntilChanged(),
         hideViewedPreference.changes().distinctUntilChanged(),
     ) { _, trimViewed -> trimViewed }
@@ -247,9 +265,48 @@ class BrowseSourceViewModel(
         .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
     // <-- AM (BROWSE_HIDE_VIEWED)
 
+    // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) -->
+    /**
+     * Entries that were already viewed when the page carrying them loaded.
+     *
+     * The read above happens when the listing is OPENED, and that is the only
+     * moment it happens, so it cannot answer for a page fetched later against a
+     * table that has moved since. A refresh is where that shows: the pager
+     * refetches from page one - a pull to refresh, or the restart a failed jump
+     * triggers (see BaseSourcePagingSource) - and every one of those pages is
+     * trimmed against a reading taken before the session's watching, so what
+     * was watched comes back.
+     *
+     * So each page is read as it lands and its verdict kept here, which is
+     * where the rule belongs: an entry with a history row is viewed, whatever
+     * page it is on and whether or not that page is part of a run.
+     *
+     * Grows as pages load and holds only entries viewed BEFORE their own page
+     * arrived, which is what keeps this a decision per page rather than a live
+     * condition over the listing. Nothing already on screen is ever in a batch
+     * added here, so watching a card never pulls it out from under the person
+     * watching it.
+     *
+     * Reset when the listing changes, since the next ordering refetches from
+     * page one and will report its own verdicts.
+     */
+    private val viewedAtLoad = MutableStateFlow<Set<Long>>(emptySet())
+
+    /** The trim as one verdict: the listing's opening read plus each page's own. */
+    private val viewedTrim: Flow<ViewedTrim?> = recordedTrim
+        .combine(viewedAtLoad) { recorded, atLoad ->
+            recorded?.let { ViewedTrim(recorded = it, atLoad = atLoad) }
+        }
+        .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+    // <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
+
     val animePagerFlowFlow = state.map { it.listing }
         .distinctUntilChanged()
         .map { listing ->
+            // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): a new ordering refetches
+            // from page one, so the verdicts of the old one describe pages that
+            // no longer exist.
+            viewedAtLoad.value = emptySet()
             val pager = Pager(PagingConfig(pageSize = 25)) {
                 // AM (A_COVERAGE_IS_OBSERVED_NOT_INFERRED): the ordering this
                 // listing's page observations belong to. Filters are part of it,
@@ -268,6 +325,15 @@ class BrowseSourceViewModel(
                     // the same reason as skipCovered above - changing the
                     // setting must reach a walk already in progress.
                     coveredFraction = { sourcePreferences.browsePageSkipThreshold.get() },
+                    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): read per
+                    // load, so a page folds into a run as soon as the user is
+                    // past it rather than on whatever the position was when the
+                    // listing opened.
+                    currentEntry = { reachedEntry.value },
+                    // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): collected into the
+                    // trim's second half, so the page is filtered by what the
+                    // table said as it arrived.
+                    noteViewedAtLoad = { viewed -> viewedAtLoad.update { it + viewed } },
                 )
             }.flow.map { pagingData ->
                 // AM (A_CARD_OBSERVES_ONLY_WHILE_IT_IS_WATCHED) -->
@@ -328,10 +394,13 @@ class BrowseSourceViewModel(
             // this flow emits again, which is what lets the toggle clean up -
             // or restore - the pages already on screen without refetching one.
             //
-            // That re-run is also why [viewedTrim] holds its answer still: the
-            // transform cannot tell a toggle from the screen merely being
+            // That re-run is also why [recordedTrim] holds its answer still:
+            // the transform cannot tell a toggle from the screen merely being
             // collected again - leaving a source and coming back is the latter -
-            // so the verdict it is handed has to be the same one either way.
+            // so the reading of the TABLE it is handed has to be the same one
+            // either way. AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) is what covers
+            // the pages fetched after that reading was taken, without turning
+            // the trim into something that re-decides what is already drawn.
             combine(pager, viewedTrim) { pagingData, viewed ->
                 if (viewed == null) return@combine pagingData
                 pagingData.filter { it.value.id !in viewed }
@@ -891,3 +960,26 @@ class BrowseSourceViewModel(
         val selectionMode get() = selection.isNotEmpty()
     }
 }
+
+// AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) -->
+/**
+ * One trim verdict over two readings of the same table.
+ *
+ * [recorded] is the source's viewed entries as of the listing being opened or
+ * the toggle flipped - one read, held still, because the trim runs over pages
+ * that are already on screen and must reach the same verdict every time it
+ * does. [atLoad] is what each page since was read against as it arrived, which
+ * the first read cannot answer for and which is viewed just the same.
+ *
+ * A pair rather than one merged structure: [recorded] is built once for up to a
+ * hundred thousand ids and is immutable (see ViewedAnimeIds), and rebuilding it
+ * per page to add a handful would undo the point of it. Two membership tests,
+ * the cheap one second.
+ */
+private class ViewedTrim(
+    private val recorded: ViewedAnimeIds,
+    private val atLoad: Set<Long>,
+) {
+    operator fun contains(id: Long): Boolean = id in recorded || id in atLoad
+}
+// <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)

@@ -333,6 +333,8 @@ data class BrowseSourceScreen(
                 // <-- AM (BROWSE_SELECTION)
                 // AM (MERGED_SOURCES)
                 mergeChildIds = state.mergeChildIds,
+                // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+                onEntryReached = viewModel::noteEntryReached,
             )
         }
 

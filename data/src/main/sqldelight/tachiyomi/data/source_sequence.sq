@@ -1,0 +1,139 @@
+-- AM (A_A_SEQUENCE_IS_CONTENT_NOT_PAGES) -->
+-- The runs of a listing the user has already walked past.
+--
+-- A sequence is its head, how many entries follow it, and its tail. There are
+-- no page numbers here, and that is the design: a page number says where
+-- content sat at one moment, and a listing that gains entries at the top has
+-- moved every entry in it. The pages to pass over are worked out while passing
+-- them, from a page length measured on the page that found the head - which
+-- cannot be assumed, since sources differ (23 entries per page on one source's
+-- popular listing, 24 on its filtered one) and an extension can change its own
+-- structure between releases.
+--
+-- head_url is the key because it is the one thing that does not move. Entries
+-- get added above it and the pages renumber themselves around it, and it still
+-- names the same entry.
+--
+-- The row is two anchor lists and three integers whatever the sequence's
+-- length, and the anchors that stop being at an end are dropped as it grows:
+-- two sequences that meet become one row and the anchors between them go. So
+-- the record shrinks as the region it describes gets bigger. The row-per-page
+-- coverage this replaced did the opposite - a row per page reached, kept
+-- forever, and two regions that became adjacent could not recognise each other
+-- because each row described only its own page.
+--
+-- Several sequences per listing is normal, not a fault: a walk leaves one where
+-- the user stopped, the next leaves another further down, and a page whose
+-- parser crashed leaves a gap between two. The join when they meet is what was
+-- missing - see SourceCoverageSequence.foldPage.
+--
+-- page_length is kept for the usage screen, which counts in pages because that
+-- is what a person browsing counts in. NOTHING decides on it.
+CREATE TABLE source_sequence(
+    source INTEGER NOT NULL,
+    listing_key TEXT NOT NULL,
+    head_url TEXT NOT NULL,
+    head_anchors TEXT NOT NULL,
+    tail_anchors TEXT NOT NULL,
+    entry_count INTEGER NOT NULL,
+    viewed_count INTEGER NOT NULL,
+    -- AM (A_WHICH_ENTRIES_WERE_VIEWED_IS_A_BITMAP): one bit per entry, indexed
+    -- from the head, so a page can be judged on its own entries rather than on
+    -- the sequence's average - which is what the skip threshold is about.
+    -- Null for rows written before it existed; those keep using viewed_count.
+    -- Nullable rather than defaulted to an empty blob because the dialect takes
+    -- no blob literal in a DEFAULT, and null says the same thing more plainly.
+    viewed_bits BLOB,
+    -- AM (A_DRIFT_IS_A_COUNT_NOT_A_CORRECTION): entries removed from inside the
+    -- sequence whose position is unknown, so the bitmap is off by this many
+    -- places from somewhere onwards. Above zero, the bitmap is not read per
+    -- page.
+    drift INTEGER NOT NULL DEFAULT 0,
+    page_length INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(source, listing_key, head_url)
+);
+
+upsert:
+INSERT INTO source_sequence(source, listing_key, head_url, head_anchors, tail_anchors, entry_count, viewed_count, viewed_bits, drift, page_length, updated_at)
+VALUES (:source, :listingKey, :headUrl, :headAnchors, :tailAnchors, :entryCount, :viewedCount, :viewedBits, :drift, :pageLength, :updatedAt)
+ON CONFLICT(source, listing_key, head_url)
+DO UPDATE
+SET
+    head_anchors = :headAnchors,
+    tail_anchors = :tailAnchors,
+    entry_count = :entryCount,
+    viewed_count = :viewedCount,
+    viewed_bits = :viewedBits,
+    drift = :drift,
+    page_length = :pageLength,
+    updated_at = :updatedAt;
+
+getByListing:
+SELECT *
+FROM source_sequence
+WHERE source = :source AND listing_key = :listingKey
+ORDER BY entry_count DESC;
+
+-- A merge leaves the absorbed sequence behind, and a page folded above one
+-- moves its head, which is its key. Both delete by the head they no longer use.
+deleteByHead:
+DELETE FROM source_sequence
+WHERE source = :source
+AND listing_key = :listingKey
+AND head_url = :headUrl;
+
+-- AM (A_A_SEQUENCE_CHANGED_INSIDE_IS_THE_ONE_WORTH_DROPPING): the tail did not
+-- turn up where the entry count said it would, so something was inserted or
+-- removed between this sequence's two ends and the region it describes is not
+-- the region the walk passed over. The sequence goes; the listing's others are
+-- untouched, since each is identified by its own content and nothing about this
+-- one bears on them.
+deleteByListing:
+DELETE FROM source_sequence
+WHERE source = :source
+AND listing_key = :listingKey;
+
+-- Coverage assumes viewed is monotonic - an entry never stops being viewed - so
+-- clearing history is the one event that invalidates every sequence rather than
+-- changing one. Rebuilding costs nothing: it happens again as a side effect of
+-- the next browse.
+deleteAll:
+DELETE FROM source_sequence;
+
+-- AM (A_RECORDED_SEQUENCES_CAN_BE_DUMPED) -->
+-- What each source has recorded, so it can be shown and dropped per source.
+--
+-- pageCount is entries divided by the page length last seen, rounded up: a
+-- count of rows would report a listing walked to page 400 as 1, and entries are
+-- not what a person browsing counts in.
+--
+-- The byte figure is the row payload, measured where it varies and allowed for
+-- where it does not: the text columns plus 48 for five integers stored as
+-- varints, the row header and the index entry at the pessimistic end. It is NOT
+-- a statement about the file shrinking - deleting rows returns their pages to
+-- SQLite's freelist for reuse, and the file itself only shrinks on a vacuum.
+getRecordedUsage:
+SELECT
+source,
+SUM((entry_count + page_length - 1) / page_length) AS pageCount,
+COUNT(DISTINCT listing_key) AS listingCount,
+SUM(length(listing_key) + length(head_url) + length(head_anchors) + length(tail_anchors) + 48) AS estimatedBytes
+FROM source_sequence
+WHERE page_length > 0
+GROUP BY source
+ORDER BY estimatedBytes DESC;
+
+-- Per source rather than per listing, which is what the screen offers: every
+-- ordering of one source, dropped together.
+--
+-- source_listing_health is deliberately NOT touched alongside this. A health
+-- row is not a recorded sequence - it is the record that a listing reorders
+-- itself and must not be tracked - so dropping it would make the next walk
+-- re-learn that at the price of a page of requests per listing, which is the
+-- cost A_AN_UNSTABLE_LISTING_STOPS_BEING_TRACKED exists to stop paying.
+deleteBySource:
+DELETE FROM source_sequence
+WHERE source = :source;
+-- <-- AM (A_RECORDED_SEQUENCES_CAN_BE_DUMPED)
+-- <-- AM (A_A_SEQUENCE_IS_CONTENT_NOT_PAGES)

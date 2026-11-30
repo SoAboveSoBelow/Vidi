@@ -34,6 +34,8 @@ fun BrowseSourceList(
     onAnimeDoubleClick: ((Anime) -> Unit)? = null,
     // AM (BROWSE_SELECTION)
     selection: Set<Long> = emptySet(),
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+    onEntryReached: (Long) -> Unit = {},
 ) {
     // AY -->
     val sourceListState = rememberLazyListState()
@@ -46,6 +48,7 @@ fun BrowseSourceList(
         animeList = animeList,
         firstVisibleItemIndex = { sourceListState.firstVisibleItemIndex },
         leadingItemCount = leadingItemCount,
+        onEntryReached = onEntryReached,
     )
     RestoreListingAnchor(
         animeList = animeList,

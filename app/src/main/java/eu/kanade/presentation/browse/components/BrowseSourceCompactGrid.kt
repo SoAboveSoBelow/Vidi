@@ -33,6 +33,8 @@ fun BrowseSourceCompactGrid(
     onAnimeDoubleClick: ((Anime) -> Unit)? = null,
     // AM (BROWSE_SELECTION)
     selection: Set<Long> = emptySet(),
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+    onEntryReached: (Long) -> Unit = {},
 ) {
     // AM (A_THE_FEED_KEEPS_ITS_PLACE) -->
     // Hoisted so the grid keeps its place when the entries beneath it change -
@@ -45,6 +47,7 @@ fun BrowseSourceCompactGrid(
         animeList = animeList,
         firstVisibleItemIndex = { gridState.firstVisibleItemIndex },
         leadingItemCount = leadingItemCount,
+        onEntryReached = onEntryReached,
     )
     RestoreListingAnchor(
         animeList = animeList,

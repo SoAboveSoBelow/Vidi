@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.paging.compose.LazyPagingItems
@@ -41,8 +42,15 @@ internal fun rememberAnchorTrail(
     animeList: LazyPagingItems<StateFlow<Anime>>,
     firstVisibleItemIndex: () -> Int,
     leadingItemCount: () -> Int,
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): the settled entry,
+    // reported from where the listing already works out where the user is. It
+    // is the same answer the anchor is, used for the other half of the problem:
+    // the anchor says where to put them back, and coverage needs to know which
+    // pages they have gone past. See BaseSourcePagingSource.currentEntry.
+    onEntryReached: (Long) -> Unit = {},
 ): List<Long> {
     var trail by remember(animeList) { mutableStateOf<List<Long>>(emptyList()) }
+    val currentOnEntryReached by rememberUpdatedState(onEntryReached)
 
     LaunchedEffect(animeList) {
         snapshotFlow { firstVisibleItemIndex() }
@@ -53,6 +61,7 @@ internal fun rememberAnchorTrail(
             .collectLatest { lazyIndex ->
                 delay(ANCHOR_SETTLE_MS)
                 trail = trailFrom(animeList, lazyIndex - leadingItemCount())
+                trail.firstOrNull()?.let { currentOnEntryReached(it) }
             }
     }
 
@@ -131,7 +140,7 @@ private fun trailFrom(
  * Only ever used when the anchor itself is removed, and what it has to cover is
  * a run of consecutive entries disappearing at once - which is what turning
  * hide-viewed on where the user has been watching does. Twenty is most of a
- * source's page (23 and 24 measured on the two listings in SourcePageCoverage's
+ * source's page (23 and 24 measured on the two listings in SourceCoverageSequence's
  * notes), so a run long enough to exhaust it is a whole page of viewed entries,
  * where landing on the next page's first survivor is the honest answer anyway.
  */

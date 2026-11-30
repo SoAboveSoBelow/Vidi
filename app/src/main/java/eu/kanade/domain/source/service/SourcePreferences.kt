@@ -12,7 +12,7 @@ import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.getEnum
 import tachiyomi.core.common.preference.getLongArray
 // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
-import tachiyomi.domain.source.model.SourcePageCoverage
+import tachiyomi.domain.source.model.SourceCoverageSequence
 
 @Inject
 @SingleIn(AppScope::class)
@@ -58,24 +58,31 @@ class SourcePreferences(
 
     // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS) -->
     /**
-     * How much of a listing page must already have been viewed before
-     * hide-viewed passes the page over instead of requesting it.
+     * How much of a covered RUN of a listing must already have been viewed
+     * before hide-viewed passes its interior over instead of requesting it.
      *
      * Not per source, unlike the toggle above: it is a statement about how much
      * unviewed content the user is willing to miss in exchange for fewer
      * requests, which is the same willingness on every source. See
-     * SourcePageCoverage.COVERED_FRACTION for the default and for what moving
-     * it costs in each direction, and PlayerPreferences.historyThresholdSeconds
-     * for the setting it has to be read alongside - a page's viewed fraction is
-     * only as high as that threshold lets it get.
+     * SourceCoverageSequence.COVERED_FRACTION for the default and for what
+     * moving it costs in each direction, and
+     * PlayerPreferences.historyThresholdSeconds for the setting it has to be
+     * read alongside - a run's viewed fraction is only as high as that
+     * threshold lets it get.
      *
-     * At 1.0 a page is skipped only when every entry on it was viewed, which is
+     * AM (A_COVERAGE_IS_A_SEQUENCE_NOT_A_PAGE): asked of the run rather than of
+     * each page since coverage became a run, which is deliberate. Per page, one
+     * weak page inside an otherwise covered region blocked its own skip and
+     * came back with its unrecorded cards on it; the region is what the user
+     * walked past, so the region is what the threshold is about.
+     *
+     * At 1.0 a run is skipped only when every entry in it was viewed, which is
      * the conservative end rather than off; the toggle is what turns skipping
      * off, because with the trim off nothing may be skipped at all.
      */
     val browsePageSkipThreshold: Preference<Float> = preferenceStore.getFloat(
         "browse_page_skip_threshold",
-        SourcePageCoverage.COVERED_FRACTION,
+        SourceCoverageSequence.COVERED_FRACTION,
     )
     // <-- AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
 
