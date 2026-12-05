@@ -21,6 +21,7 @@ import java.net.Socket
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 // AM (MEDIA_PROXY_SERVER) -->
 /**
@@ -996,41 +997,191 @@ object MediaProxyServer {
         url: String,
         headers: Headers,
         httpClient: OkHttpClient,
+    ): Long = streamRangeInto(
+        entry = entry,
+        url = url,
+        headers = headers,
+        httpClient = httpClient,
+        from = 0L,
+        to = WARM_FILE_HEAD_BYTES - 1,
+        keepGoing = { key in warmingKeys },
+        forPlayback = false,
+    )
+
+    /**
+     * Fetches [from]..[to] of [url] into [entry], returning the bytes written.
+     *
+     * [keepGoing] is how the caller stands the fetch down: it is asked before
+     * every chunk and the loop stops the moment it answers false.
+     *
+     * [forPlayback] says whether these bytes are for something being watched
+     * now. A speculative warm yields to playback - it stops on starvation and
+     * goes through the rate limiter - and neither of those is right for bytes
+     * the playhead is about to reach: stopping on starvation would stand down
+     * at the exact moment the fetch is most needed, and the limiter exists to
+     * rank downloads below playback, not to slow playback down.
+     */
+    private fun streamRangeInto(
+        entry: MediaCache.Entry,
+        url: String,
+        headers: Headers,
+        httpClient: OkHttpClient,
+        from: Long,
+        to: Long,
+        keepGoing: () -> Boolean,
+        forPlayback: Boolean,
     ): Long = runCatching {
         val client = warmClientFrom(httpClient)
         val request = Request.Builder()
             .url(url)
             .headers(headers)
-            .header("Range", "bytes=0-${WARM_FILE_HEAD_BYTES - 1}")
+            .header("Range", "bytes=$from-$to")
             .build()
         client.newCall(request).execute().use { response ->
             val total = when (response.code) {
                 HTTP_PARTIAL_CONTENT -> response.header("Content-Range")
                     ?.substringAfterLast('/')
                     ?.toLongOrNull()
-                HTTP_OK -> response.header("Content-Length")?.toLongOrNull()
+                HTTP_OK -> if (from == 0L) response.header("Content-Length")?.toLongOrNull() else null
                 else -> return@use 0L
             } ?: return@use 0L
             entry.totalLength = total
-            var offset = 0L
+            val wanted = to - from + 1
+            var written = 0L
             val buffer = ByteArray(CHUNK_BYTES)
             response.body.byteStream().use { stream ->
-                while (offset < WARM_FILE_HEAD_BYTES) {
-                    if (key !in warmingKeys) return@use offset
-                    if (PlayerMediaHolder.playbackStarved.value) return@use offset
-                    val want = minOf(buffer.size.toLong(), WARM_FILE_HEAD_BYTES - offset).toInt()
+                while (written < wanted) {
+                    if (!keepGoing()) return@use written
+                    if (!forPlayback && PlayerMediaHolder.playbackStarved.value) return@use written
+                    val want = minOf(buffer.size.toLong(), wanted - written).toInt()
                     val read = stream.read(buffer, 0, want)
                     if (read == -1) break
-                    Throttle.acquire(read)
-                    Throttle.record(read)
-                    entry.write(offset, buffer, read)
-                    offset += read
+                    if (!forPlayback) {
+                        Throttle.acquire(read)
+                        Throttle.record(read)
+                    }
+                    entry.write(from + written, buffer, read)
+                    written += read
                 }
             }
-            offset
+            written
         }
     }.getOrDefault(0L)
     // <-- AM (PRELOAD_PROGRESSIVE_FILES)
+
+    // AM (ADAPTIVE_TIMELINE) -->
+    /**
+     * The ahead-fetch running for each piece of content, and how far it goes.
+     *
+     * A generation per content key rather than one global token: while a
+     * rendition change is pending, two renditions legitimately need fetching at
+     * once - the one being read now, up to the switch point, and the one taking
+     * over after it. One token meant the second request stood the first one
+     * down, which is how the rendition actually on screen lost its buffer.
+     *
+     * Deliberately not [warmingKeys] either: that set is cleared whenever
+     * something new starts playing and an entry leaves it the moment a real
+     * request arrives for it, both right for a speculative warm and wrong here.
+     * An ahead-fetch is for the file being played, so a request arriving for it
+     * is the normal case, not a signal to stand down.
+     */
+    private val aheadRuns = ConcurrentHashMap<String, Long>()
+    private val aheadSerial = AtomicLong()
+
+    /**
+     * Fetches [from]..[to] of whatever [proxyUrl] serves into the cache, so it
+     * is on local storage before anything asks for it.
+     *
+     * This is the piece a rendition change needs. mpv opens the incoming part
+     * and seeks it to the switch point, but it does not read from it until the
+     * switch actually happens - so without this, the first bytes of the new
+     * rendition are fetched over the network at the instant of the handover,
+     * which is the one moment there is no slack for it. Fetching them here
+     * means the handover reads from disk. It is also what holds the depth once
+     * mpv's own cache is kept short enough for a switch to land soon.
+     *
+     * Only the bytes not already held are fetched, so re-asking for an
+     * overlapping range costs nothing, and an ask made while a fetch for the
+     * same content is still running is dropped rather than restarting it - the
+     * playhead moves continuously, so extending the target every couple of
+     * seconds would tear down and re-establish the request forever and never
+     * finish one. The next ask after it completes extends the buffer instead.
+     * Returns immediately; the fetch runs on this server's own scope.
+     */
+    fun fetchAhead(proxyUrl: String, from: Long, to: Long) {
+        val key = registrationKeyOf(proxyUrl) ?: return
+        val upstream = upstreams[key] ?: return
+        val cacheKey = upstream.cacheKey ?: return
+        val cache = mediaCache ?: return
+        val httpClient = baseClient ?: client ?: return
+        if (to < from) return
+
+        val entry = cache.entryFor(cacheKey)
+        val limit = entry.totalLength?.let { minOf(to, it - 1) } ?: to
+        if (limit < from) return
+
+        // A fetch already running for this content is doing this job.
+        if (aheadRuns.containsKey(cacheKey)) return
+
+        val generation = aheadSerial.incrementAndGet()
+        aheadRuns[cacheKey] = generation
+
+        scope.launch {
+            try {
+                // Past whatever is already held from the start of the range,
+                // which on a re-ask is usually all of it. One request for the
+                // remainder rather than a walk looking for holes: a hole
+                // further in gets rewritten with the same bytes, which costs
+                // bandwidth but cannot produce a wrong file, and holes do not
+                // arise in the first place for a range nothing has read yet.
+                val start = from + entry.availableAt(from)
+                if (start > limit) {
+                    logcat(LogPriority.INFO) {
+                        "AdaptiveTimeline: $from-$limit already held for $cacheKey"
+                    }
+                    return@launch
+                }
+                val fetched = streamRangeInto(
+                    entry = entry,
+                    url = upstream.url,
+                    headers = upstream.headers,
+                    httpClient = httpClient,
+                    from = start,
+                    to = limit,
+                    keepGoing = { aheadRuns[cacheKey] == generation },
+                    forPlayback = true,
+                )
+                logcat(LogPriority.INFO) {
+                    "AdaptiveTimeline: fetched ahead $fetched of ${limit - start + 1} bytes " +
+                        "at $start for $cacheKey"
+                }
+            } finally {
+                aheadRuns.remove(cacheKey, generation)
+            }
+        }
+    }
+
+    /** Stands down every ahead-fetch, for a player that is going away. */
+    fun cancelFetchAhead() {
+        aheadRuns.clear()
+    }
+
+    /**
+     * What [proxyUrl] identifies as content, rather than as a registration.
+     *
+     * Two loopback URLs for the same episode at the same quality share this,
+     * which is what lets anything derived from the file - an index of its
+     * sample tables, say - survive the registration being replaced.
+     */
+    fun contentKeyOf(proxyUrl: String): String? =
+        registrationKeyOf(proxyUrl)?.let { upstreams[it]?.cacheKey }
+
+    /** The registration key out of a loopback URL this server handed out. */
+    private fun registrationKeyOf(proxyUrl: String): String? {
+        val path = proxyUrl.toHttpUrlOrNull()?.pathSegments ?: return null
+        return if (path.size >= 2 && path[0] == "media") path[1] else null
+    }
+    // <-- AM (ADAPTIVE_TIMELINE)
 
     /**
      * Blocks until the active session's buffer is comfortably ahead, or gives
