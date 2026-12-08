@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import tachiyomi.core.common.util.system.logcat
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.ceil
 
 /**
  * AM (ADAPTIVE_TIMELINE) -->
@@ -42,17 +43,84 @@ object Mp4Index {
      * [keyframeTimes] and [keyframeOffsets] are the same samples in the same
      * order: entry n is a sync sample's decode time in seconds and the file
      * offset its first byte sits at. [endOffset] is one past the last sample of
-     * the track, so the final keyframe has a range too.
+     * the track, so the final keyframe has a range too, and [durationSeconds] is
+     * its counterpart in time - the point past the last keyframe that a span
+     * running off the end of the table is measured against.
      */
     class Index(
         val keyframeTimes: DoubleArray,
         val keyframeOffsets: LongArray,
         val endOffset: Long,
+        val durationSeconds: Double,
     ) {
+
+        /**
+         * AM (ADAPTIVE_TIMELINE_COST) -->
+         *
+         * What a stretch of this rendition costs: the [bytes] it occupies, and
+         * the [seconds] of playback those bytes actually buy.
+         *
+         * The two travel together because they are not independent. A caller
+         * that asks for eight seconds does not get eight seconds - the count is
+         * taken between keyframes - and dividing the bytes by what was asked for
+         * rather than by what was measured reintroduces, in miniature, the same
+         * error as reading a bitrate off the whole file.
+         *
+         * <-- AM (ADAPTIVE_TIMELINE_COST)
+         */
+        class Span(val bytes: Long, val seconds: Double) {
+
+            /**
+             * Rounded up, so a rendition is never reported as cheaper than the
+             * file says it is. The rules that read this compare a cost against a
+             * rate they do not control, and the direction to err in is the one
+             * that leaves a switch untaken.
+             */
+            val bytesPerSecond: Long =
+                if (seconds <= 0.0) 0L else ceil(bytes / seconds).toLong()
+        }
 
         /** The first keyframe at or after [time], or null if there is none that late. */
         fun keyframeAtOrAfter(time: Double): Double? =
             keyframeTimes.getOrNull(atOrAfter(time))
+
+        // AM (ADAPTIVE_TIMELINE_COST) -->
+        /**
+         * What [from] up to [to] of this rendition costs, and the span the
+         * answer really covers.
+         *
+         * Starts at the keyframe at or after [from], where [byteRangeFor] starts
+         * at the one before it. That one exists because a decoder told to begin
+         * mid-GOP needs the keyframe ahead of it, which makes those bytes a cost
+         * of seeking to that instant rather than a cost of the seconds being
+         * asked about. A timeline part begins on a keyframe of its own
+         * rendition, so for a part there is nothing before it to pay for.
+         *
+         * Null when the tables cannot answer: no keyframes at all, [from] past
+         * the end of them, or a file whose offsets do not increase across the
+         * span. Null is unknown and has to be read as unknown - never as cheap,
+         * and never as zero.
+         */
+        fun costOf(from: Double, to: Double): Span? {
+            if (keyframeTimes.isEmpty() || to <= from) return null
+            val first = atOrAfter(from)
+            if (first >= keyframeTimes.size) return null
+
+            // At least one keyframe interval, so a span shorter than the gap
+            // between two of them still has something to measure rather than
+            // dividing by zero. It overstates what was asked for, which is the
+            // safe direction for both callers: a cost that reads high defers a
+            // switch instead of taking one on a figure the file cannot support.
+            val last = atOrAfter(to).coerceAtLeast(first + 1)
+
+            val fromOffset = keyframeOffsets[first]
+            val toOffset = keyframeOffsets.getOrNull(last) ?: endOffset
+            val fromTime = keyframeTimes[first]
+            val toTime = keyframeTimes.getOrNull(last) ?: durationSeconds
+            if (toOffset <= fromOffset || toTime <= fromTime) return null
+            return Span(toOffset - fromOffset, toTime - fromTime)
+        }
+        // <-- AM (ADAPTIVE_TIMELINE_COST)
 
         /**
          * The bytes of this file that hold [from] up to [to].
@@ -69,6 +137,34 @@ object Mp4Index {
             if (end <= start) return null
             return start until end
         }
+
+        // AM (ADAPTIVE_QUALITY) -->
+        /**
+         * Where in the file [time] is read from, and what time a given byte has
+         * been read up to - the two directions of the same table.
+         *
+         * Both answer with the keyframe at or before, which is what makes them
+         * a round trip that cannot overstate: [offsetAt] gives the first byte a
+         * decoder starting at [time] needs, and [timeAtOffset] gives the last
+         * instant that is certainly complete by the time that byte has arrived.
+         * Asking "how much is held from here" means doing both, and a pair that
+         * rounded outwards in both directions would report a buffer deeper than
+         * the one on disk.
+         */
+        fun offsetAt(time: Double): Long? {
+            if (keyframeOffsets.isEmpty()) return null
+            return keyframeOffsets.getOrNull((atOrAfter(time) - 1).coerceAtLeast(0))
+        }
+
+        /** The decode time of the last keyframe starting at or before [offset]. */
+        fun timeAtOffset(offset: Long): Double? {
+            if (keyframeOffsets.isEmpty()) return null
+            val at = keyframeOffsets.binarySearch(offset)
+            val index = if (at >= 0) at else -(at + 1) - 1
+            if (index < 0) return null
+            return keyframeTimes.getOrNull(index)
+        }
+        // <-- AM (ADAPTIVE_QUALITY)
 
         /** Index of the first keyframe at or after [time]; size when none is. */
         private fun atOrAfter(time: Double): Int {
@@ -116,7 +212,7 @@ object Mp4Index {
                 val times = index.keyframeTimes
                 "Mp4Index: $key, ${times.size} keyframes, first gap " +
                     "${if (times.size > 1) times[1] - times[0] else 0.0}s, " +
-                    "addressable to ${index.endOffset} bytes"
+                    "addressable to ${index.endOffset} bytes over ${index.durationSeconds}s"
             }
             index
         } catch (e: Exception) {
@@ -182,14 +278,18 @@ object Mp4Index {
             } else {
                 offsets[sizes.size - 1] + sizes[sizes.size - 1]
             }
+            // AM (ADAPTIVE_TIMELINE_COST): read here rather than from mpv's
+            // duration, because a span is measured against this rendition's own
+            // table and the two can disagree by a frame at the tail.
+            val durationSeconds = trackSeconds(moov, stts, timescale)
 
             // No stss means every sample is a sync sample, so the first one is
             // the only honest answer to "where may I cut" - which is to say the
             // caller should not move the boundary at all.
             val stss = children(moov, stbl.first, stbl.second, "stss").firstOrNull()
-                ?: return Index(DoubleArray(0), LongArray(0), endOffset)
+                ?: return Index(DoubleArray(0), LongArray(0), endOffset, durationSeconds)
 
-            return keyframes(moov, stts, stss, timescale, offsets, endOffset)
+            return keyframes(moov, stts, stss, timescale, offsets, endOffset, durationSeconds)
         }
         return null
     }
@@ -208,9 +308,10 @@ object Mp4Index {
         timescale: Long,
         offsets: LongArray,
         endOffset: Long,
+        durationSeconds: Double,
     ): Index {
         val syncCount = readU32(moov, stss.first + 4).toInt()
-        if (syncCount <= 0) return Index(DoubleArray(0), LongArray(0), endOffset)
+        if (syncCount <= 0) return Index(DoubleArray(0), LongArray(0), endOffset, durationSeconds)
 
         val entryCount = readU32(moov, stts.first + 4).toInt()
         val times = DoubleArray(syncCount)
@@ -242,8 +343,31 @@ object Mp4Index {
             bytes[kept] = offset
             kept++
         }
-        return Index(times.copyOf(kept), bytes.copyOf(kept), endOffset)
+        return Index(times.copyOf(kept), bytes.copyOf(kept), endOffset, durationSeconds)
     }
+
+    // AM (ADAPTIVE_TIMELINE_COST) -->
+    /**
+     * The track's own length, summed from the `stts` duration runs.
+     *
+     * [Index.costOf] needs a time to put against [Index.endOffset] when a span
+     * runs past the last keyframe, and `stts` is where that number already is -
+     * the same table the keyframe times themselves are built from, so the two
+     * cannot drift apart.
+     */
+    private fun trackSeconds(moov: ByteArray, stts: Pair<Int, Int>, timescale: Long): Double {
+        val entryCount = readU32(moov, stts.first + 4).toInt()
+        if (entryCount <= 0) return 0.0
+        if (stts.first + 8L + entryCount.toLong() * 8 > stts.second) return 0.0
+        var ticks = 0L
+        for (n in 0 until entryCount) {
+            val count = readU32(moov, stts.first + 8 + n * 8)
+            val delta = readU32(moov, stts.first + 12 + n * 8)
+            ticks += count * delta
+        }
+        return ticks.toDouble() / timescale
+    }
+    // <-- AM (ADAPTIVE_TIMELINE_COST)
 
     /** Every sample's size in bytes, from `stsz` or the packed `stz2`. */
     private fun sampleSizes(moov: ByteArray, stbl: Pair<Int, Int>): LongArray? {

@@ -72,6 +72,23 @@ class PlayerPreferences(
     )
     // <-- AM (NETWORK_BUFFER_SECONDS)
 
+    // AM (ADAPTIVE_QUALITY) -->
+    /**
+     * Whether the player may change rendition on its own as the connection
+     * changes, rather than only when asked to.
+     *
+     * Off by default. Manual switching is the foundation and stays exactly as it
+     * is whatever this says; all this decides is whether anything else is also
+     * allowed to call for a switch. A viewer who picked a quality deliberately
+     * is entitled to keep it, and nothing here is worth overriding that choice
+     * without being asked.
+     */
+    val adaptiveQuality: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_adaptive_quality",
+        false,
+    )
+    // <-- AM (ADAPTIVE_QUALITY)
+
     val backgroundPlayback: Preference<Boolean> = preferenceStore.getBoolean(
         "pref_player_background_playback",
         true,

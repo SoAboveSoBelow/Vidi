@@ -531,6 +531,11 @@ class PlayerViewModel(
         if (player == this.player) {
             timelineActive = false
             timelineParts = emptyList()
+            // AM (ADAPTIVE_QUALITY): the content keys outlive the registrations,
+            // so they have to be dropped here too or the next timeline starts
+            // with the previous episode's renditions as its candidates.
+            timelineRenditions = emptyList()
+            timelineSwitchNote = null
             timelineAheadJob?.cancel()
             timelineAheadJob = null
             MediaProxyServer.cancelFetchAhead()
@@ -7110,6 +7115,17 @@ class PlayerViewModel(
      * A part shorter than the rendition's keyframe interval can contain no
      * keyframe at all, and a part with nothing decodable in it is the corrupt
      * stretch you get from switching rapidly.
+     *
+     * AM (ADAPTIVE_QUALITY): this looks redundant now that a boundary is snapped
+     * onto a keyframe of the rendition starting there - a part that begins on a
+     * keyframe contains one by construction, whatever its length - and it is
+     * redundant exactly when that snap succeeds. It does not always. The snap
+     * needs an index and a keyframe within a lead of the floored boundary, and
+     * where either is missing the boundary stands unsnapped, mid-GOP, with
+     * nothing but this floor between the switch and a part with no keyframe in
+     * it. Removing it means making the snap mandatory and declining the switch
+     * when it fails, which is a different trade; until then it stays, and it is
+     * applied before the snap because that is where the part length is known.
      */
     private val timelineMinPartSeconds = 6.0
 
@@ -7143,6 +7159,38 @@ class PlayerViewModel(
     /** The job holding the local buffer ahead of the reader. */
     private var timelineAheadJob: Job? = null
 
+    // AM (ADAPTIVE_QUALITY) -->
+    /**
+     * A rendition the timeline can reach, with what is needed to price it.
+     *
+     * The key, not a URL: a rendition's proxy registration is minted to read its
+     * moov and is of no use afterwards, while the tables stay cached under the
+     * content key for as long as the content is the same - which is what makes
+     * pricing a rendition a map lookup rather than a fetch.
+     */
+    private class TimelineRendition(
+        val video: Video,
+        val contentKey: String,
+        val height: Int,
+        val hosterIndex: Int,
+        val videoIndex: Int,
+    )
+
+    /**
+     * Every rendition a selection may choose between, tallest first, and only
+     * those whose tables were actually read.
+     *
+     * A rendition that could not be indexed is left out rather than carried as
+     * an unpriceable candidate: there is no honest cost for it, and a selection
+     * that cannot price a rendition must not reach for it.
+     */
+    @Volatile
+    private var timelineRenditions: List<TimelineRendition> = emptyList()
+
+    /** The last thing said about a switch, so a standing state is said once. */
+    private var timelineSwitchNote: String? = null
+    // <-- AM (ADAPTIVE_QUALITY)
+
     /**
      * Loads this episode as a timeline rather than as a single file, so the
      * rendition it plays can be changed later without reloading.
@@ -7169,6 +7217,9 @@ class PlayerViewModel(
         mpv.setPropertyString("vd-lavc-o", "")
         timelineActive = false
         timelineParts = emptyList()
+        // AM (ADAPTIVE_QUALITY)
+        timelineRenditions = emptyList()
+        timelineSwitchNote = null
         timelineAheadJob?.cancel()
         timelineAheadJob = null
         MediaProxyServer.cancelFetchAhead()
@@ -7257,7 +7308,7 @@ class PlayerViewModel(
         // here on - see timelineMpvCacheSeconds.
         mpv.setPropertyString("cache-secs", timelineMpvCacheSeconds.toString())
         startTimelineAhead()
-        indexRenditions(videoUrl, ready.videoList, videoIdx)
+        indexRenditions(videoUrl, video, ready.videoList, videoIdx)
 
         logcat(LogPriority.INFO) {
             "AdaptiveTimeline: ${video.videoTitle}($currentHeight) over " +
@@ -7282,24 +7333,46 @@ class PlayerViewModel(
      * the thing being watched is waiting for bandwidth. One at a time, after
      * playback has had a moment, for the same reason.
      */
-    private fun indexRenditions(playingUrl: String, videoList: List<Video>, playingIdx: Int) {
-        val others = videoList.filterIndexed { index, it ->
+    private fun indexRenditions(
+        playingUrl: String,
+        playing: Video,
+        videoList: List<Video>,
+        playingIdx: Int,
+    ) {
+        // AM (ADAPTIVE_QUALITY): the list index travels with each rendition,
+        // because that is what a switch is addressed by - loadVideo takes the
+        // hoster and video index, not a Video.
+        val others = videoList.withIndex().filter { (index, it) ->
             index != playingIdx && it.videoUrl.startsWith("http")
         }
 
         viewModelScope.launchIO {
+            // AM (ADAPTIVE_QUALITY): the candidate list is built here because
+            // this is the one pass that already visits every rendition and
+            // learns whether its tables could be read at all. Published after
+            // each one rather than at the end, so a selection made while
+            // indexing is still running chooses among what is ready instead of
+            // among nothing.
+            val priceable = mutableListOf<TimelineRendition>()
+
             // The playing rendition first and without waiting: its moov is at
             // the head of the file, which playback has just read, so this is a
             // local read - and nothing can hold a buffer for the part now
             // playing until its tables are known.
-            Mp4Index.index(
+            val playingKey = MediaProxyServer.contentKeyOf(playingUrl)
+            val playingIndexed = Mp4Index.index(
                 url = playingUrl,
                 client = networkService.client,
-                contentKey = MediaProxyServer.contentKeyOf(playingUrl),
+                contentKey = playingKey,
             )
+            if (playingIndexed != null && playingKey != null) {
+                timelineRendition(playing, playingKey, playingIdx)?.let { priceable += it }
+                timelineRenditions = priceable.sortedByDescending { it.height }
+            }
+
             if (others.isEmpty()) return@launchIO
             delay(TIMELINE_INDEX_DELAY_MS)
-            for (other in others) {
+            for ((otherIdx, other) in others) {
                 if (!timelineActive) return@launchIO
                 val owner = timelineProxyOwner(player, ++timelinePartSerial)
                 val url = proxiedPlaybackUrl(
@@ -7309,14 +7382,318 @@ class PlayerViewModel(
                     throttled = true,
                 ) ?: continue
                 timelineProxyOwners.add(owner)
-                Mp4Index.index(
+                val contentKey = MediaProxyServer.contentKeyOf(url)
+                val indexed = Mp4Index.index(
                     url = url,
                     client = networkService.client,
-                    contentKey = MediaProxyServer.contentKeyOf(url),
+                    contentKey = contentKey,
                 )
+                if (indexed == null || contentKey == null) continue
+                timelineRendition(other, contentKey, otherIdx)?.let { priceable += it }
+                timelineRenditions = priceable.sortedByDescending { it.height }
+            }
+            logcat(LogPriority.INFO) {
+                "AdaptiveQuality: priceable renditions " +
+                    timelineRenditions.joinToString { "${it.video.videoTitle}(${it.height})" }
             }
         }
     }
+
+    // AM (ADAPTIVE_QUALITY) -->
+    /** What one fetcher has been getting from the source behind [proxyUrl]. */
+    private fun sustainedRate(proxyUrl: String): Long? =
+        MediaProxyServer.servedBytesPerSecond(
+            proxyUrl = proxyUrl,
+            connections = TIMELINE_RATE_CONNECTIONS,
+            maxAgeNanos = TIMELINE_RATE_ANY_AGE,
+        )
+
+    private fun timelineRendition(video: Video, contentKey: String, videoIndex: Int): TimelineRendition? {
+        val height = RenditionTimeline.heightOf(video.videoTitle, video.resolution) ?: return null
+        return TimelineRendition(
+            video = video,
+            contentKey = contentKey,
+            height = height,
+            hosterIndex = uiData.value.selectedHosterVideoIndex.first,
+            videoIndex = videoIndex,
+        )
+    }
+
+    /**
+     * The best rendition the measured rate can carry from [from] onwards, or
+     * null when nothing measured says it can carry any of them.
+     *
+     * This answers what the connection supports and nothing else. It does not
+     * decide whether to act on the answer - a rendition worth switching to is
+     * not the same as a switch worth making, and the buffer thresholds and the
+     * deadline test are what stand between the two.
+     *
+     * Ranked by height, not by what each rendition costs. media3's
+     * AdaptiveTrackSelection ranks by `Format.bitrate` and takes the highest
+     * that fits, which works there because a bitrate is one number per rendition
+     * and so stands in for its quality. A cost measured over a span is not a
+     * stand-in for anything: over any given eight seconds a 480p stretch of
+     * noise genuinely costs more than a 720p stretch of a still shot, and
+     * ranking by cost would hand the viewer the 480p one for being dearer. The
+     * exact cost belongs in the affordability test, where it is the real
+     * question, and the quality order is read off the heights, where it is
+     * known.
+     *
+     * When nothing fits, the cheapest candidate over this span, which is what
+     * AdaptiveTrackSelection does in falling back to its lowest allowed format.
+     * The question has changed by then: not which picture is best, but which is
+     * least likely to starve, and over this span that is the cheapest one
+     * whatever its height.
+     */
+    private fun supportedRendition(from: Double): TimelineRendition? {
+        val candidates = timelineRenditions
+        if (candidates.isEmpty()) return null
+
+        // The rate of the registration that is actually being served, which is
+        // the part now playing. Every rendition of one episode comes off one
+        // host in the ordinary case, so this is the rate the incoming one will
+        // see as well - and where it is not, the proxy has no sample for that
+        // host and says so.
+        val servingUrl = timelineParts.lastOrNull()?.second ?: return null
+        val rate = sustainedRate(servingUrl) ?: return null
+        val budget = rate * TIMELINE_BANDWIDTH_FRACTION
+
+        // The span the proxy is asked to hold ahead of the reader, which is the
+        // horizon a selection has to hold over: a rendition the connection can
+        // carry across exactly that much is one whose buffer can be kept full.
+        // Floored at the switch's own fetch, so a viewer who has set a very
+        // shallow buffer is still priced over more than a keyframe or two.
+        val window = maxOf(
+            playerPreferences.networkBufferSeconds.get().toDouble(),
+            timelineAheadSeconds,
+        )
+
+        var cheapest: TimelineRendition? = null
+        var cheapestCost = Long.MAX_VALUE
+        for (candidate in candidates) {
+            val cost = Mp4Index.cached(candidate.contentKey)
+                ?.costOf(from, from + window)
+                ?: continue
+            if (cost.bytesPerSecond <= budget) return candidate
+            if (cost.bytesPerSecond < cheapestCost) {
+                cheapest = candidate
+                cheapestCost = cost.bytesPerSecond
+            }
+        }
+        return cheapest
+    }
+
+    /**
+     * How many seconds past [reader] the proxy is holding, across parts, or null
+     * when the tables needed to measure it are not there.
+     *
+     * This is what media3's `bufferedDurationUs` maps to, and it is emphatically
+     * not `demuxer-cache-time`: mpv is held to [timelineMpvCacheSeconds] by
+     * design so a boundary can be placed close to the playhead, so reading its
+     * cache would report six seconds forever and every threshold below would
+     * resolve the same way whatever the real buffer was doing.
+     *
+     * Walks the parts, because a switch is pending whenever two renditions cover
+     * the span ahead and each half is held in its own file. Stops at the first
+     * stretch that is not held: what is behind a hole does not protect a reader
+     * that has to get through the hole first.
+     */
+    private fun heldAheadSeconds(reader: Double): Double? {
+        val parts = timelineParts
+        var measured = false
+        var at = reader
+        var total = 0.0
+
+        for ((n, part) in parts.withIndex()) {
+            val partEnd = parts.getOrNull(n + 1)?.first ?: Double.MAX_VALUE
+            if (partEnd <= at) continue
+            val from = maxOf(at, part.first)
+
+            val index = MediaProxyServer.contentKeyOf(part.second)
+                ?.let { Mp4Index.cached(it) }
+                ?: break
+            val offset = index.offsetAt(from) ?: break
+            val heldTo = index.timeAtOffset(offset + MediaProxyServer.heldBytesFrom(part.second, offset))
+                ?: break
+            measured = true
+            if (heldTo <= from) break
+
+            val reached = minOf(heldTo, partEnd)
+            total += reached - from
+            if (reached < partEnd) break
+            at = partEnd
+        }
+        return if (measured) total else null
+    }
+
+    /**
+     * The rendition to change to now, or null to stay as we are.
+     *
+     * Selection says what the connection can carry; this says whether acting on
+     * that is worth the change, and the two thresholds it applies are asymmetric
+     * on purpose - the same asymmetry as media3's. Going up on a thin buffer
+     * spends bandwidth the buffer needs and risks a stall for a picture nobody
+     * asked to be sharper. Going down while the buffer is deep throws away
+     * quality to solve a problem the buffer is already solving. So the thin case
+     * blocks an up-switch and the deep case defers a down-switch, and in between
+     * both are allowed.
+     *
+     * As fractions of the viewer's own depth rather than media3's absolute ten
+     * and twenty-five seconds. Those are not arbitrary numbers but they are
+     * numbers about a particular buffer: media3's load control holds fifty
+     * seconds, so they are a fifth of it and a half of it. Carried across as
+     * seconds they would be nonsense here - someone holding a twenty-second
+     * buffer would never satisfy the twenty-five-second test and could never
+     * down-switch, and ten seconds of a six-second buffer cannot happen at all.
+     * Carried across as fractions they mean what they meant.
+     */
+    private fun pendingSwitch(reader: Double): TimelineRendition? {
+        // The last part, not the part under the reader: the selection as it
+        // already stands is whatever the timeline is heading to, and a boundary
+        // that has been placed is a decision that has been made. Comparing
+        // against what is on screen instead would find the same difference on
+        // every poll for as long as the reader took to arrive at the boundary,
+        // and issue the same switch again and again - each one taking over the
+        // boundary of the last and throwing away the bytes fetched for it.
+        //
+        // It also means a change of mind still works. If the rate moves while a
+        // boundary is pending, the wanted rendition stops matching the tail, and
+        // replaceTimelineTail takes the pending boundary over - which is the
+        // branch it already has for a viewer who changes their mind twice.
+        val committedKey = MediaProxyServer.contentKeyOf(
+            timelineParts.lastOrNull()?.second ?: return null,
+        ) ?: return null
+        val committed = timelineRenditions.firstOrNull { it.contentKey == committedKey } ?: return null
+
+        val wanted = supportedRendition(reader + timelineSwitchLeadSeconds) ?: return null
+        if (wanted.contentKey == committed.contentKey) return null
+
+        val held = heldAheadSeconds(reader) ?: return null
+        val depth = playerPreferences.networkBufferSeconds.get().toDouble()
+
+        // Why a wanted switch did not happen is the only thing worth saying
+        // here. A switch that does happen says so itself, twice over - this
+        // class's own line and the timeline's - and a steady state where
+        // nothing is wanted is not news. What is hard to diagnose from outside
+        // is a rendition the connection supports that never arrives, so that
+        // and only that is reported, once per reason rather than once per poll.
+        val blocked = when {
+            wanted.height > committed.height -> when {
+                held < depth * TIMELINE_UP_BUFFER_FRACTION ->
+                    "buffer is %.1fs of the %.0fs it would take".format(
+                        held,
+                        depth * TIMELINE_UP_BUFFER_FRACTION,
+                    )
+                !landsInTime(wanted, reader) ->
+                    "its first ${timelineAheadSeconds}s would not land before the boundary"
+                else -> null
+            }
+            // No deadline test going down. A down-switch appends after what is
+            // loaded rather than replacing it, so nothing has to arrive by any
+            // particular instant - the bytes already on disk play at the quality
+            // they were fetched at, and the new rendition takes over when they
+            // run out.
+            wanted.height < committed.height ->
+                "buffer is %.1fs, deep enough to ride it out".format(held)
+                    .takeIf { held >= depth * TIMELINE_DOWN_BUFFER_FRACTION }
+            // Same height, different rendition: nothing to trade off either way,
+            // so neither threshold has anything to say about it.
+            else -> null
+        }
+
+        val note = "${wanted.contentKey}/$blocked"
+        if (note != timelineSwitchNote) {
+            timelineSwitchNote = note
+            if (blocked != null) {
+                logcat(LogPriority.INFO) {
+                    "AdaptiveQuality: holding off ${wanted.video.videoTitle}(${wanted.height}) - $blocked"
+                }
+            }
+        }
+        return wanted.takeIf { blocked == null }
+    }
+
+    /**
+     * Whether [wanted]'s first seconds can be on disk before the reader reaches
+     * the boundary they would be placed at.
+     *
+     * This is the deadline that protects an up-switch, and it is the one place
+     * this can be arithmetic where the players it is modelled on have to guess.
+     * media3 keeps a replacement at least one and a half segment lengths from
+     * the playhead, which is a stand-in for a byte count it does not have: it
+     * knows a nominal bitrate and a segment duration, not what the next eight
+     * seconds of that particular rendition actually weigh. Both numbers are here
+     * - the bytes from the rendition's own tables, the rate from the proxy - so
+     * the question can be asked directly, and an up-switch can be placed closer
+     * to the playhead than a web player would dare.
+     *
+     * Asked of the rate the contended moment will actually see: two connections,
+     * because the rendition being replaced is still being fetched ahead while
+     * this one arrives, and a strict freshness, because this commits to a
+     * handover at a particular instant and a figure from a link that may be gone
+     * is no basis for that. Null anywhere - no estimate, a stale one, tables
+     * that cannot price the span - means the replacement does not fire. The rate
+     * is not ours to guarantee, so the test fails closed.
+     *
+     * Discounted by the same fraction as the selection. The estimate is
+     * measurably optimistic on a warm connection, where a short fetch drains a
+     * grown window rather than climbing to it, and the margin that makes a
+     * rendition choice safe is the margin that makes this safe.
+     */
+    private fun landsInTime(wanted: TimelineRendition, reader: Double): Boolean {
+        // A lead past the reader is the closest a boundary is ever placed:
+        // replaceTimelineTail starts from there, floors it further out against
+        // the reader as it stands when the command goes, and snaps it forward
+        // onto a keyframe. So the deadline is at least this long, and testing
+        // against the shortest it can be is the conservative reading - the
+        // alternative is predicting a boundary that has not been placed yet.
+        val secondsUntil = timelineSwitchLeadSeconds
+        val boundary = reader + secondsUntil
+
+        val servingUrl = timelineParts.lastOrNull()?.second ?: return false
+        val rate = MediaProxyServer.servedBytesPerSecond(
+            proxyUrl = servingUrl,
+            connections = TIMELINE_DEADLINE_CONNECTIONS,
+            maxAgeNanos = TIMELINE_DEADLINE_RATE_MAX_AGE_NANOS,
+        ) ?: return false
+
+        val cost = Mp4Index.cached(wanted.contentKey)
+            ?.costOf(boundary, boundary + timelineAheadSeconds)
+            ?: return false
+
+        return cost.bytes <= rate * TIMELINE_BANDWIDTH_FRACTION * secondsUntil
+    }
+
+    /**
+     * Acts on [pendingSwitch], if the viewer has asked for that to happen.
+     *
+     * Through the same call a viewer's own quality change goes through, rather
+     * than straight to [replaceTimelineTail]. That call is what keeps the rest
+     * of the app's idea of the current quality true - the sheet's selection, the
+     * hoster state, the resolved-link cache - and a switch that bypassed it
+     * would leave the quality sheet naming a rendition that stopped playing
+     * minutes ago. Seamless and keeping position, which is exactly what a manual
+     * switch on a live timeline already asks for.
+     */
+    private suspend fun applyPendingSwitch(reader: Double) {
+        if (!playerPreferences.adaptiveQuality.get()) return
+        val wanted = pendingSwitch(reader) ?: return
+        if (wanted.hosterIndex < 0) return
+        timelineSwitchNote = null
+
+        logcat(LogPriority.INFO) {
+            "AdaptiveQuality: switching to ${wanted.video.videoTitle}(${wanted.height})"
+        }
+        loadVideo(
+            video = wanted.video,
+            hosterIndex = wanted.hosterIndex,
+            videoIndex = wanted.videoIndex,
+            keepPosition = true,
+            seamless = true,
+        )
+    }
+
+    // <-- AM (ADAPTIVE_QUALITY)
 
     /**
      * Keeps the viewer's buffer on local storage, ahead of mpv's reader.
@@ -7338,6 +7715,7 @@ class PlayerViewModel(
                 val depth = playerPreferences.networkBufferSeconds.get().toDouble()
                 if (depth <= timelineMpvCacheSeconds) continue
                 holdAhead(from = reader, to = reader + depth)
+                applyPendingSwitch(reader)
             }
         }
     }
@@ -7497,15 +7875,61 @@ class PlayerViewModel(
                 }
             }
 
+            // AM (ADAPTIVE_QUALITY_PART_FLOOR) -->
+            // The minimum part length again, now that the boundary is where it
+            // is actually going to be.
+            //
+            // It was applied above to `from`, before the two steps that are
+            // free to move the boundary later - the floor against the reader
+            // and the snap onto a keyframe. Both move it forward, and moving
+            // it forward past the previous boundary is what makes this
+            // necessary: a switch that took over the pending boundary skipped
+            // the length check on the grounds that it replaces that part
+            // rather than following it, which stops being true the moment the
+            // reader floor pushes the boundary beyond it. The takeover becomes
+            // an append, and the part left behind is as short as the distance
+            // the floor moved - two seconds, against a six second minimum,
+            // with nothing left to catch it.
+            //
+            // Read fresh rather than reusing `previous`: an earlier switch's
+            // own boundary is recorded at the end of this block, so a rapid
+            // sequence of switches is exactly when the value from before the
+            // suspension point is stale.
+            //
+            // The part this boundary truncates is the last one that starts
+            // before it, which is not always the last one there is. A switch
+            // can place its boundary EARLIER than a pending one - that is the
+            // "moved earlier from" branch above, taken whenever the loaded
+            // bytes now end sooner than the boundary already queued - and then
+            // the pending part is dropped and the part being cut is the one
+            // before it. Measuring against the last part in the list instead
+            // compared the new boundary with a start that sits after it, found
+            // it smaller, and concluded there was nothing to protect: six
+            // second parts came out five seconds long.
+            val previousNow = timelineParts.lastOrNull { it.first < floored }?.first
+            val target = if (previousNow != null &&
+                floored - previousNow < timelineMinPartSeconds
+            ) {
+                logcat(LogPriority.INFO) {
+                    "AdaptiveTimeline: $floored would leave a " +
+                        "${floored - previousNow}s part after $previousNow, " +
+                        "holding it to ${previousNow + timelineMinPartSeconds}"
+                }
+                previousNow + timelineMinPartSeconds
+            } else {
+                floored
+            }
+            // <-- AM (ADAPTIVE_QUALITY_PART_FLOOR)
+
             val snapped = index
-                ?.keyframeAtOrAfter(floored)
-                ?.takeIf { it > floored && it - floored < timelineSwitchLeadSeconds }
+                ?.keyframeAtOrAfter(target)
+                ?.takeIf { it > target && it - target < timelineSwitchLeadSeconds }
             if (snapped != null) {
                 logcat(LogPriority.INFO) {
-                    "AdaptiveTimeline: snapped $floored to keyframe $snapped"
+                    "AdaptiveTimeline: snapped $target to keyframe $snapped"
                 }
             }
-            val boundary = snapped ?: floored
+            val boundary = snapped ?: target
             timelineBoundary = boundary
 
             // What mpv is about to be told, so the thing holding the buffer
@@ -12332,6 +12756,96 @@ class PlayerViewModel(
          */
         private const val TIMELINE_COMMAND_SLACK = 0.5
         // <-- AM (ADAPTIVE_TIMELINE)
+
+        // AM (ADAPTIVE_QUALITY) -->
+        /**
+         * Fraction of the measured rate a rendition is allowed to need.
+         *
+         * media3's DEFAULT_BANDWIDTH_FRACTION, unchanged at 0.7, and for the
+         * reason it is 0.7 there: the estimate is of what has been delivered,
+         * not of what is guaranteed, so a rendition picked to need all of it
+         * starves the moment the rate dips. The margin is what the viewer is
+         * paying for a change they never see.
+         */
+        private const val TIMELINE_BANDWIDTH_FRACTION = 0.7
+
+        /**
+         * How many connections to the source a sustained rate is asked about.
+         *
+         * One. The obvious answer is two - the player's read and the ahead-fetch
+         * - and it is wrong, because the depth was moved into the proxy: the
+         * player reads what it needs off local storage over loopback and opens
+         * nothing upstream unless the proxy has fallen behind the reader. In the
+         * state this is predicting, one fetcher is pulling bytes and nothing
+         * else is.
+         *
+         * Two is the right number for the instant of a handover, when the
+         * current rendition's fetch and the incoming one's run together, and
+         * that is the deadline test's question rather than this one's. Asking
+         * for two here would halve every answer - a per-connection figure for
+         * contention that is not happening - and hold the viewer a rendition or
+         * more below what their connection can carry.
+         */
+        private const val TIMELINE_RATE_CONNECTIONS = 1
+
+        /**
+         * How old an estimate a sustained-rate selection will accept: any age.
+         *
+         * A full buffer fetches nothing, and a link nothing is being pulled over
+         * produces no samples, so any expiry at all means the rate reads unknown
+         * for exactly as long as the buffer stays healthy - which is the one
+         * state in which an up-switch is safe to make. A five-second expiry made
+         * that failure immediate.
+         *
+         * Safe to accept an old figure here because acting on it is what proves
+         * it: a switch starts fetching, fetching produces samples, and two
+         * samples move the estimate most of the way to the truth. A rendition
+         * taken on a figure that has gone stale is corrected within a couple of
+         * seconds, with the whole local buffer still standing between the
+         * mistake and anything the viewer sees. The deadline test, which commits
+         * to a handover at a particular instant, passes its own strict age.
+         */
+        private const val TIMELINE_RATE_ANY_AGE = Long.MAX_VALUE
+
+        /**
+         * Buffer below which an up-switch is not worth making, as a fraction of
+         * the depth the viewer asked for.
+         *
+         * media3's ten seconds against the fifty its load control holds.
+         */
+        private const val TIMELINE_UP_BUFFER_FRACTION = 0.2
+
+        /**
+         * Buffer above which a down-switch is deferred, as the same fraction.
+         *
+         * media3's twenty-five seconds against that same fifty.
+         */
+        private const val TIMELINE_DOWN_BUFFER_FRACTION = 0.5
+
+        /**
+         * Connections the deadline test asks the rate about.
+         *
+         * Two, and here the obvious answer is the right one: at the instant a
+         * replacement is landing, the rendition being replaced is still being
+         * held ahead and the incoming one is being fetched, so both are pulling
+         * from the same source at once. This is the contended moment that the
+         * sustained question is not about.
+         */
+        private const val TIMELINE_DEADLINE_CONNECTIONS = 2
+
+        /**
+         * How old an estimate the deadline test will accept.
+         *
+         * Short, unlike the sustained rate's, because the two are answering
+         * different kinds of question. A rendition choice is a guess that
+         * corrects itself within seconds; a replacement is a commitment that
+         * bytes will be somewhere by a particular instant, and missing it is a
+         * stall at the handover. So this one refuses anything that might
+         * describe a link that is no longer there, and a refusal means the
+         * replacement does not happen - which costs a switch, not a stall.
+         */
+        private const val TIMELINE_DEADLINE_RATE_MAX_AGE_NANOS = 5L * 1_000_000_000L
+        // <-- AM (ADAPTIVE_QUALITY)
 
         private const val QUALITY_SWITCH_TIMEOUT_MS = 30_000L
         private const val QUALITY_SWITCH_POLL_MS = 100L

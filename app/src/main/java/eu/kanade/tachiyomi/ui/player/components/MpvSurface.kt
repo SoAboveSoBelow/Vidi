@@ -103,6 +103,10 @@ fun MpvSurface(
     // third video", and it is why downloaded episodes were not exempt and why
     // the feed, which waits on nothing, was unaffected.
     val attachState = remember(player) { SurfaceAttachState() }
+    // AM (OUTLINE_ONLY_WHEN_THE_RADIUS_MOVES): per player, like attachState and
+    // like the view itself, which key(player) rebuilds. NaN so the first pass
+    // always installs the provider.
+    val outlineState = remember(player) { SurfaceOutlineState() }
     fun publishAttach(view: TextureView, width: Int, height: Int) {
         val texture = view.surfaceTexture
         val attached = texture != null && player.hasAttachedSurfaceBefore
@@ -384,14 +388,38 @@ fun MpvSurface(
                 // rendering exactly. The floatValue read is what subscribes
                 // this update block to the per-frame radius changes.
                 // <-- AM (DUMMY_PIP_VIEW_OUTLINE_CORNERS_FIX)
+                // AM (OUTLINE_ONLY_WHEN_THE_RADIUS_MOVES) -->
+                // Only when the radius actually changed.
+                //
+                // This block re-runs on every recomposition of the enclosing
+                // scope, and PlayerScreen reads the whole uiData object at the
+                // top of the function - controlsShown included - so revealing
+                // or hiding the controls invalidates everything below it, this
+                // surface among them. Each pass used to install a fresh
+                // ViewOutlineProvider and call invalidateOutline(), which
+                // dirties the TextureView's render node.
+                //
+                // On a SurfaceView that would cost nothing: the video is its
+                // own compositor layer. A TextureView is drawn by the app's
+                // RenderThread as part of the view hierarchy's frame (see the
+                // note at the top of this file), so dirtying it puts the video
+                // behind whatever else that frame has to draw - and the frame
+                // that reveals the controls is the most expensive one there
+                // is. Outside the dummy pip the radius is a constant 0f, so
+                // every one of those invalidations asked for a redraw to
+                // produce an identical outline.
                 val pipRadius = pipCornerRadiusPx?.floatValue ?: 0f
-                textureView.outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, pipRadius)
+                if (outlineState.radius != pipRadius) {
+                    outlineState.radius = pipRadius
+                    textureView.outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, pipRadius)
+                        }
                     }
+                    textureView.clipToOutline = pipRadius > 0f
+                    textureView.invalidateOutline()
                 }
-                textureView.clipToOutline = pipRadius > 0f
-                textureView.invalidateOutline()
+                // <-- AM (OUTLINE_ONLY_WHEN_THE_RADIUS_MOVES)
             },
         )
     }
@@ -410,3 +438,13 @@ private class SurfaceAttachState {
     var height: Int = 0
 }
 // <-- AM (ATTACH_IS_A_VIEW_PROPERTY)
+
+// AM (OUTLINE_ONLY_WHEN_THE_RADIUS_MOVES) -->
+/**
+ * The corner radius this view's outline provider was last built for, so a
+ * recomposition that did not move it does not dirty the TextureView.
+ */
+private class SurfaceOutlineState {
+    var radius: Float = Float.NaN
+}
+// <-- AM (OUTLINE_ONLY_WHEN_THE_RADIUS_MOVES)

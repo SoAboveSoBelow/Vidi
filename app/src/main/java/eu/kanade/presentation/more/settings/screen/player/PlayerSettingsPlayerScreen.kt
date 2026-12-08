@@ -143,6 +143,14 @@ object PlayerSettingsPlayerScreen : SearchableSettings {
                 title = stringResource(AMMR.strings.player_pref_network_buffer_seconds),
             ),
             // <-- AM (NETWORK_BUFFER_SECONDS)
+            // AM (ADAPTIVE_QUALITY): sits next to the buffer setting because the
+            // two are the same subject - the buffer is what an automatic switch
+            // spends and what protects it while it lands.
+            Preference.PreferenceItem.SwitchPreference(
+                preference = playerPreferences.adaptiveQuality,
+                title = stringResource(AMMR.strings.player_pref_adaptive_quality),
+                subtitle = stringResource(AMMR.strings.player_pref_adaptive_quality_summary),
+            ),
             Preference.PreferenceItem.ListPreference(
                 preference = playerPreferences.defaultPlayerOrientationType,
                 entries = PlayerOrientation.entries.associateWith {
