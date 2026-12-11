@@ -245,6 +245,56 @@ class DownloadCache(
      * redraw, so it costs a map lookup, and nothing at all while the trash is
      * empty.
      */
+    // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED) -->
+    /**
+     * Whether a local entry's episode counts as present on the device, for the
+     * downloaded filters.
+     *
+     * A local entry IS its files: there is no download of one to record, so
+     * [isEpisodeDownloaded] answers no for the one case that is certainly yes -
+     * which is why every downloaded filter in the app led with `isLocal` and
+     * returned true without asking anything further. The trash makes that
+     * shortcut wrong. A trashed file is deleted as far as the rest of the app
+     * is concerned, and yet it kept passing the downloaded filters and kept
+     * failing the not-downloaded one.
+     *
+     * Deliberately separate from [isEpisodeDownloaded] rather than folded into
+     * it: that one means "has a download in the download folders", which for a
+     * local episode is no and must stay no. EpisodeLoader.isDownload,
+     * ExternalIntents, the backup creator, the planned-download reconciler and
+     * the migrator all ask it that way, and answering yes there would send a
+     * local file off to be read out of a download directory it was never in,
+     * or have it backed up and restored as a download to re-fetch.
+     *
+     * Both the file and the entry are asked. A trashed entry takes everything
+     * under it (LocalSource.getEpisodeList returns nothing for one), and its
+     * episode rows outlive the trashing until the next library refresh, so
+     * asking only about the file would let those rows through. The entry is
+     * read off the episode url rather than passed in, because LocalSource
+     * composes episode urls as `<entry url>/<file name>` and that is the same
+     * string the trash row for the entry holds.
+     */
+    fun isLocalEpisodeDownloaded(episodeUrl: String): Boolean {
+        if (trashIndex.isEmpty()) return true
+        if (trashIndex.isLocalTrashed(episodeUrl)) return false
+        val entryUrl = episodeUrl.substringBeforeLast('/', "")
+        return entryUrl.isEmpty() || !trashIndex.isLocalTrashed(entryUrl)
+    }
+
+    /**
+     * [isLocalEpisodeDownloaded] for a local entry as a whole, for the filters
+     * that weigh an entry rather than one episode.
+     *
+     * Entry-level only: an entry with some of its files trashed still has
+     * files, so it is still downloaded, and the alternative - listing every
+     * episode of every entry - is not something a library filter can afford.
+     */
+    fun isLocalAnimeDownloaded(animeUrl: String): Boolean {
+        if (trashIndex.isEmpty()) return true
+        return !trashIndex.isLocalTrashed(animeUrl)
+    }
+    // <-- AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED)
+
     private fun isTrashed(location: Location): Boolean {
         if (trashIndex.isEmpty()) return false
         // AM (DOWNLOAD_REGISTRY): by identity, and by place only for the rows

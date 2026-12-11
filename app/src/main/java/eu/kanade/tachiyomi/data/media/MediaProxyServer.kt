@@ -393,6 +393,9 @@ object MediaProxyServer {
         }
 
         entry.acquire()
+        // AM (A_DOWNLOAD_WAITS_ONLY_FOR_BYTES_PLAYBACK_IS_FETCHING): a player's
+        // request is on record for exactly as long as it is being served.
+        val playerRead = if (upstream.throttled) null else entry.beginPlayerRead(end)
         try {
             var position = start
             val buffer = ByteArray(CHUNK_BYTES)
@@ -426,32 +429,22 @@ object MediaProxyServer {
                     //
                     // Throttling was the wrong shape for this: ranking a download
                     // below playback still had both of them pulling the same bytes
-                    // over one connection, just at different speeds. While playback
-                    // is fetching from the network for this entry, the download
-                    // reads nothing from the network at all - it takes what is
-                    // already on disk and waits for the rest, following behind at
-                    // whatever pace playback sets.
+                    // over one connection, just at different speeds. A byte an open
+                    // player request is fetching towards is left to that request:
+                    // the download reads what is on disk and waits for the rest,
+                    // following behind at whatever pace playback sets.
                     //
-                    // No timeout, and none needed. A wait here is never a wait on
-                    // something that might not happen: whatever playback leaves
-                    // unfetched - a region it skipped, a gap it would only revisit
-                    // if the user seeks back - stops being anyone's guess the
-                    // moment playback stops. The download takes the entry then and
-                    // fills the holes. The work is deferred, not dropped, so there
-                    // is nothing for a clock to rescue.
+                    // A byte no player request will deliver is the download's own
+                    // to fetch - the head, a region playback skipped, the tail
+                    // ffmpeg reads for the index or at the end of a remux. Waiting
+                    // on those while playback fetched something else could hold a
+                    // download at 100% for as long as playback ran: see
+                    // MediaCache.Entry.playbackWillDeliver.
                     //
-                    // What made earlier versions need an escape hatch was trying to
-                    // decide, while playback was still running, whether it would
-                    // ever produce a given byte. That question has no answer -
-                    // it depends on what the user does next - and both attempts at
-                    // it (a position comparison, then a timer) were wrong in the
-                    // cases they could not see. Waiting for playback to finish
-                    // answers it by not asking.
-                    //
-                    // Liveness comes from FOLLOW_WINDOW alone: a session that ends,
-                    // crashes or pauses stops registering fetches, and the download
-                    // proceeds within that window regardless of how it ended.
-                    if (upstream.throttled && entry.playbackIsFetching(FOLLOW_WINDOW_NANOS)) {
+                    // Liveness comes from FOLLOW_WINDOW alone: a request that ends
+                    // is dropped from the entry, and one that stops pulling stops
+                    // counting within that window, however it stopped.
+                    if (upstream.throttled && entry.playbackWillDeliver(position, FOLLOW_WINDOW_NANOS)) {
                         upstreamBody?.close()
                         upstreamBody = null
                         transfer?.close()
@@ -479,7 +472,7 @@ object MediaProxyServer {
                     // Only playback's own fetches move the marker a download
                     // follows; a download's reads must not make it look like the
                     // leader and stall the real one.
-                    if (!upstream.throttled) entry.notePlayerFetch(position + read)
+                    playerRead?.let { entry.notePlayerFetch(it, position + read) }
                     // <-- AM (PLAYER_LEADS_DOWNLOAD_FOLLOWS)
                     entry.write(position, buffer, read)
                     // AM (EVICT_ON_WRITE): outside entry.write's own lock on
@@ -501,6 +494,7 @@ object MediaProxyServer {
                 throw TruncatedUpstreamException(position - start, length)
             }
         } finally {
+            playerRead?.let { entry.endPlayerRead(it) }
             entry.release()
             // AM (RETAIN_RECENT_EPISODE_MEDIA) -->
             // Write the range map out now the transfer is over, so the bytes just

@@ -2815,14 +2815,19 @@ class PlayerViewModel(
             val episodeId = episode.id ?: return@mapNotNull null
             val owner = state.playlistOwnerByAnimeId[episode.anime_id] ?: fallback
             val active = downloadManager.getQueuedDownloadOrNull(episodeId)
-            val downloaded = owner.isLocal() || downloadManager.isEpisodeDownloaded(
-                episode.name,
-                episode.scanlator,
-                episode.url,
-                // AM (CUSTOM_INFORMATION)
-                owner.ogTitle,
-                owner.source,
-            )
+            // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): was `isLocal() ||`.
+            val downloaded = if (owner.isLocal()) {
+                downloadManager.isLocalEpisodeDownloaded(episode.url)
+            } else {
+                downloadManager.isEpisodeDownloaded(
+                    episode.name,
+                    episode.scanlator,
+                    episode.url,
+                    // AM (CUSTOM_INFORMATION)
+                    owner.ogTitle,
+                    owner.source,
+                )
+            }
             val downloadState = when {
                 active != null -> active.status
                 downloaded -> Download.State.DOWNLOADED
@@ -2917,16 +2922,21 @@ class PlayerViewModel(
                     if (isMerged) {
                         filter {
                             val owner = ownerById[it.animeId] ?: anime
-                            downloadCache.isEpisodeDownloaded(
-                                it.name,
-                                it.scanlator,
-                                it.url,
-                                // AM (CUSTOM_INFORMATION) -->
-                                owner.ogTitle,
-                                // <-- AM (CUSTOM_INFORMATION)
-                                owner.source,
-                                false,
-                            )
+                            // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED)
+                            if (owner.isLocal()) {
+                                downloadCache.isLocalEpisodeDownloaded(it.url)
+                            } else {
+                                downloadCache.isEpisodeDownloaded(
+                                    it.name,
+                                    it.scanlator,
+                                    it.url,
+                                    // AM (CUSTOM_INFORMATION) -->
+                                    owner.ogTitle,
+                                    // <-- AM (CUSTOM_INFORMATION)
+                                    owner.source,
+                                    false,
+                                )
+                            }
                         }
                     } else {
                         filterDownloaded(anime, downloadCache)
@@ -2976,35 +2986,41 @@ class PlayerViewModel(
         val selectedEpisode = episodes.find { it.id == episodeId }
         // <-- AM (PLAYBACK_QUEUE)
 
+        // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): hoisted so the per-episode
+        // lookup below is skipped entirely when neither clause can use it - the
+        // two `||` clauses used to short-circuit it away by themselves.
+        val downloadedFilterActive = anime.downloadedFilterRaw == Anime.EPISODE_SHOW_DOWNLOADED ||
+            anime.downloadedFilterRaw == Anime.EPISODE_SHOW_NOT_DOWNLOADED
         val filtered = episodes.filterNot {
             // AM (MERGED_SOURCES) -->
             val owner = ownerById[it.anime_id] ?: anime
             // <-- AM (MERGED_SOURCES)
+            // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): asked once for both
+            // clauses below, and asked in a way the local source can answer -
+            // it had no branch of its own here at all, so a local entry
+            // answered no to both and the downloaded filter emptied its own
+            // playlist.
+            val isDownloaded = when {
+                !downloadedFilterActive -> false
+                owner.isLocal() -> downloadManager.isLocalEpisodeDownloaded(it.url)
+                else -> downloadManager.isEpisodeDownloaded(
+                    it.name,
+                    it.scanlator,
+                    it.url,
+                    // AM (CUSTOM_INFORMATION)
+                    owner.ogTitle,
+                    owner.source,
+                )
+            }
             (anime.unseenFilterRaw == Anime.EPISODE_SHOW_SEEN && !it.seen) ||
                 (anime.unseenFilterRaw == Anime.EPISODE_SHOW_UNSEEN && it.seen) ||
                 (
                     anime.downloadedFilterRaw == Anime.EPISODE_SHOW_DOWNLOADED &&
-                        !downloadManager.isEpisodeDownloaded(
-                            it.name,
-                            it.scanlator,
-                            it.url,
-                            // AM (CUSTOM_INFORMATION) -->
-                            owner.ogTitle,
-                            // <-- AM (CUSTOM_INFORMATION)
-                            owner.source,
-                        )
+                        !isDownloaded
                     ) ||
                 (
                     anime.downloadedFilterRaw == Anime.EPISODE_SHOW_NOT_DOWNLOADED &&
-                        downloadManager.isEpisodeDownloaded(
-                            it.name,
-                            it.scanlator,
-                            it.url,
-                            // AM (CUSTOM_INFORMATION) -->
-                            owner.ogTitle,
-                            // <-- AM (CUSTOM_INFORMATION)
-                            owner.source,
-                        )
+                        isDownloaded
                     ) ||
                 (
                     anime.bookmarkedFilterRaw == Anime.EPISODE_SHOW_BOOKMARKED &&
@@ -8307,8 +8323,42 @@ class PlayerViewModel(
      * it is now - including across a pair giving way to an ordinary file, where
      * the next readahead change on this instance replaces the pair's values.
      */
+    // AM (A_PAIRS_BUFFER_IS_BOTH_HALVES) -->
+    /**
+     * Where the buffer runs out, on the entry's own timeline - what the seek
+     * bar draws its read-ahead track to.
+     *
+     * The bar read `demuxer-cache-time` off this instance, which for a pair is
+     * the VIDEO half alone. On an entry whose two streams are different lengths
+     * - a short clip under a full-length song, which is the ordinary shape on
+     * the sites this is tested against - the video half is held whole within
+     * moments, so the bar drew a full buffer over audio that was still
+     * arriving, and a stall landed in the middle of what looked fully buffered.
+     *
+     * [ClipPlayback.bufferedPositionSeconds] is the honest answer for a pair:
+     * it takes the lesser of the two halves, which is the one that will run
+     * out first. An ordinary file keeps the cached range end it already used,
+     * read as the range endpoint rather than built out of the playhead for the
+     * reason SCROLLER_BUFFER_IS_A_CACHED_RANGE records.
+     *
+     * Published from [publishBufferSignals], which the two cache observers on
+     * this instance and ClipPlayback's companion observer all already call - so
+     * whichever half moved last, this describes the entry as it is now.
+     */
+    private val _bufferedPositionSeconds = MutableStateFlow(0f)
+    val bufferedPositionSeconds = _bufferedPositionSeconds.asStateFlow()
+    // <-- AM (A_PAIRS_BUFFER_IS_BOTH_HALVES)
+
     private fun publishBufferSignals() {
         val split = clipPlayback.isSplit
+        // AM (A_PAIRS_BUFFER_IS_BOTH_HALVES)
+        _bufferedPositionSeconds.value = if (split) {
+            clipPlayback.bufferedPositionSeconds
+        } else {
+            mpv.getPropertyDouble("demuxer-cache-state/cache-end")?.toFloat()?.takeIf { it.isFinite() }
+                ?: mpv.getPropertyDouble("demuxer-cache-time")?.toFloat()?.takeIf { it.isFinite() }
+                ?: 0f
+        }
         PlayerMediaHolder.setPlaybackStarved(
             if (split) clipPlayback.pairPausedForCache else mpv.getPropertyBoolean("paused-for-cache") == true,
         )
@@ -8512,9 +8562,16 @@ class PlayerViewModel(
     // <-- AM (A_AN_ENTRY_WITH_NO_SOUND_HAS_NOT_LOADED)
 
     fun setCurrentVideoError() {
+        // AM (A_FAILURE_WITH_NO_SELECTION_IS_NOT_A_CRASH): the selection is
+        // (-1, -1) whenever nothing in the hoster list is selected - it is
+        // reset to that in three places - and a load that fails then still
+        // ends here through endFile. Indexed directly, that was an
+        // IndexOutOfBoundsException on the main thread. Read the way
+        // reloadCurrentVideo already reads it: no selected video, nothing to
+        // mark.
         val (hosterIdx, videoIdx) = uiData.value.selectedHosterVideoIndex
-        val currentHosterState = (stateData.value.hosterState[hosterIdx] as? HosterState.Ready) ?: return
-        val currentVideo = currentHosterState.videoList[videoIdx]
+        val currentHosterState = stateData.value.hosterState.getOrNull(hosterIdx) as? HosterState.Ready ?: return
+        val currentVideo = currentHosterState.videoList.getOrNull(videoIdx) ?: return
 
         updateStateData {
             it.copy(

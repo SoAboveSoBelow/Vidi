@@ -145,6 +145,11 @@ class ScrollerPlaybackState internal constructor(
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var progressJob: Job? = null
 
+    // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY): the card and instance
+    // [progressJob] is counting for, so re-applying the play state does not
+    // restart its tick - see applyPlayState.
+    private var progressTarget: Pair<Long, ScrollerPlayer>? = null
+
     /**
      * Per-card watchers, so a card handing its instance back takes its own
      * polling with it. Left running, they go on reading properties from an
@@ -176,6 +181,28 @@ class ScrollerPlaybackState internal constructor(
 
     var isMuted by mutableStateOf(ScrollerSession.isMuted)
         private set
+
+    // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE) -->
+    /**
+     * Whether the feed has a clip actually playing right now.
+     *
+     * The feed is a video surface like the player's, and the display timeout
+     * knows nothing about either: the player holds FLAG_KEEP_SCREEN_ON while it
+     * plays (see SystemAwakeOverlay) and the feed held nothing, so a card
+     * watched without a touch dimmed and then locked underneath itself.
+     *
+     * Not "a card is active". A card the user paused is a card nobody is
+     * watching, and the timeout belongs back with the system for it. Read off
+     * the instance's own pause property rather than from the places that write
+     * it, so a pause from a tap, the card's controls, a control binding or lost
+     * audio focus all count the same.
+     */
+    var isPlayingClip by mutableStateOf(false)
+        private set
+
+    /** Follows the playing instance's pause state - see [isPlayingClip]. */
+    private var awakeJob: Job? = null
+    // <-- AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
 
     init {
         // AM (BROWSE_SCROLLER_RETENTION): started here rather than from a
@@ -330,9 +357,30 @@ class ScrollerPlaybackState internal constructor(
             if (id == active) player.play() else player.pause()
         }
 
+        // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY) -->
+        // Restarted only when the card being watched, or the instance under it,
+        // actually changes.
+        //
+        // This cancelled and relaunched the tick on every call, which was
+        // harmless while the only callers were arrival and departure. It is not
+        // now that acquire routes through here: a card acquires once per step of
+        // the load window, so during a slow scroll the one-second tick was being
+        // restarted faster than it could fire - and that tick is what counts
+        // watched seconds, resolves the session key and writes progress, so a
+        // card could be watched indefinitely and cross none of those thresholds.
+        val activeId = active
+        val activePlayer = activeId?.let { pool.get(it) }
+        val target = if (activeId != null && activePlayer != null) activeId to activePlayer else null
+        if (target == progressTarget && progressJob?.isActive == true) return
+        progressTarget = target
+        // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE): with the same target, so the
+        // follower is re-pointed exactly when the watched instance changes, and
+        // before the early return below, so a feed that has stopped playing
+        // anything stops holding the screen on.
+        followPlayingForScreenAwake(active)
         progressJob?.cancel()
-        val activeId = active ?: return
-        val activePlayer = pool.get(activeId) ?: return
+        if (activeId == null || activePlayer == null) return
+        // <-- AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY)
         progressJob = scope.launch {
             while (true) {
                 delay(PROGRESS_TICK_MS)
@@ -360,6 +408,33 @@ class ScrollerPlaybackState internal constructor(
             }
         }
     }
+
+    // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE) -->
+    /**
+     * Keeps [isPlayingClip] on [active]'s pause state while it is the playing
+     * card, and false whenever there is no playing card.
+     *
+     * Event-driven rather than polled: the progress tick beside this one would
+     * have answered too, a second late, and a second of a dimming screen is the
+     * symptom itself. [active] without an instance yet is not playing; the
+     * acquire that gives it one calls applyPlayState again, which lands here.
+     */
+    private fun followPlayingForScreenAwake(active: Long?) {
+        awakeJob?.cancel()
+        awakeJob = null
+        val player = active?.let { pool.get(it) }
+        if (player == null) {
+            isPlayingClip = false
+            return
+        }
+        isPlayingClip = !player.isPaused
+        awakeJob = scope.launch {
+            player.player.eventFlow
+                .filterIsInstance<MPVPlayer.Event.PauseChanged>()
+                .collect { isPlayingClip = !it.paused }
+        }
+    }
+    // <-- AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
 
     /**
      * Works out how tall [anime]'s card should be, without giving it a player.
@@ -417,7 +492,12 @@ class ScrollerPlaybackState internal constructor(
         // because a card moving from two ahead to one ahead without its file
         // changing is exactly the case the tier exists to serve.
         player.setPreloadTier(tier)
-        player.setMuted(isMuted, mayHoldAudioFocus = card.id == activeAnimeId)
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE): through applyPlayState,
+        // which is already the one thing that decides which card may hold audio
+        // focus. This computed `card.id == activeAnimeId` itself - the same
+        // predicate written a second time, which is how a newly pooled instance
+        // could be brought to a state the feed's own rule disagreed with.
+        applyPlayState()
 
         // AM (SESSION_KEYED_TEMP_POSITIONS): before the load, which reads the
         // key to resume from. Local only here - an entry whose episodes have
@@ -1084,12 +1164,6 @@ class ScrollerPlaybackState internal constructor(
     var gestureSeekAmount by mutableStateOf<Pair<Int, Int>?>(null)
         private set
 
-    // Named as PlayerViewModel names its own setter for the same value; a
-    // plain setGestureSeekAmount would collide with the property's on the JVM.
-    fun updateGestureSeekAmount(value: Pair<Int, Int>?) {
-        gestureSeekAmount = value
-    }
-
     fun changeVolumeTo(volume: Int) {
         val newVolume = volume.coerceIn(0..maxVolume)
         audio.setVolume(newVolume)
@@ -1216,19 +1290,30 @@ class ScrollerPlaybackState internal constructor(
         controlsPaused = player.isPaused
     }
 
-    /** Dragging the thumb: the readout follows the finger, the file follows the thumb. */
-    fun onSeek(animeId: Long, seconds: Float) {
+    // AM (A_A_SEEK_IS_COMMITTED_ONCE) -->
+    /**
+     * Dragging the seekbar thumb: the readout follows the thumb and nothing is
+     * issued until it is let go - see [onSeekFinished].
+     *
+     * This used to seek the file on every call, and every call is a pointer
+     * event: one drag of the thumb was a stream of real mpv seeks, folded onto
+     * two instances for a pair. The player's own seekbar does not do that - its
+     * PlayerEvent.Seek updates the seek position and its SeekFinished issues
+     * the one seek (PlayerViewModel) - and this is now the same.
+     */
+    fun previewSeek(seconds: Float) {
         isSeeking = true
         seekPosition = seconds
         controlsPosition = seconds
-        pool.get(animeId)?.seekTo(seconds)
     }
 
     fun onSeekFinished(animeId: Long, seconds: Float) {
         pool.get(animeId)?.seekTo(seconds)
         controlsPosition = seconds
+        seekPosition = seconds
         isSeeking = false
     }
+    // <-- AM (A_A_SEEK_IS_COMMITTED_ONCE)
 
     /**
      * Expands a card to the real player's own controls over its own instance.
@@ -1431,6 +1516,13 @@ class ScrollerPlaybackState internal constructor(
         // <-- AM (SCROLLER_MARKS_SEEN)
         // <-- AM (SCROLLER_WRITES_WATCH_PROGRESS)
         progressJob?.cancel()
+        // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY)
+        progressTarget = null
+        // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE): released with the instances it
+        // follows - nothing is playing once they are gone.
+        awakeJob?.cancel()
+        awakeJob = null
+        isPlayingClip = false
         // AM (BROWSE_SCROLLER_CONTROLS)
         controlsPollJob?.cancel()
         scope.cancel()

@@ -110,6 +110,28 @@ class ClipPlayback(
 
     private var audio: MPVPlayer? = null
 
+    // AM (A_TRACKS_ARE_CHOSEN_BY_THE_LOAD) -->
+    init {
+        if (managesAudio) holdNoOutputWhilePaused(video)
+    }
+
+    /**
+     * Turns off MPVPlayer's audio-stream-silence for an instance of a host that
+     * manages audio - see applyAudioState.
+     *
+     * The player sets it so a seek does not close and reopen the output. A
+     * feed holds a pool of instances, all but one paused, and with it on every
+     * paused one keeps its output started and writing silence. Off, a paused
+     * instance's output is paused, and only the card being watched runs one.
+     *
+     * An option, read when an output is opened: set here, on an instance with
+     * nothing loaded, it holds for every file the instance plays.
+     */
+    private fun holdNoOutputWhilePaused(instance: MPVPlayer) {
+        instance.mpv.setOptionString("audio-stream-silence", "no")
+    }
+    // <-- AM (A_TRACKS_ARE_CHOSEN_BY_THE_LOAD)
+
     private var loadedKey: Long? = null
     private var hasRequestedFocus = false
     private var shouldPlay = false
@@ -273,6 +295,8 @@ class ClipPlayback(
         // user mpv.conf cannot take that signal away.
         created.mpv.setOptionString("keep-open-pause", "yes")
         created.mpv.setPropertyBoolean("mute", true)
+        // AM (A_TRACKS_ARE_CHOSEN_BY_THE_LOAD)
+        if (managesAudio) holdNoOutputWhilePaused(created)
         // AM (SCROLLER_PRELOAD_TIERS): the same tier its video half is on - a
         // companion left at Far under a Near video is the audio stalling on an
         // entry whose picture is held whole.
@@ -420,17 +444,16 @@ class ClipPlayback(
                 // <-- AM (ONE_DECODE_POLICY)
                 // AM (A_SPLIT_LOAD_HAS_ONE_AUDIO_OWNER) -->
                 // In any split load the companion owns the audio and this
-                // instance owns the picture. audioOwner() already says so for
-                // every split, and loadCompanion has no path that falls back to
-                // this instance's audio - a companion that cannot be built
-                // returns and the entry plays silent.
+                // instance owns the picture, and loadCompanion has no path that
+                // falls back to this instance's audio - a companion that cannot
+                // be built returns and the entry plays silent.
                 //
                 // Was keyed on `audioUrl == url`, which is only the same-file
                 // split. A separate-URL split therefore left this instance free
                 // to select the audio of a muxed video rendition: a second
                 // AudioTrack held open for a stream nothing reads, and that
                 // audio playing under the companion's whenever the card was
-                // unmuted, since applyMuteState clears mute on both.
+                // unmuted, since the audio applier clears mute on both.
                 //
                 // The same-file case the option was written for still holds and
                 // is the reason the companion exists: one file on both
@@ -458,8 +481,8 @@ class ClipPlayback(
             // with the loadfile pause=yes option. This is most visible on the
             // first entry, whose play request precedes its surface and whose
             // separate audio has no later video event to repair it.
-            applyPlaybackState()
-            applyMuteState()
+            // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
+            applyState()
             Unit
         }
 
@@ -482,8 +505,7 @@ class ClipPlayback(
             // entry's sound and has no video, so a load that selects no audio
             // track has selected nothing - which mpv reports as having no
             // playable data. Stated here rather than inherited from the
-            // instance, whose aid is set to no every time this card stops
-            // being the audible one.
+            // instance.
             add("aid=auto")
         }.joinToString(",")
         companion.mpv.command("loadfile", audioUrl, "replace", "0", audioOptions)
@@ -502,7 +524,8 @@ class ClipPlayback(
         val generation = ++loadGeneration
         videoReady = false
         audioReady = !hasSeparateAudio
-        applyPlaybackState()
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
+        applyState()
 
         loadScope.launch {
             // FileLoaded releases the playback gate; it is not the frame-ready
@@ -634,12 +657,16 @@ class ClipPlayback(
         // has reached. This one has been reached.
         shouldPlay = true
         applyPlaybackBuffer(preloading = false)
-        applyPlaybackState()
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE): playing is one of the
+        // inputs to audibility - a card that plays keeps its track - so the
+        // whole state is applied rather than the pause gate alone.
+        applyState()
     }
 
     fun pause() {
         shouldPlay = false
-        applyPlaybackState()
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
+        applyState()
     }
 
     fun togglePaused() {
@@ -1263,16 +1290,9 @@ class ClipPlayback(
     fun setMuted(muted: Boolean, mayHoldAudioFocus: Boolean) {
         isMuted = muted
         this.mayHoldAudioFocus = mayHoldAudioFocus
-        val effectivelyMuted = applyMuteState()
-
-        // Requested lazily and then kept: an unmute/mute/unmute cycle must not
-        // re-request after a grant, which would make the app's own canonical
-        // player see a focus loss. A rejected request is not latched: Android
-        // can reject focus during a background/foreground transition, and the
-        // next explicit unmute must be able to retry it.
-        if (managesAudio && !effectivelyMuted && !hasRequestedFocus) {
-            hasRequestedFocus = video.requestAudioFocus()
-        }
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE): through the one applier,
+        // which also owns the focus request - see [applyAudioState].
+        applyState()
     }
 
     /**
@@ -1340,7 +1360,8 @@ class ClipPlayback(
                     if (event.paused && video in endingStreams() && hasEnded(video)) return@collect
                     if (shouldPlay == !event.paused) return@collect
                     shouldPlay = !event.paused
-                    applyPlaybackState()
+                    // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
+                    applyState()
                 }
         }
     }
@@ -1408,7 +1429,8 @@ class ClipPlayback(
             if (!pairLengthsDiffer || instance !== longerStream()) return
             setLooping(instance, LOOP_ENTRY)
             seekTo(0f)
-            applyPlaybackState()
+            // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
+            applyState()
             return
         }
         if (instance !in endingStreams() || endingStreams().any { !outputFinished(it) }) return
@@ -1417,7 +1439,8 @@ class ClipPlayback(
         // the repeating half - is this rule's to stop: nothing else knows the
         // entry is over.
         shouldPlay = false
-        applyPlaybackState()
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
+        applyState()
         onEntryEnded?.invoke()
     }
 
@@ -1483,10 +1506,6 @@ class ClipPlayback(
      * per load rather than on every later readiness report.
      */
     private fun onStreamReady() {
-        // Track selection belongs to stream readiness, not only the unmute
-        // click. A click can arrive before the new file's track list exists;
-        // applying aid then is discarded by the subsequent load.
-        if (managesAudio) restoreAudioTrackSelection()
         // AM (CLIP_TIMELINE_LENGTHS_ARE_LATCHED): before the seek below, which
         // needs both lengths to fold a position onto them.
         // AM (A_A_LOAD_IS_MEASURED_ONCE): and only once. Each half reports its
@@ -1513,8 +1532,106 @@ class ClipPlayback(
             // what made this the wrong thing to express as a load option.
             if (durationSeconds > 0f) seekTo(resume)
         }
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE): both halves of the state,
+        // because this is the moment the track selection skipped while the
+        // streams were opening becomes applicable.
+        applyState()
+    }
+
+    // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE) -->
+    /**
+     * Brings both instances to the state the current inputs ask for.
+     *
+     * The one entry point, called by every event that moves any of those
+     * inputs: arrival and departure (setMuted), play and pause, a stream
+     * opening, a load, an entry ending.
+     *
+     * There used to be two appliers and a third writer, each reached from a
+     * different subset of those events: applyPlaybackState for the pause gate,
+     * applyMuteState for mute and track selection, and onStreamReady calling
+     * restoreAudioTrackSelection on its own, so whether a card made sound
+     * depended on the order those events landed in.
+     *
+     * Audio before playback, because only the entry being watched may hold
+     * focus and an instance that is not it must be silent before anything
+     * starts.
+     */
+    private fun applyState() {
+        applyAudioState()
         applyPlaybackState()
     }
+
+    /**
+     * Whether this entry is audible: the mute on both instances, and focus.
+     *
+     * Idempotent - it reads the current inputs rather than being told what
+     * changed, so any event can re-apply it.
+     *
+     * AM (A_TRACKS_ARE_CHOSEN_BY_THE_LOAD) -->
+     * Nothing here selects or releases an audio track, and nothing anywhere
+     * does once a file is open: each load states its tracks (see loadPaused and
+     * loadCompanion) and they hold for the life of that load.
+     *
+     * Audibility used to be expressed partly as track selection - aid=no on
+     * every card that was neither playing nor audible, aid=auto again on
+     * arrival. Selecting a track on an open file is not a flag, it is a demuxer
+     * operation: mpv answers it with a refresh seek (demux.c,
+     * initiate_refresh_seek), which first DISCARDS every buffered packet of
+     * every stream - the whole preload - and then seeks back to re-read them
+     * with the new track included. So every preloaded card threw its preload
+     * away on the moment it was reached, on every source.
+     *
+     * On HLS the seek itself fails as well. The refresh seeks to a second
+     * before the current position, and a card that has been held at its first
+     * frame is within a second of its start, so the target is before the first
+     * segment; libavformat's HLS seek answers that with an error rather than
+     * clamping to the start (hls.c, find_timestamp_in_playlist returns 0 for a
+     * timestamp before the first segment, and hls_read_seek turns that into
+     * EIO, reported as "Seek failed (Operation not permitted)"). With the
+     * buffer already discarded, the demuxer simply carried on from where it
+     * had read ahead to - segment 002, ~26-30s in - so:
+     *   - the audio's first packet was 26-30s ahead of the picture, and mpv
+     *     held it back until the video caught up ("delaying audio start
+     *     30.016 vs. 0.121"): no sound for that long;
+     *   - the video jumped from the frame it was showing to the same point
+     *     ("Invalid video timestamp: 0.22 -> 30.29"): an entry never watched
+     *     before playing from half a minute in;
+     *   - and the jump landed mid-segment, mid-GOP, with the decoder still
+     *     holding frames from the start, so what was drawn until the next
+     *     keyframe was garbage.
+     * Only on cards that had been preloaded - so not the first few, which
+     * load as the card being watched - and only on sources whose demuxer
+     * cannot make that seek.
+     *
+     * What the release was for is kept, by a different and correct means: a
+     * muted, paused instance keeping an audio output streaming. That was not
+     * the track - it was audio-stream-silence, which MPVPlayer sets for the
+     * player and which makes a paused output go on writing silence instead of
+     * pausing (audio/out/buffer.c, ao_set_paused). The feed's instances turn it
+     * off (see init), so a card that is not playing holds no running output
+     * whatever track it has selected.
+     * <-- AM (A_TRACKS_ARE_CHOSEN_BY_THE_LOAD)
+     */
+    private fun applyAudioState() {
+        // Only the entry being watched makes sound, whatever the mute setting
+        // says.
+        val effectivelyMuted = isMuted || !mayHoldAudioFocus
+        video.mpv.setPropertyBoolean("mute", effectivelyMuted)
+        audio?.mpv?.setPropertyBoolean("mute", effectivelyMuted)
+        // A host whose instance already holds focus and is unmuted on its own
+        // terms has no focus to request - see [managesAudio].
+        if (!managesAudio) return
+
+        // Requested lazily and then kept: an unmute/mute/unmute cycle must not
+        // re-request after a grant, which would make the app's own canonical
+        // player see a focus loss. A rejected request is not latched: Android
+        // can reject focus during a background/foreground transition, and the
+        // next unmute must be able to retry it.
+        if (!effectivelyMuted && !hasRequestedFocus) {
+            hasRequestedFocus = video.requestAudioFocus()
+        }
+    }
+    // <-- AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE)
 
     private fun applyPlaybackState() {
         val paused = !shouldPlay || !videoReady || !audioReady
@@ -1526,101 +1643,6 @@ class ClipPlayback(
         setPaused(video, paused)
         audio?.let { setPaused(it, paused) }
     }
-
-    private fun applyMuteState(): Boolean {
-        // Only the entry being watched makes sound, whatever the mute setting
-        // says.
-        val effectivelyMuted = isMuted || !mayHoldAudioFocus
-        // AM (A_THE_PLAYING_CARD_KEEPS_ITS_TRACK): keyed on playing, not on
-        // being audible. Selecting a track is not free - mpv opens the stream,
-        // syncs it and starts an output - and keying it on audibility put that
-        // between reaching a card and hearing it. The feed plays one card at a
-        // time, so this still leaves a track selected on one instance, which
-        // is what the release below was measured to be worth.
-        if (managesAudio && (shouldPlay || !effectivelyMuted)) restoreAudioTrackSelection()
-        video.mpv.setPropertyBoolean("mute", effectivelyMuted)
-        audio?.mpv?.setPropertyBoolean("mute", effectivelyMuted)
-        // AM (A_SILENT_IS_NOT_THE_SAME_AS_OFF) -->
-        // Muting an instance does not stop it producing audio: mute is a
-        // volume of zero, so mpv keeps the track selected, keeps decoding it,
-        // and keeps an AudioTrack started and writing. A feed holds a pool of
-        // instances and mutes all but one, so every one of them was running an
-        // audio output nobody could hear.
-        //
-        // Measured on a release build, 20s of scrolling: five AudioTracks in
-        // `dumpsys audio`, all for this process, all state:started. The profile
-        // put 20.18% of all thread time in one chain - libmpv -> CallIntMethod
-        // -> AudioTrack.write -> JNI -> pthread_mutex_unlock -> futex - with
-        // only one underrun in the whole run, so it was contention between the
-        // tracks rather than any of them starving. Decode was not the cost:
-        // libmpv.so was 6.62% in total and libavcodec did not place.
-        //
-        // Deselecting the track tears the output down, which is what makes an
-        // inactive card free. The pairing with restoreAudioTrackSelection above
-        // is deliberate: that one already knows which instance owns sound for a
-        // split load, and this one has to make exactly the same choice or a
-        // split card goes permanently silent.
-        // AM (A_THE_PLAYING_CARD_KEEPS_ITS_TRACK): released from the cards
-        // that are neither playing nor audible - the preloaded ones either
-        // side, which is where the outputs nobody could hear were.
-        if (managesAudio && effectivelyMuted && !shouldPlay) clearAudioTrackSelection()
-        // <-- AM (A_SILENT_IS_NOT_THE_SAME_AS_OFF)
-        return effectivelyMuted
-    }
-
-    /**
-     * The scroller has no ViewModel track observer to repair a cleared aid.
-     * Select on the stream that actually owns sound: the companion for a split
-     * load, otherwise the video. In particular, never re-enable aid on the
-     * video half of a same-file split, which would play its audio twice.
-     */
-    private fun restoreAudioTrackSelection() {
-        // AM (A_TRACK_SELECTION_BELONGS_TO_AN_OPEN_STREAM)
-        if (!videoReady || !audioReady) return
-        val target = audioOwner() ?: return
-        val selected = target.mpv.getPropertyString("aid")
-        if (selected == null || selected == "no") {
-            target.mpv.setPropertyString("aid", "auto")
-        }
-    }
-
-    // AM (A_SILENT_IS_NOT_THE_SAME_AS_OFF) -->
-    /**
-     * Deselects the audio track, so an instance nobody is listening to stops
-     * holding an audio output. The inverse of [restoreAudioTrackSelection],
-     * and it picks the same instance for the same reason.
-     *
-     * Only reached for a host that manages audio - see [managesAudio] - where
-     * exactly one card is audible at a time. A host that does not is never
-     * silenced this way, so an ordinary player cannot lose its audio here.
-     */
-    private fun clearAudioTrackSelection() {
-        // AM (A_TRACK_SELECTION_BELONGS_TO_AN_OPEN_STREAM) -->
-        // There is nothing to release until the streams are open, and writing
-        // aid before they are does not postpone the release - it breaks the
-        // open. applyPlaybackState runs immediately after the loadfile
-        // commands go out and every card the feed loads is muted at that
-        // moment, so this fired on a companion whose file was still opening
-        // and mpv then selected its tracks with aid=no in force: no audio
-        // track, vid=no beside it, no streams at all, and the card never
-        // started. Deferred rather than dropped - onStreamReady applies the
-        // playback state again once both halves are open.
-        if (!videoReady || !audioReady) return
-        // <-- AM (A_TRACK_SELECTION_BELONGS_TO_AN_OPEN_STREAM)
-        val target = audioOwner() ?: return
-        val selected = target.mpv.getPropertyString("aid")
-        if (selected != null && selected != "no") {
-            target.mpv.setPropertyString("aid", "no")
-        }
-    }
-
-    /**
-     * The instance that owns sound for the current load: the companion for a
-     * split, otherwise the video - never the video half of a same-file split,
-     * whose audio would then play twice.
-     */
-    private fun audioOwner(): MPVPlayer? = audio ?: video.takeUnless { splitLoad }
-    // <-- AM (A_SILENT_IS_NOT_THE_SAME_AS_OFF)
 
     /**
      * Stops both instances and forgets what they were playing, keeping them

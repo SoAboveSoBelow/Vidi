@@ -30,6 +30,10 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import aniyomi.ui.browse.scroller.ScrollerPlaybackState
 import aniyomi.ui.browse.scroller.centreItem
+// AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR) -->
+import aniyomi.ui.browse.scroller.ScrollerViewportAnchor
+import aniyomi.ui.browse.scroller.ScrollerViewportAnchorEffect
+// <-- AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
 import aniyomi.ui.browse.scroller.scrollerDrawAspect
 import aniyomi.source.js.JsProjectSource
 import aniyomi.ui.browse.scroller.ScrollerCard
@@ -38,6 +42,8 @@ import aniyomi.ui.browse.scroller.ScrollerFullscreenPlayer
 import aniyomi.ui.browse.scroller.rememberScrollSpeedTracker
 import aniyomi.ui.browse.scroller.rememberScrollerPlayback
 import eu.kanade.tachiyomi.animesource.AnimeSource
+// AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
+import eu.kanade.tachiyomi.ui.player.components.SystemAwakeOverlay
 import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -171,6 +177,31 @@ fun BrowseSourceScroller(
     // what decides whether anything new may be started - see the tracker.
     val speed = rememberScrollSpeedTracker(listState)
 
+    // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE) -->
+    // The feed plays video with no touches going into it, and the display
+    // timeout knows nothing about that: the player holds FLAG_KEEP_SCREEN_ON
+    // for exactly this reason and the feed held nothing, so a card watched
+    // without being touched dimmed and then locked underneath itself. The same
+    // overlay the player uses, driven by whether the feed has a clip playing
+    // rather than by whether it has an active card - a paused card is one
+    // nobody is watching, and the timeout belongs back with the system for it.
+    if (playback != null) {
+        SystemAwakeOverlay(paused = !playback.isPlayingClip)
+    }
+    // <-- AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
+
+    // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR) -->
+    // A rotation keeps the card being watched in the middle, rather than
+    // letting the re-measured cards elect a neighbour - see the anchor. The
+    // list index is the paging index plus the prepend loading item, the same
+    // translation the expanded view's step uses.
+    val viewportAnchor = remember { ScrollerViewportAnchor() }
+    ScrollerViewportAnchorEffect(listState, viewportAnchor) {
+        val leading = if (animeList.loadState.prepend is LoadState.Loading) 1 else 0
+        if (activeIndex >= 0) activeIndex + leading else -1
+    }
+    // <-- AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
+
     val currentOnActiveIndexChange by rememberUpdatedState(onActiveIndexChange)
     // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
     val currentOnEntryReached by rememberUpdatedState(onEntryReached)
@@ -187,6 +218,11 @@ fun BrowseSourceScroller(
         // start loading until then.
         snapshotFlow {
             val layoutInfo = listState.layoutInfo
+            // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR): no answer while the layout
+            // has not been put back around the card being watched - what the
+            // viewport covers until then is the old position at the new width,
+            // which is not a statement about what the user is looking at.
+            if (!viewportAnchor.isAnchored(layoutInfo.viewportSize.width)) return@snapshotFlow null
             val index = if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
                 // At the exact top, the first card is active even when a later
                 // or taller card currently occupies more of the viewport.

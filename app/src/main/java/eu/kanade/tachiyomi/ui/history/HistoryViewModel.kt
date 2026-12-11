@@ -60,8 +60,8 @@ import tachiyomi.domain.history.interactor.RemoveHistory
 import tachiyomi.domain.history.model.HistoryWithRelations
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.source.service.SourceManager
-// AM (A_HISTORY_FILTERS_ON_WHAT_IT_KNOWS)
 import tachiyomi.source.local.LocalSource
+// AM (A_HISTORY_FILTERS_ON_WHAT_IT_KNOWS)
 import kotlin.time.Duration.Companion.seconds
 
 @Inject
@@ -222,10 +222,13 @@ class HistoryViewModel(
                         pagingData.filter { item ->
                             // A local entry is on disk by definition and has no
                             // download folder to find, so the cache would answer
-                            // no for the one case that is certainly yes. The
-                            // library's own downloaded filter leads with the same
-                            // test (isLocal || downloadCount > 0).
-                            item.coverData.sourceId == LocalSource.ID ||
+                            // no for the one case that is certainly yes.
+                            // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): but
+                            // not once it is in the trash, which that shortcut
+                            // used to pass without asking.
+                            if (item.coverData.sourceId == LocalSource.ID) {
+                                downloadManager.isLocalEpisodeDownloaded(item.episodeUrl)
+                            } else {
                                 downloadManager.isEpisodeDownloaded(
                                     episodeName = item.episodeName,
                                     episodeScanlator = item.scanlator,
@@ -233,6 +236,7 @@ class HistoryViewModel(
                                     animeTitle = item.ogTitle,
                                     sourceId = item.coverData.sourceId,
                                 )
+                            }
                         }
                     }
                 }

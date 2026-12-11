@@ -354,6 +354,14 @@ class DownloadManager(
         return cache.isEpisodeDownloaded(episodeName, episodeScanlator, episodeUrl, animeTitle, sourceId, skipCache)
     }
 
+    // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED) -->
+    /** See [DownloadCache.isLocalEpisodeDownloaded]. */
+    fun isLocalEpisodeDownloaded(episodeUrl: String): Boolean = cache.isLocalEpisodeDownloaded(episodeUrl)
+
+    /** See [DownloadCache.isLocalAnimeDownloaded]. */
+    fun isLocalAnimeDownloaded(animeUrl: String): Boolean = cache.isLocalAnimeDownloaded(animeUrl)
+    // <-- AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED)
+
     /**
      * Returns the amount of downloaded episodes.
      */

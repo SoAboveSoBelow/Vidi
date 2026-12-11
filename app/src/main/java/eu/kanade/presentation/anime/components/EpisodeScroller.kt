@@ -17,6 +17,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+// AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -39,6 +41,10 @@ import aniyomi.ui.browse.scroller.centreItem
 import aniyomi.ui.browse.scroller.scrollerDrawAspect
 import aniyomi.ui.browse.scroller.ScrollerPlaybackState
 import aniyomi.ui.browse.scroller.ScrollerSession
+// AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR) -->
+import aniyomi.ui.browse.scroller.ScrollerViewportAnchor
+import aniyomi.ui.browse.scroller.ScrollerViewportAnchorEffect
+// <-- AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
 import aniyomi.ui.browse.scroller.cancelHorizontalInset
 import aniyomi.ui.browse.scroller.rememberScrollSpeedTracker
 import aniyomi.ui.browse.scroller.rememberScrollerPlayback
@@ -46,11 +52,15 @@ import eu.kanade.presentation.anime.AnimeScreenItem
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.ui.anime.EpisodeList
+// AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
+import eu.kanade.tachiyomi.ui.player.components.SystemAwakeOverlay
 import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+// AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import mihon.app.di.appGraph
@@ -176,6 +186,13 @@ fun rememberEpisodeScrollerState(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE): the entry's feed plays untouched
+    // video just as the browse feed does - see BrowseSourceScroller. Composed
+    // unconditionally like everything above, so switching the view mode does
+    // not move the slots; with no feed there is nothing playing and the
+    // timeout is the system's.
+    SystemAwakeOverlay(paused = playback?.isPlayingClip != true)
+
     val sourceManager = remember { context.appGraph.sourceManager }
     val state = remember(playback, speed, source, anime.id, sourceManager) {
         EpisodeScrollerState(
@@ -204,6 +221,28 @@ fun EpisodeScrollerActiveCardEffect(
 ) {
     val currentItems by rememberUpdatedState(items)
 
+    // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR) -->
+    // A rotation keeps the card being watched in the middle - see the anchor.
+    //
+    // Only when a card WAS being watched: an entry screen is also read, and a
+    // user rotating while the header has the screen is looking at the header,
+    // which the grid keeps in place by itself. [watchingFeed] is the last
+    // answer the header rule gave for a settled layout - that rule is gated on
+    // the anchor below, so the half-laid-out frame of the new width cannot
+    // overwrite what the user was doing before it.
+    val viewportAnchor = remember(state) { ScrollerViewportAnchor() }
+    var watchingFeed by remember(state) { mutableStateOf(false) }
+    ScrollerViewportAnchorEffect(gridState, viewportAnchor) {
+        val expanded = state.playback?.fullscreenAnimeId != null
+        if (!watchingFeed && !expanded) return@ScrollerViewportAnchorEffect -1
+        val index = state.windowCentreIndex(currentItems)
+        if (index < 0) return@ScrollerViewportAnchorEffect -1
+        // The grid's own index - see gridIndexOffset for why it is read off a
+        // laid-out card rather than counted.
+        gridIndexOffset(gridState, currentItems)?.let { it + index } ?: -1
+    }
+    // <-- AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
+
     // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING) -->
     // How much of the screen the entry's header is taking, which is what
     // decides whether anything plays: over half the screen is header and the
@@ -225,6 +264,8 @@ fun EpisodeScrollerActiveCardEffect(
     LaunchedEffect(state, gridState) {
         snapshotFlow {
             val layoutInfo = gridState.layoutInfo
+            // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
+            if (!viewportAnchor.isAnchored(layoutInfo.viewportSize.width)) return@snapshotFlow null
             val viewport = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
             val feedStart = gridIndexOffset(gridState, currentItems)
             val firstCard = layoutInfo.visibleItemsInfo.firstOrNull { it.index == feedStart }
@@ -246,14 +287,24 @@ fun EpisodeScrollerActiveCardEffect(
                 else -> false
             }
         }
+            // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR): an unanchored layout has no
+            // answer, rather than the answer "not in the viewport".
+            .filterNotNull()
             .distinctUntilChanged()
-            .collectLatest { inViewport -> state.playback?.setFeedInViewport(inViewport) }
+            .collectLatest { inViewport ->
+                // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
+                watchingFeed = inViewport
+                state.playback?.setFeedInViewport(inViewport)
+            }
     }
     // <-- AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
 
     LaunchedEffect(state, gridState) {
         snapshotFlow {
             val layoutInfo = gridState.layoutInfo
+            // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR): no card is elected from a
+            // layout that has not been put back around the one being watched.
+            if (!viewportAnchor.isAnchored(layoutInfo.viewportSize.width)) return@snapshotFlow null
             val dominant = layoutInfo.visibleItemsInfo
                 .filter { (it.key as? String)?.startsWith(EPISODE_KEY_PREFIX) == true }
                 // Visible pixels, not fraction of the viewport: cards are not

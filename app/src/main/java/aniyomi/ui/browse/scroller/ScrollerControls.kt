@@ -233,7 +233,9 @@ private fun ScrollerSeekbar(
         duration = playback.controlsDuration,
         remaining = (playback.controlsDuration - playback.controlsPosition).coerceAtLeast(0f),
         readAheadValue = playback.controlsReadAhead,
-        onValueChange = { playback.onSeek(animeId, it) },
+        // AM (A_A_SEEK_IS_COMMITTED_ONCE): the thumb moves the readout and the
+        // release moves the file, as the player's own seekbar does.
+        onValueChange = { playback.previewSeek(it) },
         onValueChangeFinished = { playback.onSeekFinished(animeId, it) },
         timersInverted = Pair(false, false),
         positionTimerOnClick = {},
@@ -294,7 +296,6 @@ fun ScrollerFullscreenPlayer(
     val gesturePreferences = remember { context.appGraph.gesturePreferences }
     val playerPreferences = remember { context.appGraph.playerPreferences }
     val brightnessManager = remember { context.appGraph.brightnessManager }
-    val horizontalGesture by gesturePreferences.gestureHorizontalSeek.collectAsState()
     val gestureVolumeBrightness by gesturePreferences.gestureVolumeBrightness.collectAsState()
     val swapVolumeBrightness by gesturePreferences.swapVolumeBrightness.collectAsState()
     val pinchZoom by gesturePreferences.gesturePinchZoom.collectAsState()
@@ -317,36 +318,18 @@ fun ScrollerFullscreenPlayer(
     var invertDuration by remember { mutableStateOf(playerPreferences.invertDuration.get()) }
     // <-- AM (SHARED_PLAYER_GESTURES)
 
+    // AM (A_A_HELD_EDGE_IS_NOT_A_SEEK): the arbiter needs a seek to call, and
+    // never calls it here - horizontal seek is off for this view (see the
+    // playerDragGestures call below), and Seek is the only mode that reaches
+    // any of these. Inert rather than a second implementation of a seek path
+    // the scroller does not have.
     val seekGestures = object : PlayerSeekGestures {
         override fun position(): Int = playback.controlsPosition.toInt()
-
         override fun duration(): Int = playback.controlsDuration.toInt()
-
-        // Nothing to open: a card's seek moves the file as the finger moves
-        // (see onSeek), so there is no pending value to start accumulating and
-        // a seek here would be a jump to where it already is.
         override fun onSeekBegin(fromPosition: Int) = Unit
-
-        override fun onSeekDrag(fromPosition: Int, toPosition: Int) {
-            val duration = playback.controlsDuration
-            playback.onSeek(animeId, toPosition.toFloat().coerceIn(0f, duration))
-            // Clamped the way the player clamps it, so the readout cannot
-            // claim a jump past either end of the clip.
-            playback.updateGestureSeekAmount(
-                fromPosition to (toPosition - fromPosition)
-                    .coerceIn(-fromPosition, duration.toInt() - fromPosition),
-            )
-        }
-
-        override fun onSeekEnd() {
-            playback.onSeekFinished(animeId, playback.seekPosition)
-            playback.updateGestureSeekAmount(null)
-        }
-
-        // The same thing, deliberately. Abandoning is only distinct where the
-        // seek was pending; here the file has already followed the drag, so
-        // what is left to do is let go of the thumb either way.
-        override fun onSeekCancel() = onSeekEnd()
+        override fun onSeekDrag(fromPosition: Int, toPosition: Int) = Unit
+        override fun onSeekEnd() = Unit
+        override fun onSeekCancel() = Unit
     }
 
     val sliderGestures = object : PlayerSliderGestures {
@@ -469,12 +452,13 @@ fun ScrollerFullscreenPlayer(
                     }
                     // AM (SHARED_PLAYER_GESTURES) -->
                     // The player's own drag gestures, the same arbiter running
-                    // over this card instead of a session: horizontal seeks,
-                    // vertical moves volume or brightness, two fingers zoom and
-                    // pan, and a vertical swipe steps the feed where the player
-                    // would step the episode. Every preference that governs
-                    // them there governs them here, because they are literally
-                    // the same code - see PlayerDragGestures.
+                    // over this card instead of a session: vertical moves
+                    // volume or brightness, two fingers zoom and pan, and a
+                    // vertical swipe steps the feed where the player would step
+                    // the episode. Every preference that governs them there
+                    // governs them here, because they are literally the same
+                    // code - see PlayerDragGestures. Horizontal seek is the one
+                    // exception - see AM (A_A_HELD_EDGE_IS_NOT_A_SEEK) below.
                     .playerWheelZoom(
                         enabled = pinchZoom,
                         zoom = zoomGestures,
@@ -484,7 +468,15 @@ fun ScrollerFullscreenPlayer(
                     )
                     .playerDragGestures(
                         enabled = true,
-                        horizontalSeek = horizontalGesture,
+                        // AM (A_A_HELD_EDGE_IS_NOT_A_SEEK): never, whatever the
+                        // player's horizontal-seek setting says. The scroller's
+                        // seek is the double tap on an edge, bound per zone in
+                        // its own control layout; a drag that seeks as well put
+                        // a second seek under the same edge, and a finger held
+                        // there to begin a double tap crossed slop on its own
+                        // jitter and seeked instead. The seekbar is still the
+                        // way to scrub.
+                        horizontalSeek = false,
                         volumeBrightness = gestureVolumeBrightness,
                         // AM (ENTRY_SCROLLER) -->
                         // A vertical swipe steps the feed, which is what the
@@ -586,7 +578,8 @@ fun ScrollerFullscreenPlayer(
                     onPlayerEvent = { event ->
                         when (event) {
                             is PlayerEvent.PlayPause -> playback.togglePlayPause(animeId)
-                            is PlayerEvent.Seek -> playback.onSeek(animeId, event.position.toFloat())
+                            // AM (A_A_SEEK_IS_COMMITTED_ONCE)
+                            is PlayerEvent.Seek -> playback.previewSeek(event.position.toFloat())
                             is PlayerEvent.SeekFinished ->
                                 playback.onSeekFinished(animeId, event.position.toFloat())
                             // AM (ENTRY_SCROLLER) -->

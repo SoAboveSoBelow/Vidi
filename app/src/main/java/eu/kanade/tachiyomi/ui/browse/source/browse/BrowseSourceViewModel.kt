@@ -506,6 +506,35 @@ class BrowseSourceViewModel(
                 }
             }
 
+            // AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
+            // The loop above only recognises a tag that the source declared as
+            // a filter OF ITS OWN NAME - a checkbox called "Comedy", a Select
+            // value called "Comedy". A source whose tags are open-ended (a feed
+            // site, where every clip carries whatever words its uploader typed)
+            // can never declare them, so nothing ever matched and every tag tap
+            // fell through to the free-text branch below: the tag went into the
+            // search box as plain words and the site searched titles with it.
+            // That is not a tag search, and it is nothing the Copy action in
+            // the same menu could not already do.
+            //
+            // So: a source that cannot enumerate its tags can still accept one,
+            // by declaring a text filter for them. Matched by name, which is
+            // how the whole declared-filter protocol is keyed (see JsFilters -
+            // a project reads back `args.filters['Tag']`), and a name is the
+            // only thing the host can match on without the source handing over
+            // a vocabulary it does not have.
+            //
+            // The free-text fallback stays for a source that declares neither,
+            // because the alternative is a menu action that does nothing.
+            if (!genreExists) {
+                val tagFilter = defaultFilters.findTextFilterNamed(TAG_FILTER_NAMES)
+                if (tagFilter != null) {
+                    tagFilter.state = genreName
+                    genreExists = true
+                }
+            }
+            // <-- AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG)
+
             state.update {
                 val listing = if (genreExists) {
                     Listing.Search(query = null, filters = defaultFilters)
@@ -983,3 +1012,34 @@ private class ViewedTrim(
     operator fun contains(id: Long): Boolean = id in recorded || id in atLoad
 }
 // <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
+
+// AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
+/**
+ * The names a text filter may carry to be offered a tapped tag.
+ *
+ * Lower case; a declared name is trimmed and lowered before it is matched.
+ */
+private val TAG_FILTER_NAMES = setOf("tag", "tags", "genre", "genres")
+
+/**
+ * The first text filter declared under one of [names], a group's children
+ * included.
+ *
+ * One level of nesting, which is as deep as the filter sheet renders and as
+ * deep as the host ever builds (see JsFilters.toAnimeFilter).
+ */
+private fun AnimeFilterList.findTextFilterNamed(names: Set<String>): SourceModelFilter.Text? {
+    fun matches(filter: SourceModelFilter<*>): SourceModelFilter.Text? =
+        (filter as? SourceModelFilter.Text)?.takeIf { it.name.trim().lowercase() in names }
+
+    forEach { filter ->
+        matches(filter)?.let { return it }
+        if (filter is SourceModelFilter.Group<*>) {
+            filter.state.forEach { child ->
+                if (child is SourceModelFilter<*>) matches(child)?.let { return it }
+            }
+        }
+    }
+    return null
+}
+// <-- AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG)

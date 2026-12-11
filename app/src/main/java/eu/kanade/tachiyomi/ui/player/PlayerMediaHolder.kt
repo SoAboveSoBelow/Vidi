@@ -1376,10 +1376,12 @@ class PlayerMediaHolder(
                     // <-- AM (RESOLUTION_EXCEPTION_FIX)
                     try {
 
-                    // episode.preview_url (when present) is safe to pass as a raw string -
-                    // that's how this already worked before any of these fixes, unchanged
-                    // here. anime.thumbnailUrl needs the AnimeCover/AnimeImageFetcher/
-                    // UniFile path below instead - see ARTWORK_UNIFILE_ROUTING_FIX.
+                    // AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER) -->
+                    // This used to carry a note saying a preview url "is safe to
+                    // pass as a raw string - that's how this already worked
+                    // before any of these fixes". It was not safe and it did not
+                    // work: see the branch below where it is used.
+                    // <-- AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER)
                     val previewUrl = current.episodePreviewUrl?.takeIf { it.isNotBlank() }
 
                     // AM (WAIT_FOR_COMPLETE_DATA_FIX) -->
@@ -1397,12 +1399,35 @@ class PlayerMediaHolder(
                     // together - never a partial render in between.
                     // <-- AM (WAIT_FOR_COMPLETE_DATA_FIX)
                     val preDecodedArtwork: Bitmap?
+                    // AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER): read
+                    // for both branches now, because the preview branch needs an
+                    // entry to build its AnimeCover from as well.
+                    val anime = getAnime.await(animeId) ?: return@collectLatest
                     val coverData: Any? = if (previewUrl != null) {
                         preDecodedArtwork = null
-                        previewUrl
+                        // AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER) -->
+                        // Handed to Coil as an AnimeCover rather than as the bare
+                        // url string it used to be.
+                        //
+                        // A bare string goes through Coil's own network fetcher:
+                        // Coil's client, no source headers. An AnimeCover goes
+                        // through AnimeImageFetcher, which fetches with the
+                        // SOURCE's OkHttp client and the source's own headers,
+                        // and which resolves file:// and SAF content:// urls
+                        // through UniFile instead of guessing. Every preview the
+                        // app draws elsewhere - the feed's cards, the entry's
+                        // episode rows - is built as an AnimeCover and loads;
+                        // this one place asked for the same image the one way
+                        // that has no referer, no user agent and no interceptor
+                        // behind it, so a source that requires any of those
+                        // returned nothing and the notification simply had no
+                        // artwork. Not slow, not racing - refused.
+                        //
+                        // The cover's disk cache key follows its url, so each
+                        // episode's preview is still cached as itself.
+                        // <-- AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER)
+                        anime.asAnimeCover().copy(url = previewUrl)
                     } else {
-                        val anime = getAnime.await(animeId) ?: return@collectLatest
-
                         // AM (EPISODE_THUMBNAIL_MISSING_FIX) -->
                         // episodeThumbnailManager was injected but never actually called
                         // anywhere in this file - a genuine dead-code gap, not a timing

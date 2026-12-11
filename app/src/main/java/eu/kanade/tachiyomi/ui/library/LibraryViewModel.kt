@@ -291,7 +291,15 @@ class LibraryViewModel(
         val trackFiltersIsIgnored = includedTracks.isEmpty() && excludedTracks.isEmpty()
 
         val filterFnDownloaded: (LibraryItem) -> Boolean = {
-            applyFilter(filterDownloaded) { it.isLocal || it.downloadCount > 0 }
+            // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): a local entry is on
+            // disk by definition, but not once it is in the trash.
+            applyFilter(filterDownloaded) {
+                if (it.isLocal) {
+                    downloadCache.isLocalAnimeDownloaded(it.libraryAnime.anime.url)
+                } else {
+                    it.downloadCount > 0
+                }
+            }
         }
 
         val filterFnUnseen: (LibraryItem) -> Boolean = {

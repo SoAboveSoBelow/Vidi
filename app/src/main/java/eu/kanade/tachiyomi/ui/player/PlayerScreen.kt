@@ -482,7 +482,10 @@ fun PlayerScreen(
             )
         } else {
             val mpvVolume by viewModel.propFlow<Int>("volume").collectAsStateWithLifecycle()
-            val readAhead by viewModel.propFlow<Float>("demuxer-cache-time").collectAsStateWithLifecycle()
+            // AM (A_PAIRS_BUFFER_IS_BOTH_HALVES): the entry's buffer rather than
+            // this instance's, which for a pair is the video half alone - see
+            // PlayerViewModel.bufferedPositionSeconds.
+            val readAhead by viewModel.bufferedPositionSeconds.collectAsStateWithLifecycle()
             val remaining by viewModel.propFlow<Int>("playtime-remaining").collectAsStateWithLifecycle()
             val playbackSpeed by viewModel.propFlow<Float>("speed").collectAsStateWithLifecycle()
 
