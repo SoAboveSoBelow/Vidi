@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.player
 
 // AM (SERVICE_OWNED_PLAYER) -->
 import android.content.Context
+import animiru.domain.player.model.ControlSurface
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadata
@@ -498,6 +499,12 @@ class PlayerMediaHolder(
         // AM (CONTROL_BINDINGS) -->
         private val _layoutEditor = MutableStateFlow(false)
 
+        // AM (SCROLLER_CONTROLS_SURFACE): which surface's rows are being edited.
+        // The editor is the player screen either way - the controls are the
+        // subject, and a card's rows are the same rows drawn by the same code -
+        // so the surface is what it opens with rather than a second editor.
+        private val _layoutEditorSurface = MutableStateFlow(ControlSurface.Player)
+
         /**
          * The player is open to lay its controls out rather than to watch something.
          *
@@ -508,7 +515,12 @@ class PlayerMediaHolder(
          */
         val layoutEditorFlow = _layoutEditor.asStateFlow()
 
-        fun openLayoutEditor() {
+        // AM (SCROLLER_CONTROLS_SURFACE)
+        val layoutEditorSurfaceFlow = _layoutEditorSurface.asStateFlow()
+
+        fun openLayoutEditor(surface: ControlSurface = ControlSurface.Player) {
+            // AM (SCROLLER_CONTROLS_SURFACE)
+            _layoutEditorSurface.value = surface
             // The editor shows the player's controls at full size, so a session that
             // is up comes out of the dummy pip first - laying out controls inside a
             // floating window would be laying out the wrong thing. It is also paused:

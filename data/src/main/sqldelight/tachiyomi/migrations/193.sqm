@@ -1,0 +1,18 @@
+-- AM (A_A_LOOP_IS_A_SEEDED_BUTTON_AFTER_ALL): the two buttons that were held out
+-- of the seeded rows, on the reasoning that an app action needs no Lua row. A
+-- slot bound to an action with no row resolves to None, so loop sat in the top
+-- bar doing nothing and mute could be bound and never drawn. The rows are what
+-- make them buttons: editable, renameable, deletable and restorable like the rest.
+--
+-- INSERT OR IGNORE, so an install that already carries rows at these ids - a
+-- restore, or a hand-edited button - keeps what it has.
+INSERT OR IGNORE INTO custom_buttons (_id, name, isFavorite, sortIndex, content, doubleTapContent, longPressContent, onStartup, isToggle) VALUES
+(-26, 'Loop', 0, -2, 'aniyomi.control_action("toggle_loop")', '', '', 'local loop = mp.get_property("user-data/aniyomi/loop")
+aniyomi.set_button_toggle(button_id, loop == "true")
+mp.observe_property("user-data/aniyomi/loop", "native", function(_, enabled)
+  aniyomi.set_button_toggle(button_id, enabled == true or enabled == "true")
+end)', 1),
+(-27, 'Mute', 0, -1, 'aniyomi.control_action("mute")', '', '', 'aniyomi.set_button_toggle(button_id, mp.get_property_bool("mute") == true)
+mp.observe_property("mute", "bool", function(_, muted)
+  aniyomi.set_button_toggle(button_id, muted == true)
+end)', 1);

@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.player.components.PlayerSheet
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.padding
@@ -161,6 +163,17 @@ fun QualitySheet(
     }
 }
 
+// AM (ADAPTIVE_QUALITY) -->
+/** This list best-first, each rendition still carrying its index in this list. */
+private fun List<Video>.orderedByQuality(): List<IndexedValue<Video>> =
+    RenditionTimeline.orderedByQuality(
+        items = this,
+        label = { it.videoTitle },
+        resolution = { it.resolution },
+        bitrate = { it.bitrate },
+    )
+// <-- AM (ADAPTIVE_QUALITY)
+
 @Composable
 fun QualitySheetVideoContent(
     videoList: List<Video>,
@@ -169,8 +182,13 @@ fun QualitySheetVideoContent(
     onClickVideo: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // AM (ADAPTIVE_QUALITY): best first rather than in the source's own order -
+    // see RenditionTimeline.orderedByQuality, which carries each rendition's
+    // index in that order so the selection still addresses the right one.
+    val ordered = remember(videoList) { videoList.orderedByQuality() }
+
     LazyColumn(modifier = modifier.fillMaxWidth()) {
-        itemsIndexed(videoList) { videoIdx, video ->
+        items(ordered) { (videoIdx, video) ->
             VideoTrack(
                 video = video,
                 videoState = videoState[videoIdx],
@@ -262,7 +280,8 @@ internal fun LazyListScope.hosterContent(
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        it.videoList.forEachIndexed { videoIdx, video ->
+                        // AM (ADAPTIVE_QUALITY)
+                        it.videoList.orderedByQuality().forEach { (videoIdx, video) ->
                             VideoTrack(
                                 video = video,
                                 videoState = hoster.videoState[videoIdx],

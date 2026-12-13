@@ -58,6 +58,12 @@ class ScrollerPlayer(
     val player: MPVPlayer get() = clip.video
 
     val isMuted: Boolean get() = clip.isMuted
+
+    // AM (SCROLLER_CONTROLS_SURFACE): the loop button's state and its switch,
+    // which is ClipPlayback's own - the player toggles the same thing.
+    val isLooping: Boolean get() = clip.isLooping
+
+    fun setLoopEnabled(enabled: Boolean) = clip.setLoopEnabled(enabled)
     val isLoaded: Boolean get() = clip.isLoaded
     val isPaused: Boolean get() = clip.isPaused
     val positionSeconds: Float get() = clip.positionSeconds
@@ -134,6 +140,32 @@ class ScrollerPlayer(
             httpHeaderFields = httpHeaderFields,
         )
     }
+
+    // AM (SCROLLER_QUALITY) -->
+    /**
+     * Loads [url] in place of what is loaded, at [resumeAt], under the key this
+     * card already holds.
+     *
+     * Separate from [loadPaused] rather than two more arguments on it. That
+     * function states that a card opens from the beginning and returns early
+     * when its key is already loaded, which is what a quality switch is: the
+     * same card, the same key, a different file, and the one case where
+     * carrying the position over is the point rather than a contradiction of
+     * it. Both call the same ClipPlayback.loadPaused with arguments it already
+     * has; nothing here is a second way to load a clip.
+     */
+    fun reloadAt(key: Long, url: String, audioUrl: String?, httpHeaderFields: String?, resumeAt: Double?) {
+        loadedKey = key
+        clip.loadPaused(
+            key = key,
+            url = url,
+            audioUrl = audioUrl,
+            httpHeaderFields = httpHeaderFields,
+            resumeAt = resumeAt,
+            reload = true,
+        )
+    }
+    // <-- AM (SCROLLER_QUALITY)
 
     fun play() = clip.play()
 

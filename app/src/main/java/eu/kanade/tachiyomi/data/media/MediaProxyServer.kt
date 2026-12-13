@@ -47,6 +47,18 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object MediaProxyServer {
 
+    /**
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): the frame height a master is narrowed
+     * against, or null for Adaptive, which takes the best variant there is.
+     *
+     * Nothing in this package reaches for a preference, so this is set rather
+     * than read - from the one place that reads the quality preference to pick
+     * a rendition, since a master's variants are that same pick one level down.
+     * Volatile because the narrowing runs on a connection thread.
+     */
+    @Volatile
+    var qualityTargetHeight: Int? = null
+
     private data class Upstream(
         val url: String,
         val headers: Headers,
@@ -1424,28 +1436,40 @@ object MediaProxyServer {
         }
 
         val lines = trimmed.lines()
-        var bestTag = -1
-        var bestBandwidth = -1L
-        var variants = 0
-        for (i in lines.indices) {
-            if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue
-            if (uriLineAfter(lines, i) == -1) continue
-            variants++
-            val bandwidth = bandwidthOf(lines[i])
-            if (bandwidth > bestBandwidth) {
-                bestBandwidth = bandwidth
-                bestTag = i
-            }
+        val variantTags = lines.indices.filter {
+            lines[it].startsWith("#EXT-X-STREAM-INF") && uriLineAfter(lines, it) != -1
         }
         // One variant is already the narrow case, and a master whose entries
         // have no uri line is malformed - pass both through untouched rather
         // than rebuilding them from a parse that clearly did not understand it.
-        if (variants < 2 || bestTag == -1) {
+        if (variantTags.size < 2) {
             logcat(LogPriority.INFO) {
-                "HLS_SERVE_ONE_VARIANT $variants usable variants, serving unchanged"
+                "HLS_SERVE_ONE_VARIANT ${variantTags.size} usable variants, serving unchanged"
             }
             return null
         }
+
+        // AM (A_A_ONE_RULE_FOR_WHICH_ONE) -->
+        // Which variant to keep is the quality question, so it is asked the way
+        // the quality question is asked everywhere else. It used to be answered
+        // here with the highest BANDWIDTH, unconditionally: a target of 720p got
+        // the 4K variant anyway, and a master was the one place a quality
+        // preference did not reach.
+        //
+        // RESOLUTION is read where a variant declares it, which is what a fixed
+        // target is matched against. A master that declares none falls back to
+        // the bandwidth order, and that is the same fallback the quality sheet
+        // uses, not a rule of its own.
+        val pick = RenditionTimeline.pickForTarget(
+            items = variantTags,
+            label = { "" },
+            resolution = { resolutionOf(lines[it]) },
+            bitrate = { bandwidthOf(lines[it]).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() },
+            targetHeight = qualityTargetHeight,
+        ) ?: return null
+        val bestTag = variantTags[pick]
+        val bestBandwidth = bandwidthOf(lines[bestTag])
+        // <-- AM (A_A_ONE_RULE_FOR_WHICH_ONE)
         val bestUri = uriLineAfter(lines, bestTag)
 
         val kept = StringBuilder()
@@ -1468,10 +1492,19 @@ object MediaProxyServer {
             }
         }
         logcat(LogPriority.INFO) {
-            "HLS_SERVE_ONE_VARIANT serving 1 of $variants variants (bandwidth $bestBandwidth)"
+            "HLS_SERVE_ONE_VARIANT serving 1 of ${variantTags.size} variants " +
+                "(bandwidth $bestBandwidth, height ${resolutionOf(lines[bestTag])}, " +
+                "target $qualityTargetHeight)"
         }
         return kept.toString()
     }
+
+    /**
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): the frame height a variant declares, from
+     * `RESOLUTION=1920x1080`, or null where it declares none.
+     */
+    private fun resolutionOf(tag: String): Int? =
+        RESOLUTION_ATTRIBUTE.find(tag)?.groupValues?.getOrNull(2)?.toIntOrNull()
 
     /** The index of the uri line belonging to the stream tag at [tag], or -1. */
     private fun uriLineAfter(lines: List<String>, tag: Int): Int {
@@ -1482,6 +1515,12 @@ object MediaProxyServer {
         }
         return -1
     }
+
+    /**
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): `RESOLUTION=<width>x<height>`, whose
+     * second number is the height - the one a fixed quality target names.
+     */
+    private val RESOLUTION_ATTRIBUTE = Regex("RESOLUTION\\s*=\\s*(\\d{2,5})[xX](\\d{2,5})")
 
     /** BANDWIDTH from a stream tag; AVERAGE-BANDWIDTH is deliberately ignored. */
     private fun bandwidthOf(tag: String): Long {

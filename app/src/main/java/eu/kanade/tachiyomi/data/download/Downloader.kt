@@ -926,6 +926,11 @@ class Downloader(
         // quality. Only when a quality was actually requested: without one this is
         // a best-available pick, and adopting whatever the player happens to be
         // watching would quietly change what gets downloaded.
+        // Before the hoster walk below, which is the expensive part this skips.
+        // AM (ONE_QUALITY_RESOLUTION): a read of the shared cache, not a second
+        // resolution - resolving and storing are resolveRendition's, and this
+        // path used to keep its own copy of that pair around a bare
+        // getResolvedVideo.
         if (requestedQuality != null) {
             ResolvedVideoCache.get(ResolvedVideoCache.key(download.episode.id, requestedQuality))
                 ?.let { return it }
@@ -942,16 +947,13 @@ class Downloader(
                 val state = episodeLoader.value.loadHosterVideos(download.source, hoster)
                 val videos = (state as? HosterState.Ready)?.videoList ?: continue
                 val match = videos.firstOrNull { it.videoTitle == requestedQuality } ?: continue
-                val resolved = hosterLoader.value.getResolvedVideo(download.source, match)
-                if (resolved != null && resolved.videoUrl.isNotEmpty()) {
-                    // AM (SHARED_LINK_RESOLUTION) -->
-                    ResolvedVideoCache.put(
-                        ResolvedVideoCache.key(download.episode.id, requestedQuality),
-                        resolved,
-                    )
-                    // <-- AM (SHARED_LINK_RESOLUTION)
-                    return resolved
-                }
+                // AM (ONE_QUALITY_RESOLUTION)
+                val resolved = hosterLoader.value.resolveRendition(
+                    source = download.source,
+                    video = match,
+                    sharedKey = ResolvedVideoCache.key(download.episode.id, requestedQuality),
+                )
+                if (resolved != null) return resolved
             }
             logcat(LogPriority.INFO) {
                 "RESOLVE_LINK_ON_TURN requested quality no longer available: $requestedQuality"

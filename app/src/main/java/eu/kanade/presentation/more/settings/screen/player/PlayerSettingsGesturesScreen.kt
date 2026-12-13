@@ -27,8 +27,6 @@ import animiru.domain.player.service.GesturePreferences
 import eu.kanade.presentation.components.AlertDialog
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
-import eu.kanade.presentation.more.settings.screen.player.components.BottomPlayerButtonsDialog
-import eu.kanade.presentation.more.settings.screen.player.components.bottomPlayerButtonsSubtitle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentMap
 import mihon.app.di.appGraph
@@ -56,7 +54,6 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
             getDoubleTapGroup(controlBindings = controlBindings),
             getLongPressGroup(controlBindings = controlBindings),
             getMediaControlsGroup(controlBindings = controlBindings),
-            getBottomControlsGroup(controlBindings = controlBindings),
         )
     }
 
@@ -287,38 +284,6 @@ object PlayerSettingsGesturesScreen : SearchableSettings {
         )
     }
     // <-- AM (CONTROL_BINDINGS)
-
-    @Composable
-    private fun getBottomControlsGroup(controlBindings: ControlBindingPreferences): Preference.PreferenceGroup {
-        val scope = rememberCoroutineScope()
-        val bottomPlayerButtonsPref = remember {
-            controlBindings.entries(ControlSurface.Player, ControlRegion.Bottom)
-        }
-        val selectedButtons by bottomPlayerButtonsPref.stateIn(scope).collectAsState()
-
-        var showDialog by rememberSaveable { mutableStateOf(false) }
-        if (showDialog) {
-            BottomPlayerButtonsDialog(
-                initialSelection = selectedButtons,
-                onDismissRequest = { showDialog = false },
-                onConfirm = { bottomPlayerButtonsPref.set(it) },
-            )
-        }
-
-        return Preference.PreferenceGroup(
-            title = stringResource(AYMR.strings.pref_category_bottom_controls),
-            preferenceItems = persistentListOf(
-                Preference.PreferenceItem.TextPreference(
-                    title = stringResource(AYMR.strings.pref_bottom_player_buttons),
-                    subtitle = bottomPlayerButtonsSubtitle(selectedButtons),
-                    onClick = { showDialog = true },
-                ),
-                Preference.PreferenceItem.InfoPreference(
-                    title = stringResource(AYMR.strings.pref_bottom_player_buttons_info),
-                ),
-            ),
-        )
-    }
 
     @Composable
     fun SkipIntroLengthDialog(

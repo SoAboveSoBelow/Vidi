@@ -111,7 +111,6 @@ fun PlayerControls(
      * still laid out (the top-left title is constrained against it), it just
      * has nothing in it.
      */
-    showTrackControls: Boolean = true,
     /**
      * False where there is no previous or next to go to, as in a feed card.
      * The buttons would otherwise be drawn permanently disabled.
@@ -122,6 +121,8 @@ fun PlayerControls(
      * surface whose expand gesture lives there - see PlayPauseSlot.
      */
     onPlayPauseDoubleClick: (() -> Unit)? = null,
+    // AM (SCROLLER_CONTROLS_SURFACE)
+    surface: ControlSurface = ControlSurface.Player,
     // <-- AM (BROWSE_SCROLLER_CONTROLS)
     // AM (CONTROL_BINDINGS) -->
     /**
@@ -159,7 +160,10 @@ fun PlayerControls(
     val context = LocalContext.current
     // AM (CONTROL_BINDINGS): the icon follows whatever the slot is bound to, collected
     // so an edit to the binding is reflected without the player being rebuilt.
-    val controlLayout by remember { context.appGraph.controlBindingPreferences.layout(ControlSurface.Player) }
+    // AM (SCROLLER_CONTROLS_SURFACE): whose rows these are. The player's by
+    // default; an expanded feed card passes its own, which is how a surface says
+    // which controls it has instead of each control saying whether it applies.
+    val controlLayout by remember(surface) { context.appGraph.controlBindingPreferences.layout(surface) }
         .collectAsState()
     // AM (CONTROL_BINDINGS): the one place an action becomes something the player does.
     // Every bound slot goes through here, so adding an action is one branch rather than
@@ -191,6 +195,8 @@ fun PlayerControls(
             ControlAction.Overflow -> onPlayerEvent(PlayerEvent.SetSheet(Sheets.More))
             // AM (A_LOOPING_IS_THE_USERS_CALL)
             ControlAction.ToggleLoop -> onPlayerEvent(PlayerEvent.ToggleLoop)
+            // AM (SCROLLER_MUTE)
+            ControlAction.Mute -> onPlayerEvent(PlayerEvent.ToggleMute)
             ControlAction.PrimaryCustomButton -> onPlayerEvent(PlayerEvent.ExecuteCustomButton(false))
             is ControlAction.CustomButton -> onPlayerEvent(
                 PlayerEvent.ExecuteCustomButtonById(action.id, action.input),
@@ -690,28 +696,27 @@ fun PlayerControls(
                         },
                         modifier = Modifier.widthIn(max = topBarClusterMaxWidth),
                     ) {
-                        // AM (BROWSE_SCROLLER_CONTROLS)
-                        if (showTrackControls) {
-                            TopRightPlayerControls(
-                                entries = controlLayout.entries(ControlRegion.TopBar),
-                                customButtons = uiData.customButtons,
-                                customToggleStates = uiData.customToggleStates,
-                                autoPlayEnabled = uiData.autoPlayEnabled,
-                                availability = controlAvailability,
-                                onAction = onControlAction,
-                                onSlotEdit = editSlot?.let { edit -> { index -> edit(ControlRegion.TopBar, index) } },
-                                onSlotMove = moveSlot?.let { move ->
-                                    { moves -> move(ControlRegion.TopBar, moves) }
-                                },
-                                onArrangeStart = onArrangeStart?.let { start ->
-                                    { index -> start(ControlRegion.TopBar, index) }
-                                },
-                                onSlotInsert = insertSlot?.let { insert ->
-                                    { index -> insert(ControlRegion.TopBar, index) }
-                                },
-                                isArranging = arrangingRegion != null,
-                            )
-                        }
+                        // AM (SCROLLER_QUALITY): every slot in here answers for
+                        // itself now - see ControlAvailability.hasTracks.
+                        TopRightPlayerControls(
+                            entries = controlLayout.entries(ControlRegion.TopBar),
+                            customButtons = uiData.customButtons,
+                            customToggleStates = uiData.customToggleStates,
+                            autoPlayEnabled = uiData.autoPlayEnabled,
+                            availability = controlAvailability,
+                            onAction = onControlAction,
+                            onSlotEdit = editSlot?.let { edit -> { index -> edit(ControlRegion.TopBar, index) } },
+                            onSlotMove = moveSlot?.let { move ->
+                                { moves -> move(ControlRegion.TopBar, moves) }
+                            },
+                            onArrangeStart = onArrangeStart?.let { start ->
+                                { index -> start(ControlRegion.TopBar, index) }
+                            },
+                            onSlotInsert = insertSlot?.let { insert ->
+                                { index -> insert(ControlRegion.TopBar, index) }
+                            },
+                            isArranging = arrangingRegion != null,
+                        )
                     }
 
                 }
@@ -787,6 +792,8 @@ fun PlayerControls(
                     // cycling blind. ChangeAspect still exists and still toggles
                     // fit/fill, for gestures and custom buttons bound to it.
                     onAspectClick = { if (editSlot == null) onPlayerEvent(PlayerEvent.SetSheet(Sheets.Aspect)) },
+                    // AM (SCROLLER_MUTE)
+                    onAction = onControlAction,
                     onSlotEdit = editSlot?.let { edit -> { index -> edit(ControlRegion.Bottom, index) } },
                     onSlotMove = moveSlot?.let { move ->
                         { moves -> move(ControlRegion.Bottom, moves) }

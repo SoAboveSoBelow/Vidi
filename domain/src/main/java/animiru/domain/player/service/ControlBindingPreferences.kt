@@ -58,6 +58,30 @@ class ControlBindingPreferences(
         preferenceStore.getBoolean("pref_control_button_options_migrated", false)
     }
 
+    // AM (SCROLLER_CONTROLS_SURFACE): the scroller's rows arrived after this
+    // surface did - it was stored for the feed's gestures with no regions at
+    // all - so every install has a layout for it that predates having any
+    // controls. Without this the rows ship empty for everyone who has ever
+    // opened the feed.
+    //
+    // AM (A_A_SEED_IS_NOT_A_ONE_SHOT): a revision rather than a flag, so a
+    // correction to the seed reaches a row that is still the seed. The key is
+    // new because the flag it replaces recorded only that seeding had happened
+    // and not what was laid down, which is the thing a later build has to know.
+    private val scrollerSeedRevision by lazy {
+        preferenceStore.getInt("pref_control_scroller_seed_revision", 0)
+    }
+
+    private companion object {
+        /**
+         * AM (A_A_SEED_IS_NOT_A_ONE_SHOT): bump this whenever [scrollerRegion]'s
+         * current rows change, and leave the revision it replaces behind in that
+         * function - an install still holding it is an install the correction is
+         * meant for, and the old rows are how it is recognised.
+         */
+        const val SCROLLER_SEED_REVISION = 3
+    }
+
     // AM (A_A_LOOP_IS_A_BUTTON_NOT_A_PROPERTY)
     private val loopButtonPlaced by lazy {
         // AM (A_A_A_BLANKED_SLOT_IS_NOT_A_CHOICE): a second key, so this runs
@@ -152,6 +176,161 @@ class ControlBindingPreferences(
     }
     // <-- AM (A_A_LOOP_IS_A_BUTTON_NOT_A_PROPERTY)
 
+    // AM (SCROLLER_CONTROLS_SURFACE) -->
+    /**
+     * Brings the scroller's rows up to the current seed.
+     *
+     * AM (A_A_SEED_IS_NOT_A_ONE_SHOT): the first version of this ran once
+     * against "has this surface any entries at all", and recorded that it had
+     * run. Everything the seed was corrected to afterwards - the rotation
+     * button, the position-for-position grid, which side mute sits on, the
+     * media buttons - was therefore written into a function no install that
+     * had ever opened the feed would read again. Three builds changed the seed
+     * and changed nothing on a device, because a seed that can only be laid
+     * down once is not a default, it is a migration that already happened.
+     *
+     * So the seed is revised instead. The revision a surface was seeded at is
+     * stored, and a stored revision below the current one is brought forward
+     * where the rows still hold a seed - any of the seeds this app has ever
+     * written, since the one-shot it replaces recorded no revision to compare
+     * against. Rows that match none of them are somebody's own arrangement and
+     * are left exactly as they are.
+     */
+    @Synchronized
+    private fun ensureScrollerSeeded() {
+        if (scrollerSeedRevision.get() >= SCROLLER_SEED_REVISION) return
+        scrollerSeedRevision.set(SCROLLER_SEED_REVISION)
+
+        val source = rawLayout(ControlSurface.Scroller)
+        val stored = source.get()
+        val isUnseeded = stored.regions.values.all { it.isEmpty() }
+        val holdsASeed = (1..SCROLLER_SEED_REVISION).any { revision ->
+            ControlRegion.entries.all { region ->
+                stored.entries(region).slotIdentities() ==
+                    scrollerRegion(region, revision).slotIdentities()
+            }
+        }
+        if (!isUnseeded && !holdsASeed) return
+
+        val seeded = ControlRegion.entries.fold(stored) { layout, region ->
+            layout.withEntries(region, scrollerRegion(region, SCROLLER_SEED_REVISION))
+        }
+        source.set(seeded)
+    }
+
+    /**
+     * AM (A_A_A_SAVED_IS_NOT_ARRANGED): what each slot of a row IS, which is the
+     * only part of it that says whether the row is still a seed.
+     *
+     * A stored layout is not written in the same vocabulary the seeds are.
+     * Saving any slot - a reorder, a pick in the editor, anything that reaches
+     * EntriesPreference.set - reads the layout back through applyButtonOptions
+     * and writes THAT, so every native default returns to the store as the
+     * CustomButton holding its Lua row's id, with its double tap and long press
+     * taken from the row's Lua rather than from the seed. Nothing is wrong with
+     * the stored layout; resolution is idempotent, so it keeps working. But a
+     * seed check comparing stored bindings to seeded ones compares the two
+     * vocabularies and concludes the row was arranged - which is why a row
+     * nobody had touched could not be corrected, and why the loop button needed
+     * a second key to be placed at all.
+     *
+     * So the comparison is on the slots' identities: the order of the row and
+     * what sits in each position, asked of the model. The per-input bindings
+     * are the Lua row's business and vary without the row having been arranged.
+     */
+    private fun List<ControlBinding>.slotIdentities(): List<ControlAction> =
+        map { ControlAction.identity(it.button ?: it.tap) }
+
+    /**
+     * One region of the scroller's seed, at a given revision.
+     *
+     * The earlier revisions are kept because [ensureScrollerSeeded] has to
+     * recognise them: a row holding one of them is a row nobody has touched,
+     * and telling that apart from an arrangement is the whole of what makes a
+     * later correction safe to apply.
+     */
+    private fun scrollerRegion(region: ControlRegion, revision: Int): List<ControlBinding> = when (revision) {
+        // The rows as first shipped: two controls, no grid, no media buttons.
+        1 -> when (region) {
+            ControlRegion.TopBar -> listOf(
+                ControlBinding(tap = ControlAction.ToggleLoop),
+                ControlBinding(tap = ControlAction.VideoQuality, longPress = ControlAction.VideoQuality),
+            )
+            ControlRegion.Middle -> emptyList()
+            ControlRegion.Bottom -> listOf(
+                ControlBinding(tap = ControlAction.Mute),
+                ControlBinding(tap = ControlAction.AspectRatio),
+            )
+        }
+        // Position for position with the player, mute still in aspect ratio's slot.
+        2 -> when (region) {
+            ControlRegion.TopBar -> scrollerRegion(region, SCROLLER_SEED_REVISION)
+            ControlRegion.Middle -> emptyList()
+            ControlRegion.Bottom -> listOf(
+                ControlAction.None,
+                ControlAction.CycleRotation,
+                ControlAction.None,
+                ControlAction.None,
+                ControlAction.None,
+                ControlAction.Mute,
+            ).map { ControlBinding(tap = it) }
+        }
+        else -> when (region) {
+            // Position for position with the player's rows, blanks where a card
+            // cannot answer the control that sits there. A row drops a blank to
+            // zero width unless it is being edited, so what a viewer sees is only
+            // the controls that work - and what someone arranging these rows sees
+            // is the same grid as the player's, with the gaps where the player's
+            // own controls are.
+            ControlRegion.TopBar -> listOf(
+                // Auto-play's place: nothing follows a card.
+                ControlBinding(tap = ControlAction.None),
+                // AM (A_A_LOOP_IS_A_BUTTON_NOT_A_PROPERTY): a clip looping is
+                // the feed's whole idea of what happens when one runs out.
+                ControlBinding(tap = ControlAction.ToggleLoop),
+                // Subtitle and audio tracks: one clip, one of each.
+                ControlBinding(tap = ControlAction.None),
+                ControlBinding(tap = ControlAction.None),
+                ControlBinding(
+                    tap = ControlAction.VideoQuality,
+                    longPress = ControlAction.VideoQuality,
+                ),
+            )
+            // AM (A_A_SEED_IS_NOT_A_ONE_SHOT): the feed steps between cards, and
+            // the dispatcher has always turned these two into that step - this
+            // surface simply never had them bound, so there was nothing to
+            // dispatch. No source step on the double tap: a card has one source.
+            ControlRegion.Middle -> listOf(
+                ControlBinding(tap = ControlAction.PreviousEpisode),
+                ControlBinding(tap = ControlAction.NextEpisode),
+            )
+            ControlRegion.Bottom -> listOf(
+                // AM (SCROLLER_MUTE): a card starts muted, so this is the one
+                // control the feed has always needed and the player never did.
+                //
+                // AM (A_A_SIDE_IS_NOT_AN_INDEX): the row splits by index parity -
+                // even to the left half, odd to the right, the right half counting
+                // outward from the centre - so these two indices are the two ends
+                // of the row, and mute is asked for on the right one.
+                //
+                // That costs rotation its position-for-position slot: its own is
+                // index 1, which is the side mute is wanted on, and the two cannot
+                // both be odd. The grid holds for the row's length and for every
+                // blank; where it conflicts with which side a control sits on, the
+                // side wins, because the side is the thing a thumb reaches for.
+                ControlBinding(tap = ControlAction.CycleRotation),
+                ControlBinding(tap = ControlAction.Mute),
+                // Speed, chapters, picture-in-picture and aspect ratio: a
+                // session's, or a ratio a card was given.
+                ControlBinding(tap = ControlAction.None),
+                ControlBinding(tap = ControlAction.None),
+                ControlBinding(tap = ControlAction.None),
+                ControlBinding(tap = ControlAction.None),
+            )
+        }
+    }
+    // <-- AM (SCROLLER_CONTROLS_SURFACE)
+
     @Synchronized
     private fun ensureButtonOptionsMigrated() {
         if (optionsMigrated.get()) return
@@ -236,6 +415,8 @@ class ControlBindingPreferences(
             ensureButtonOptionsMigrated()
             // AM (A_A_LOOP_IS_A_BUTTON_NOT_A_PROPERTY)
             ensureLoopButtonPlaced()
+            // AM (SCROLLER_CONTROLS_SURFACE)
+            ensureScrollerSeeded()
             return applyButtonOptions(source.get(), storedButtonOptions.get())
         }
 
@@ -483,6 +664,29 @@ class ControlBindingPreferences(
                 .withAction(ControlAnchor.MediaPlayPause, ControlInput.Tap, playPauseAction)
                 .withAction(ControlAnchor.MediaNext, ControlInput.Tap, nextAction)
         }
+
+        // AM (SCROLLER_CONTROLS_SURFACE) -->
+        // The expanded card's rows, which are its own rather than the player's.
+        //
+        // This surface existed for the feed's gestures and had no regions, so an
+        // expanded card drew the PLAYER's rows - and then every control in them
+        // that a card cannot answer had to be explained away one at a time:
+        // track sheets with no tracks behind them, an auto-play switch for a
+        // session that does not exist, an overflow with nothing in it. A layout
+        // is the thing that says which controls a surface has. These are the
+        // ones a card can answer, and nothing else is bound, so nothing else
+        // needs a reason.
+        //
+        // Not seeded from any legacy key: there was no earlier version of this
+        // row to inherit from. The rows themselves are [scrollerRegion], which
+        // is also what an install already holding an earlier seed is brought up
+        // to - see [ensureScrollerSeeded].
+        if (surface == ControlSurface.Scroller) {
+            layout = ControlRegion.entries.fold(layout) { result, region ->
+                result.withEntries(region, scrollerRegion(region, SCROLLER_SEED_REVISION))
+            }
+        }
+        // <-- AM (SCROLLER_CONTROLS_SURFACE)
 
         return layout
     }

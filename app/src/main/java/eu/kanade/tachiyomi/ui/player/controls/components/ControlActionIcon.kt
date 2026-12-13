@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.player.controls.components
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Bookmarks
@@ -59,6 +60,8 @@ fun controlActionIcon(action: ControlAction): ImageVector? = when (action) {
     ControlAction.AudioTracks -> Icons.Filled.Audiotrack
     ControlAction.AudioDelay -> Icons.Filled.Timer
     ControlAction.VideoQuality -> Icons.Filled.HighQuality
+    // AM (SCROLLER_MUTE)
+    ControlAction.Mute -> Icons.AutoMirrored.Filled.VolumeOff
     ControlAction.VideoFilters -> Icons.Filled.Tune
     ControlAction.Overflow -> Icons.Filled.MoreVert
     ControlAction.PrimaryCustomButton -> Icons.Filled.TouchApp

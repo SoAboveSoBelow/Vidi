@@ -57,7 +57,16 @@ end)', 1),
 (-18, 'Subtitle tracks', 0, -8, 'aniyomi.control_action("subtitle_tracks")', '', 'aniyomi.control_action("subtitle_settings")', '', 0),
 (-20, 'Audio tracks', 0, -6, 'aniyomi.control_action("audio_tracks")', '', 'aniyomi.control_action("audio_delay")', '', 0),
 (-22, 'Video quality', 0, -4, 'aniyomi.control_action("video_quality")', '', 'aniyomi.control_action("video_quality")', '', 0),
-(-23, 'Video filters', 0, -3, 'aniyomi.control_action("video_filters")', '', '', '', 0);
+(-23, 'Video filters', 0, -3, 'aniyomi.control_action("video_filters")', '', '', '', 0),
+(-26, 'Loop', 0, -2, 'aniyomi.control_action("toggle_loop")', '', '', 'local loop = mp.get_property("user-data/aniyomi/loop")
+aniyomi.set_button_toggle(button_id, loop == "true")
+mp.observe_property("user-data/aniyomi/loop", "native", function(_, enabled)
+  aniyomi.set_button_toggle(button_id, enabled == true or enabled == "true")
+end)', 1),
+(-27, 'Mute', 0, -1, 'aniyomi.control_action("mute")', '', '', 'aniyomi.set_button_toggle(button_id, mp.get_property_bool("mute") == true)
+mp.observe_property("mute", "bool", function(_, muted)
+  aniyomi.set_button_toggle(button_id, muted == true)
+end)', 1);
 
 -- Restores only missing defaults; INSERT OR IGNORE preserves customized buttons.
 restoreDefaults:
@@ -83,7 +92,16 @@ end)', 1),
 (-18, 'Subtitle tracks', 0, -8, 'aniyomi.control_action("subtitle_tracks")', '', 'aniyomi.control_action("subtitle_settings")', '', 0),
 (-20, 'Audio tracks', 0, -6, 'aniyomi.control_action("audio_tracks")', '', 'aniyomi.control_action("audio_delay")', '', 0),
 (-22, 'Video quality', 0, -4, 'aniyomi.control_action("video_quality")', '', 'aniyomi.control_action("video_quality")', '', 0),
-(-23, 'Video filters', 0, -3, 'aniyomi.control_action("video_filters")', '', '', '', 0);
+(-23, 'Video filters', 0, -3, 'aniyomi.control_action("video_filters")', '', '', '', 0),
+(-26, 'Loop', 0, -2, 'aniyomi.control_action("toggle_loop")', '', '', 'local loop = mp.get_property("user-data/aniyomi/loop")
+aniyomi.set_button_toggle(button_id, loop == "true")
+mp.observe_property("user-data/aniyomi/loop", "native", function(_, enabled)
+  aniyomi.set_button_toggle(button_id, enabled == true or enabled == "true")
+end)', 1),
+(-27, 'Mute', 0, -1, 'aniyomi.control_action("mute")', '', '', 'aniyomi.set_button_toggle(button_id, mp.get_property_bool("mute") == true)
+mp.observe_property("mute", "bool", function(_, muted)
+  aniyomi.set_button_toggle(button_id, muted == true)
+end)', 1);
 findAll:
 SELECT *
 FROM custom_buttons

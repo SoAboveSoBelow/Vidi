@@ -200,6 +200,15 @@ sealed interface ControlAction {
         override val stringRes = AYMR.strings.player_sheets_qualities_title
     }
 
+    // AM (SCROLLER_MUTE): an option rather than a default - the player has a
+    // volume slider and gestures, and this is the one button a feed card always
+    // wanted. Offered in the picker, with a seeded row like every other button,
+    // and placed by nobody until they say so.
+    data object Mute : ControlAction {
+        override val key = "mute"
+        override val stringRes = AMMR.strings.pref_bottom_button_mute
+    }
+
     data object VideoFilters : ControlAction {
         override val key = "video_filters"
         override val stringRes = AYMR.strings.player_sheets_filters_title
@@ -269,6 +278,8 @@ sealed interface ControlAction {
             AudioDelay,
             VideoQuality,
             VideoFilters,
+            // AM (SCROLLER_MUTE)
+            Mute,
             Overflow,
             PrimaryCustomButton,
         )
@@ -315,23 +326,29 @@ sealed interface ControlAction {
             VideoFilters,
             Overflow,
             PrimaryCustomButton,
+            // AM (A_A_LOOP_IS_A_SEEDED_BUTTON_AFTER_ALL): appended, with the
+            // seeded rows to match - see custom_buttons.sq and 193.sqm.
+            ToggleLoop,
+            Mute,
         )
 
         /**
-         * AM (A_A_LOOP_IS_NOT_A_SEEDED_BUTTON): [ToggleLoop] is deliberately
-         * absent, and must stay absent.
+         * AM (A_A_LOOP_IS_A_SEEDED_BUTTON_AFTER_ALL): [ToggleLoop] and [Mute]
+         * were both held out of this list, on the reasoning that an app action
+         * performed by the view model needs no Lua row and so needs no id.
          *
-         * Being in this list is not a registration - it is a claim that the
-         * action has a seeded Lua row whose id is its position here. Those
-         * rows were written once, at the migration that introduced them, and
-         * an action added to the list afterwards has no row to resolve to. The
-         * resolution path treats that as a button the user DELETED and binds
-         * the slot to None, which is how the loop control came to exist, sit
-         * in the top bar, and do nothing with no icon to show for it.
+         * That is true of seeking, which is bound to a gesture and never drawn.
+         * It is not true of anything that is a BUTTON. Being in this list is a
+         * claim that the action has a seeded Lua row whose id is its position
+         * here, negated, and a claim held open by writing the row: a slot bound
+         * to an action with no row resolves to None, which is how loop came to
+         * sit in the top bar and do nothing, and how mute came to be bindable
+         * and never appear. The answer is the row, not the absence - without it
+         * these two were the only buttons in the app that could not be edited,
+         * renamed, given an icon, deleted or restored like the rest.
          *
-         * The loop is an app action, performed by the view model the moment
-         * the slot reports it - like seeking, which is not here either. It
-         * needs no Lua row, so it needs no id.
+         * So the list stays append-only, and a button added to it brings its
+         * row with it in the same change.
          */
         // <-- AM (A_LOOPING_IS_THE_USERS_CALL)
 

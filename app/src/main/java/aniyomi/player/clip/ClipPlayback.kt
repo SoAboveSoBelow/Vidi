@@ -174,6 +174,10 @@ class ClipPlayback(
     /** What [prepare] last said, so a companion created later matches it. */
     private var looping = false
 
+    // AM (SCROLLER_CONTROLS_SURFACE): readable, for a loop button that has to
+    // show which way it is set.
+    val isLooping: Boolean get() = looping
+
     // AM (ONE_ENTRY_RULE) -->
     /**
      * Whether a two-stream entry has played to its end and is holding there.

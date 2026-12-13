@@ -71,10 +71,125 @@ object RenditionTimeline {
     /** Index of the video par in the EDL above, for timeline-replace-tail. */
     const val VIDEO_PAR = 1
 
+    // AM (SCROLLER_TIMELINE) -->
+    /**
+     * The `edl://` URL for a timeline of one par, whose parts carry both
+     * streams.
+     *
+     * The two-par form above pins audio to a source of its own so a video
+     * rendition change never crosses the audio stream. That costs a second
+     * registration of the same upstream, and it costs the caller a track
+     * selection - both pars are muxed, so the video has to be pointed at the
+     * right one explicitly.
+     *
+     * A feed card pays neither. Its renditions are the same content in the same
+     * container, so one par switching both streams at the boundary is what a
+     * chaptered EDL already does, and the tracks it exports are the ones a
+     * single file exports - which is what every card is loaded as today.
+     */
+    fun onePartEdl(url: String): String? {
+        if (url.isBlank()) return null
+        return "edl://!no_chapters;" + part(Part(url = url))
+    }
+
+    /** The only par of [onePartEdl], for timeline-replace-tail. */
+    const val SINGLE_PAR = 0
+    // <-- AM (SCROLLER_TIMELINE)
+
     private fun part(part: Part): String = buildString {
         append(escape(part.url))
         part.startSeconds?.let { append(",start=").append(seconds(it)) }
         part.lengthSeconds?.let { append(",length=").append(seconds(it)) }
+    }
+
+    /**
+     * AM (ADAPTIVE_QUALITY) -->
+     *
+     * [items] in the order a viewer reads as best-first, each paired with its
+     * index in the list it came from.
+     *
+     * Nothing ordered a quality list before this: the sheet rendered
+     * `videoList` in whatever order the extension returned it, and
+     * HosterLoader.selectBestVideo is "best" only in the sense of first
+     * `preferred` and then first valid - a list position, not a quality. So a
+     * source that listed 4K third showed it third.
+     *
+     * The index travels with the item because the position in the source's own
+     * list is the address of a rendition: the sheet's selection, the video
+     * state alongside it and loadVideo's arguments are all that index. Ordering
+     * the underlying list instead would reorder what "first valid" means and
+     * quietly change which quality plays by default, which is the extension's
+     * `preferred` flag to decide, not this.
+     *
+     * Declared bitrate first, and only when every rendition declares one.
+     * `Video.bitrate` is the byte rate a source states and the one number that
+     * is a quality across renditions of the same content - and nothing in the
+     * app read it until now. Where some declare it and some do not there is
+     * nothing to compare them on, so the whole list falls to the height; mixing
+     * the two would rank a stated bitrate against a parsed pixel count.
+     *
+     * Not the measured mean that [supportedRendition] ranks by: that reads a
+     * rendition's own tables, and the tables cost a moov fetch per rendition.
+     * The sheet is drawn before the viewer has chosen anything, so paying for
+     * every rendition to draw it is a worse trade than reading the label.
+     *
+     * Stable, so renditions that cannot be read at all keep the source's order
+     * and sit below the ones that can.
+     *
+     * <-- AM (ADAPTIVE_QUALITY)
+     */
+    fun <T> orderedByQuality(
+        items: List<T>,
+        label: (T) -> String,
+        resolution: (T) -> Int?,
+        bitrate: (T) -> Int?,
+    ): List<IndexedValue<T>> {
+        val indexed = items.withIndex().toList()
+        if (indexed.size < 2) return indexed
+
+        val bitrates = indexed.map { bitrate(it.value) }
+        if (bitrates.all { it != null && it > 0 }) {
+            return indexed.sortedByDescending { bitrates[it.index] }
+        }
+        return indexed.sortedByDescending { heightOf(label(it.value), resolution(it.value)) ?: 0 }
+    }
+
+    /**
+     * The index in [items] of the rendition a quality target asks for, or null
+     * where there is nothing to pick from.
+     *
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): the rule itself, so that everything
+     * choosing a rendition chooses the same way. A null [targetHeight] is
+     * Adaptive and takes the best there is; a fixed target takes the nearest at
+     * or below it, and the lowest on offer where a source has nothing that low -
+     * going over being the lesser wrong, since the alternative is refusing to
+     * play what there is.
+     *
+     * It lived in the loader, where only the loader could reach it, and the HLS
+     * master narrowing grew its own answer: the highest BANDWIDTH, every time,
+     * which is a second quality decision taken below the preference and
+     * invisible to it.
+     */
+    fun <T> pickForTarget(
+        items: List<T>,
+        label: (T) -> String,
+        resolution: (T) -> Int?,
+        bitrate: (T) -> Int?,
+        targetHeight: Int?,
+    ): Int? {
+        if (items.isEmpty()) return null
+        val ordered = orderedByQuality(items, label, resolution, bitrate).map { it.index }
+        if (targetHeight == null) return ordered.firstOrNull()
+
+        val heights = ordered.mapNotNull { index ->
+            heightOf(label(items[index]), resolution(items[index]))?.let { index to it }
+        }
+        if (heights.isEmpty()) return ordered.firstOrNull()
+
+        return (
+            heights.filter { it.second <= targetHeight }.maxByOrNull { it.second }
+                ?: heights.minByOrNull { it.second }
+            )?.first
     }
 
     /**
@@ -85,12 +200,28 @@ object RenditionTimeline {
      * every source. The quality the viewer actually picks is the label, so
      * that is what this reads when the field is empty: "1080p", "720p (hls)",
      * "Server 2 - 480p".
+     *
+     * AM (ADAPTIVE_QUALITY): the forms that carry no height at all are read
+     * too, because this is what sizes the decoder. A label of "4K" has no three
+     * or four digit number in it, so every pattern below missed it and the
+     * answer was null - and a rendition with no height is dropped from the
+     * timeline's candidates entirely, which is why the best rendition a source
+     * offered was the one that could never be switched to. A "1920x1080" label
+     * was worse than missed: the bare-number pass took the largest number in it
+     * and called 1920 the height.
      */
     fun heightOf(label: String, declared: Int?): Int? {
         declared?.takeIf { it in MIN_HEIGHT..MAX_HEIGHT }?.let { return it }
         LABEL_HEIGHT.find(label)?.groupValues?.get(1)?.toIntOrNull()
             ?.takeIf { it in MIN_HEIGHT..MAX_HEIGHT }
             ?.let { return it }
+        // The height of a "widthxheight" pair, before the bare-number pass can
+        // take the width for it.
+        FRAME_SIZE.find(label)?.groupValues?.get(2)?.toIntOrNull()
+            ?.takeIf { it in MIN_HEIGHT..MAX_HEIGHT }
+            ?.let { return it }
+        WORD_HEIGHT.firstOrNull { (form, _) -> form.containsMatchIn(label) }
+            ?.let { return it.second }
         return BARE_HEIGHT.findAll(label)
             .mapNotNull { it.value.toIntOrNull() }
             .filter { it in MIN_HEIGHT..MAX_HEIGHT }
@@ -105,6 +236,36 @@ object RenditionTimeline {
 
     /** A bare number, for labels that give the height without the p. */
     private val BARE_HEIGHT = Regex("""\d{3,4}""")
+
+    /** "1920x1080", "1280 X 720" - the height is the second number. */
+    private val FRAME_SIZE = Regex("""(\d{3,4})\s*[xX\u00d7]\s*(\d{3,4})""")
+
+    /**
+     * Labels that name a format rather than a height.
+     *
+     * Only the ones that mean exactly one height. "2K" is left out on purpose:
+     * it is 2048 wide in DCI and 1440 tall in common use, so there is no height
+     * it can be read as without guessing which the source meant, and a wrong
+     * height here sizes the decoder wrongly. An unread label is a rendition
+     * left out of the candidates, which costs a switch; a misread one is a
+     * decoder configured too small for the frames that arrive.
+     */
+    private val WORD_HEIGHT: List<Pair<Regex, Int>> = listOf(
+        "8k" to 4320,
+        "4k" to 2160,
+        "uhd" to 2160,
+        "fhd" to 1080,
+        "hd" to 720,
+        "sd" to 480,
+    ).map { (word, height) -> wordForm(word) to height }
+
+    /**
+     * The word as a label writes it: on its own, rather than inside another
+     * word, so "hd" does not match the "hd" in "uhd" and "4k" does not match a
+     * source whose name happens to contain it.
+     */
+    private fun wordForm(word: String): Regex =
+        Regex("""(?<![a-zA-Z0-9])$word(?![a-zA-Z0-9])""", RegexOption.IGNORE_CASE)
 
     /**
      * The frame size the decoder has to be configured for, given every

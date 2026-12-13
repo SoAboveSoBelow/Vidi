@@ -93,6 +93,8 @@ fun BottomPlayerControls(
     onOpenSheet: (Sheets) -> Unit,
     onPipClick: () -> Unit,
     onAspectClick: () -> Unit,
+    // AM (SCROLLER_MUTE)
+    onAction: (ControlAction) -> Unit,
     modifier: Modifier = Modifier,
     // AM (CONTROL_BINDINGS): editor mode, as in the other rows.
     onSlotEdit: ((Int) -> Unit)? = null,
@@ -199,6 +201,8 @@ fun BottomPlayerControls(
             onOpenSheet = onOpenSheet,
             onPipClick = onPipClick,
             onAspectClick = onAspectClick,
+            // AM (SCROLLER_MUTE)
+            onAction = onAction,
         )
         val rightSlots = ButtonGroup(
             buttons = rightButtons,
@@ -223,6 +227,8 @@ fun BottomPlayerControls(
             onOpenSheet = onOpenSheet,
             onPipClick = onPipClick,
             onAspectClick = onAspectClick,
+            // AM (SCROLLER_MUTE)
+            onAction = onAction,
         )
         val leftSlotIds = leftSlots.mapTo(mutableSetOf()) { it.id }
         ReorderableControlRow(
@@ -322,6 +328,11 @@ private fun ButtonGroup(
     onOpenSheet: (Sheets) -> Unit,
     onPipClick: () -> Unit,
     onAspectClick: () -> Unit,
+    // AM (SCROLLER_MUTE): where an action this row has no hand-written case for
+    // goes. It drew the icon with onClick = {} - so a slot bound to anything
+    // outside the when below was a button that existed and did nothing, which
+    // is what a newly added action is by definition.
+    onAction: (ControlAction) -> Unit,
 ): List<ReorderableControlSlot> {
     val slots = buildList {
         fun freeSlot(index: Int): ReorderableControlSlot = ReorderableControlSlot(
@@ -420,8 +431,9 @@ private fun ButtonGroup(
                                 ControlsButton(icon = icon, onClick = {})
                             }
                         }
+                        // AM (SCROLLER_MUTE)
                         else -> controlActionIcon(button)?.let { icon ->
-                            ControlsButton(icon = icon, onClick = {})
+                            ControlsButton(icon = icon, onClick = { onAction(button) })
                         }
                     }
                 },

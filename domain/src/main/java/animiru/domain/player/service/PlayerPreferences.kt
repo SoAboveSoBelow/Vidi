@@ -2,6 +2,7 @@ package animiru.domain.player.service
 
 import animiru.domain.player.model.PlayerOrientation
 import animiru.domain.player.model.QueueCleaning
+import animiru.domain.player.model.VideoQuality
 import animiru.domain.player.model.VideoAspect
 import animiru.domain.player.model.VideoAspectOverride
 import dev.zacsweers.metro.AppScope
@@ -74,18 +75,25 @@ class PlayerPreferences(
 
     // AM (ADAPTIVE_QUALITY) -->
     /**
-     * Whether the player may change rendition on its own as the connection
-     * changes, rather than only when asked to.
+     * The quality every surface plays at unless a source overrides it.
      *
-     * Off by default. Manual switching is the foundation and stays exactly as it
-     * is whatever this says; all this decides is whether anything else is also
-     * allowed to call for a switch. A viewer who picked a quality deliberately
-     * is entitled to keep it, and nothing here is worth overriding that choice
-     * without being asked.
+     * Adaptive by default. It was a switch, off by default, on the grounds that
+     * a viewer who picked a quality deliberately is entitled to keep it - which
+     * is true and is not an argument about this preference. A deliberate pick is
+     * the source's own quality setting and the quality sheet, and both of those
+     * still win: the sheet is a choice about the episode in hand, and the flag
+     * an extension sets is a choice about that source. This is the fallback
+     * underneath them, which is exactly the thing that should not need setting,
+     * and a fallback of "whatever the source happened to list first" is not a
+     * preference anyone expressed.
+     *
+     * Read by the one selection every surface shares - HosterLoader's
+     * selectBestVideo - so the player, the scroller, the episode dialog, an
+     * external player and the downloader all mean the same thing by it.
      */
-    val adaptiveQuality: Preference<Boolean> = preferenceStore.getBoolean(
-        "pref_adaptive_quality",
-        false,
+    val videoQuality: Preference<VideoQuality> = preferenceStore.getEnum(
+        "pref_video_quality",
+        VideoQuality.ADAPTIVE,
     )
     // <-- AM (ADAPTIVE_QUALITY)
 

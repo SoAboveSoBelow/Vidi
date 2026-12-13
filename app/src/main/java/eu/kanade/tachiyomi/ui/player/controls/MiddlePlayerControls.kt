@@ -304,7 +304,12 @@ private fun BoundMiddleButton(
 ) {
     val icon = controlActionIcon(entry.tap) ?: return
     // Episode boundaries only gate the actions that cross one.
-    val enabled = when (entry.tap) {
+    //
+    // AM (ENTRY_SCROLLER): asked of the model, because by the time a row sees a
+    // slot a native default is the CustomButton holding its Lua row's id - so
+    // matching on the stored value alone matched neither of these two ever, and
+    // the buttons stayed enabled at the first and last of whatever is playing.
+    val enabled = when (ControlAction.identity(entry.tap)) {
         ControlAction.PreviousEpisode -> hasPrevious
         ControlAction.NextEpisode -> hasNext
         else -> true

@@ -306,6 +306,33 @@ enum class BottomPlayerButton(val stringRes: StringResource) {
 }
 // <-- AM (BOTTOM_PLAYER_BUTTONS)
 
+// AM (ADAPTIVE_QUALITY) -->
+/**
+ * The quality a video is played at unless the source overrides it.
+ *
+ * One preference with adaptation as one of its values, rather than a quality
+ * that is implicitly "whatever the source picked" plus a switch that turns
+ * adaptation on beside it. Those were two settings for one decision, and
+ * between them they could not express the ordinary wish of wanting 720p.
+ *
+ * [targetHeight] is the frame height this asks for, and null is adaptation -
+ * the one value that is not a target, because the whole point of it is that no
+ * single rendition is the answer for the length of an episode. A target is a
+ * wish rather than a demand: the nearest rendition at or below it is what a
+ * source that does not offer it exactly resolves to, and the lowest it has
+ * where everything it offers is higher.
+ */
+enum class VideoQuality(val targetHeight: Int?) {
+    ADAPTIVE(null),
+    UHD(2160),
+    QHD(1440),
+    FHD(1080),
+    HD(720),
+    SD(480),
+    LOW(360),
+}
+// <-- AM (ADAPTIVE_QUALITY)
+
 // AM (PLAYBACK_QUEUE) -->
 /** When the playback queue empties itself - see PlayerPreferences.queueCleaning. */
 enum class QueueCleaning {
