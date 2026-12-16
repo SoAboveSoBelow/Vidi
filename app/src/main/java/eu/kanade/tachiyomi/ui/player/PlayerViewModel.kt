@@ -7278,18 +7278,32 @@ class PlayerViewModel(
 
         timelineTail.begin(videoUrl)
 
-        // mpv holds only enough to switch inside; the depth lives on disk from
-        // here on - see TimelineTail.MPV_CACHE_SECONDS.
-        mpv.setPropertyString("cache-secs", TimelineTail.MPV_CACHE_SECONDS.toString())
+        // AM (A_NO_DEPTH_GIVEN_UP_BEFORE_IT_IS_REPLACED): mpv holds only enough
+        // to switch inside, and the depth lives on disk from here on - but not
+        // yet. Shortening the cache here gave the depth up at the moment the
+        // timeline was DECLARED, while whether anything could hold it is not
+        // known until the playing rendition's tables have been read. Where they
+        // cannot be - an HLS or DASH manifest, a fragmented mp4, anything
+        // Mp4Index returns null for - holdAhead has no byte ranges to ask for
+        // and returns having fetched nothing on every poll, so the viewer's
+        // whole buffer became MPV_CACHE_SECONDS and nothing replaced the rest of
+        // it. The video par starves first and most: it carries the frames, while
+        // the audio par refills in a fraction of the time, so what the viewer
+        // sees is video arriving slower than it plays against audio that does
+        // not stop - and a quality switch "fixes" it because the reload comes
+        // back as something whose cache was never shortened.
+        //
+        // So it is handed over in indexRenditions instead, once the tables are
+        // in hand and the proxy can actually hold the depth.
         startTimelineAhead()
         indexRenditions(videoUrl, video, ready.videoList, videoIdx)
 
         logcat(LogPriority.INFO) {
             "AdaptiveTimeline: ${video.videoTitle}($currentHeight) over " +
                 "${heights.size} other renditions, decoder bounds " +
-                "${maxFrame?.first}x${maxFrame?.second}, mpv holding " +
-                "${TimelineTail.MPV_CACHE_SECONDS}s against a " +
-                "${playerPreferences.networkBufferSeconds.get()}s local buffer"
+                "${maxFrame?.first}x${maxFrame?.second}, mpv holding the viewer's " +
+                "${playerPreferences.networkBufferSeconds.get()}s until the playing " +
+                "rendition is indexed"
         }
         return edl
     }
@@ -7354,6 +7368,32 @@ class PlayerViewModel(
             if (playingIndexed != null && playingKey != null) {
                 timelineRendition(playing, playingKey, playingIdx, ranks)?.let { priceable += it }
                 adaptiveQuality.candidates = priceable.sortedBy { it.rank }
+                // AM (A_NO_DEPTH_GIVEN_UP_BEFORE_IT_IS_REPLACED): the handover,
+                // at the one point where the thing taking the depth over is
+                // demonstrably able to. holdAhead can address this rendition's
+                // bytes from here, so mpv can stop holding them.
+                //
+                // Off the main thread deliberately: a cache-secs write has to
+                // reach the demuxer, which can be blocked on network I/O - see
+                // MPVPlayer's A_THE_UI_THREAD_DOES_NOT_WAIT_ON_MPV, which exists
+                // because that wait was measured as an ANR.
+                mpv.setPropertyString("cache-secs", TimelineTail.MPV_CACHE_SECONDS.toString())
+            } else {
+                // Nothing here can hold a buffer for a part it cannot address,
+                // and a timeline whose parts cannot be addressed is not a
+                // timeline: no boundary can be snapped to a keyframe, no switch
+                // can be priced, and nothing can be fetched towards one. Stood
+                // down rather than left half-armed, so the poll loop stops and
+                // the viewer's own cache-secs - never shortened above - stays
+                // the buffer. The load itself keeps playing as it is.
+                logcat(LogPriority.INFO) {
+                    "AdaptiveTimeline: \"${playing.videoTitle}\" has no readable tables, " +
+                        "standing the timeline down and leaving the " +
+                        "${playerPreferences.networkBufferSeconds.get()}s buffer with mpv"
+                }
+                timelineTail.reset()
+                adaptiveQuality.reset()
+                return@launchIO
             }
 
             if (others.isEmpty()) return@launchIO

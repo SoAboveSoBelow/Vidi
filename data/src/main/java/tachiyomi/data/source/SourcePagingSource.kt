@@ -662,6 +662,12 @@ abstract class BaseSourcePagingSource(
                 // listing that does nothing but gain new entries suppressed
                 // itself after three walks.
                 if (tracked != false) {
+                    // AM (A_A_PAGE_IS_LOCATED_BEFORE_IT_IS_SKIPPED_FROM): the
+                    // furthest-reaching reading this page produced. The skip is
+                    // computed from it once, after every record has had its
+                    // turn, rather than by whichever record matched first.
+                    var candidate: LocatedSequence? = null
+                    var candidateMissing = 0
                     for (sequence in recordedSequences.orEmpty()) {
                         if (sequence.headUrl in settledHeads) continue
                         // A merge earlier on THIS page may have absorbed this
@@ -741,32 +747,64 @@ abstract class BaseSourcePagingSource(
                                 page = page,
                             )
                         }
-                        val skip = skipFor(reading, page, pageFirstIndex, length) ?: continue
-                        val headOffset = (reading.firstIndex - pageFirstIndex).toInt()
-                        // Handed straight to Paging as the next key, so the
-                        // pages in between are never asked for - no empty page
-                        // standing in for each of them, and no request.
-                        nextPage = skip.nextPage
-                        expectedTail = ExpectedTail(
-                            fromPage = skip.nextPage,
-                            sequence = reading.sequence,
-                            headIndex = reading.firstIndex,
-                            resumePage = skip.nextPage + 1,
-                        )
-                        // A landing page that does not follow this one leaves a
-                        // carry that would make a sequence look like it
-                        // straddled a boundary nothing was read across.
-                        if (skip.nextPage > page + 1) anchorCarry = emptyList()
-                        logcat(LogPriority.DEBUG) {
-                            "coverage: sequence of ${effective.sequence.entryCount} entries " +
-                                "found at page=$page offset=$headOffset " +
-                                "(bits ${effective.sequence.viewedBits.size}, " +
-                                "drift ${reading.sequence.drift}" +
-                                (if (found.missing > 0) ", ${found.missing} gone at head" else "") +
-                                "), " +
-                                "skipping to ${skip.nextPage} (tail ${skip.tailEntriesOnLanding})"
+                        // AM (A_A_PAGE_IS_LOCATED_BEFORE_IT_IS_SKIPPED_FROM):
+                        // held, not acted on. Skipping here ended the loop on
+                        // the first record that matched, and two records of one
+                        // region have head anchors that match the SAME page - so
+                        // the second was never tested, never located, and never
+                        // merged. The jump then crossed the pages its anchors
+                        // sit on, so no later page could match it either, and
+                        // the next walk repeated the whole thing from the top.
+                        // One region, two rows, permanently: the merge was
+                        // reached (it is called above) but ran against a
+                        // `located` that did not hold the other record yet.
+                        val best = candidate
+                        if (best == null || reading.lastIndex > best.lastIndex) {
+                            candidate = reading
+                            candidateMissing = found.missing
                         }
-                        break
+                    }
+                    val chosen = candidate
+                    if (chosen != null) {
+                        // The region as it stands after every merge this page
+                        // made, which is what says how far it actually reaches.
+                        // The comment on `effective` above wanted this and could
+                        // not have it: the records that would be merged into it
+                        // had not been looked at.
+                        val reading = located.firstOrNull {
+                            chosen.firstIndex in it.firstIndex..it.lastIndex
+                        } ?: chosen
+                        // A record that disagreed with itself on this page has
+                        // cleared maySkip by now, which it could not do when the
+                        // jump was already taken before it was examined.
+                        val skip = skipFor(reading, page, pageFirstIndex, length)
+                        if (skip != null) {
+                            val headOffset = (reading.firstIndex - pageFirstIndex).toInt()
+                            // Handed straight to Paging as the next key, so the
+                            // pages in between are never asked for - no empty
+                            // page standing in for each of them, and no request.
+                            nextPage = skip.nextPage
+                            expectedTail = ExpectedTail(
+                                fromPage = skip.nextPage,
+                                sequence = reading.sequence,
+                                headIndex = reading.firstIndex,
+                                resumePage = skip.nextPage + 1,
+                            )
+                            // A landing page that does not follow this one
+                            // leaves a carry that would make a sequence look
+                            // like it straddled a boundary nothing was read
+                            // across.
+                            if (skip.nextPage > page + 1) anchorCarry = emptyList()
+                            logcat(LogPriority.DEBUG) {
+                                "coverage: sequence of ${reading.sequence.entryCount} entries " +
+                                    "found at page=$page offset=$headOffset " +
+                                    "(bits ${reading.sequence.viewedBits.size}, " +
+                                    "drift ${reading.sequence.drift}" +
+                                    (if (candidateMissing > 0) ", $candidateMissing gone at head" else "") +
+                                    "), " +
+                                    "skipping to ${skip.nextPage} (tail ${skip.tailEntriesOnLanding})"
+                            }
+                        }
                     }
                 }
                 // <-- AM (A_A_SEQUENCE_IS_CONTENT_NOT_PAGES)

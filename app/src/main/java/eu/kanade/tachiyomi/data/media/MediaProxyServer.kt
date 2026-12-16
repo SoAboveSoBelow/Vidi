@@ -1754,8 +1754,23 @@ object MediaProxyServer {
                 // and over-reporting is the one direction nothing here may err in.
                 // A second is tens of round trips, which is long enough for the
                 // bursts to average out.
+                //
+                // AM (MEASURE_SLOW_SPANS): and duration is the WHOLE of what makes
+                // it honest, so a byte floor on top of it was not a second safeguard
+                // but a hole. A span that has run a second has averaged its bursts
+                // however few bytes arrived in it, and few bytes arriving in a
+                // second is not a measurement to be discarded - it is the
+                // measurement, and the only one that can ever report a link that
+                // has collapsed. Requiring 256 KB as well meant a link doing 20 KB/s
+                // emitted nothing for thirteen seconds, and one doing nothing at all
+                // emitted nothing ever, while the last fast estimate stood - accepted
+                // at any age by AdaptiveQuality.supported, which therefore went on
+                // pricing the playing rendition as affordable throughout exactly the
+                // stall a down-switch exists to answer. media3's meter samples every
+                // transfer whose elapsed time is above zero and weights it by
+                // sqrt(bytes); it has no threshold a slow transfer can fail.
                 val elapsed = now - spanFromNanos
-                if (elapsed >= RATE_SAMPLE_NANOS && spanBytes >= RATE_SAMPLE_MIN_BYTES) {
+                if (elapsed >= RATE_SAMPLE_NANOS) {
                     Throttle.noteRate(source, spanConnections, spanBytes, elapsed, now)
                     spanFromFirstByte = false
                     spanFromNanos = now
@@ -1778,9 +1793,19 @@ object MediaProxyServer {
                 // constantly - which is how a 300 KB tail arriving in 17ms got
                 // reported as 17 MB/s on a link doing six.
                 val source = host
-                if (source != null && capacity && spanFromFirstByte && spanBytes >= RATE_SAMPLE_MIN_BYTES) {
+                if (source != null && capacity && spanFromFirstByte && spanBytes > 0L) {
                     val elapsed = now - spanFromNanos
-                    if (elapsed >= RATE_MIN_SPAN_NANOS) {
+                    // AM (MEASURE_SLOW_SPANS): two ways to be a whole transfer worth
+                    // dividing into a rate, and a slow one qualifies by the same
+                    // thing a span does. Size with the short floor is the fast case
+                    // the floor was written for - a megabyte landing in 200ms. The
+                    // alternative is for the transfer that took a second or more to
+                    // deliver whatever it delivered: its window starts at its own
+                    // first byte, so there is no backlog in it to mistake for speed,
+                    // and a small range that took that long took that long because
+                    // of the link.
+                    val sizeable = spanBytes >= RATE_SAMPLE_MIN_BYTES && elapsed >= RATE_MIN_SPAN_NANOS
+                    if (sizeable || elapsed >= RATE_SAMPLE_NANOS) {
                         Throttle.noteRate(source, spanConnections, spanBytes, elapsed, now)
                     }
                 }
@@ -2086,7 +2111,14 @@ object MediaProxyServer {
      */
     private const val RATE_MIN_SPAN_NANOS = 100_000_000L
 
-    /** Fewest bytes worth dividing into a rate at all. */
+    /**
+     * Size at which a whole transfer may be sampled on its size alone, over the
+     * short floor rather than the full second.
+     *
+     * AM (MEASURE_SLOW_SPANS): this is all it is for now. It was a floor under
+     * every sample, which silenced the measurement in proportion to how slow the
+     * link had become - the one quantity the estimate exists to track.
+     */
     private const val RATE_SAMPLE_MIN_BYTES = 256L * 1024
 
     /**
