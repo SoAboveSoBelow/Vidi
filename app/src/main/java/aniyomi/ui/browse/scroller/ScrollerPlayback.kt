@@ -20,7 +20,21 @@ import animiru.domain.player.service.ControlBindingPreferences
 import animiru.domain.player.service.GesturePreferences
 import animiru.domain.player.service.PlayerPreferences
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.ui.player.components.HosterState
+import eu.kanade.tachiyomi.ui.player.controls.components.RotationCycle
+import animiru.domain.player.model.AudioChannels
+import animiru.domain.player.service.AdvancedPlayerPreferences
+import animiru.domain.player.service.AudioPreferences
+import animiru.domain.player.model.Decoder
+import animiru.domain.player.model.VideoQuality
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.media.AdaptiveQuality
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
+import eu.kanade.tachiyomi.data.media.Mp4Index
+import eu.kanade.tachiyomi.data.media.RenditionTimeline
+import eu.kanade.tachiyomi.data.media.TimelineTail
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.MoreSheetSettings
+import animiru.domain.player.model.Decoder.Companion.getDecoderFromValue
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.connection.SyncPreferences
 import eu.kanade.domain.track.interactor.TrackEpisode
@@ -47,8 +61,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import logcat.LogPriority
 import mihon.app.di.appGraph
 import mihon.domain.source.interactor.UpdateAnimeFromRemote
+import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.interactor.GetEpisode
 import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
@@ -121,6 +138,11 @@ class ScrollerPlaybackState internal constructor(
     private val context: Context,
     private val playerPreferences: PlayerPreferences,
     private val gesturePreferences: GesturePreferences,
+    // AM (SCROLLER_MORE): what the More sheet's settings are remembered in -
+    // the same two the player writes, so a choice made on a card is the choice
+    // everywhere.
+    private val advancedPreferences: AdvancedPlayerPreferences,
+    private val audioPreferences: AudioPreferences,
     // AM (CONTROL_BINDINGS)
     private val controlBindingPreferences: ControlBindingPreferences,
     /**
@@ -144,6 +166,11 @@ class ScrollerPlaybackState internal constructor(
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var progressJob: Job? = null
+
+    // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY): the card and instance
+    // [progressJob] is counting for, so re-applying the play state does not
+    // restart its tick - see applyPlayState.
+    private var progressTarget: Pair<Long, ScrollerPlayer>? = null
 
     /**
      * Per-card watchers, so a card handing its instance back takes its own
@@ -176,6 +203,28 @@ class ScrollerPlaybackState internal constructor(
 
     var isMuted by mutableStateOf(ScrollerSession.isMuted)
         private set
+
+    // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE) -->
+    /**
+     * Whether the feed has a clip actually playing right now.
+     *
+     * The feed is a video surface like the player's, and the display timeout
+     * knows nothing about either: the player holds FLAG_KEEP_SCREEN_ON while it
+     * plays (see SystemAwakeOverlay) and the feed held nothing, so a card
+     * watched without a touch dimmed and then locked underneath itself.
+     *
+     * Not "a card is active". A card the user paused is a card nobody is
+     * watching, and the timeout belongs back with the system for it. Read off
+     * the instance's own pause property rather than from the places that write
+     * it, so a pause from a tap, the card's controls, a control binding or lost
+     * audio focus all count the same.
+     */
+    var isPlayingClip by mutableStateOf(false)
+        private set
+
+    /** Follows the playing instance's pause state - see [isPlayingClip]. */
+    private var awakeJob: Job? = null
+    // <-- AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
 
     init {
         // AM (BROWSE_SCROLLER_RETENTION): started here rather than from a
@@ -330,9 +379,33 @@ class ScrollerPlaybackState internal constructor(
             if (id == active) player.play() else player.pause()
         }
 
+        // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY) -->
+        // Restarted only when the card being watched, or the instance under it,
+        // actually changes.
+        //
+        // This cancelled and relaunched the tick on every call, which was
+        // harmless while the only callers were arrival and departure. It is not
+        // now that acquire routes through here: a card acquires once per step of
+        // the load window, so during a slow scroll the one-second tick was being
+        // restarted faster than it could fire - and that tick is what counts
+        // watched seconds, resolves the session key and writes progress, so a
+        // card could be watched indefinitely and cross none of those thresholds.
+        val activeId = active
+        val activePlayer = activeId?.let { pool.get(it) }
+        val target = if (activeId != null && activePlayer != null) activeId to activePlayer else null
+        if (target == progressTarget && progressJob?.isActive == true) return
+        progressTarget = target
+        // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE): with the same target, so the
+        // follower is re-pointed exactly when the watched instance changes, and
+        // before the early return below, so a feed that has stopped playing
+        // anything stops holding the screen on.
+        followPlayingForScreenAwake(active)
+        // AM (A_A_ADAPTS_ON_EVERY_SURFACE): with the same target, so the card
+        // being priced and polled is the card being watched.
+        followActiveForAdaptiveQuality(activeId, activePlayer)
         progressJob?.cancel()
-        val activeId = active ?: return
-        val activePlayer = pool.get(activeId) ?: return
+        if (activeId == null || activePlayer == null) return
+        // <-- AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY)
         progressJob = scope.launch {
             while (true) {
                 delay(PROGRESS_TICK_MS)
@@ -360,6 +433,33 @@ class ScrollerPlaybackState internal constructor(
             }
         }
     }
+
+    // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE) -->
+    /**
+     * Keeps [isPlayingClip] on [active]'s pause state while it is the playing
+     * card, and false whenever there is no playing card.
+     *
+     * Event-driven rather than polled: the progress tick beside this one would
+     * have answered too, a second late, and a second of a dimming screen is the
+     * symptom itself. [active] without an instance yet is not playing; the
+     * acquire that gives it one calls applyPlayState again, which lands here.
+     */
+    private fun followPlayingForScreenAwake(active: Long?) {
+        awakeJob?.cancel()
+        awakeJob = null
+        val player = active?.let { pool.get(it) }
+        if (player == null) {
+            isPlayingClip = false
+            return
+        }
+        isPlayingClip = !player.isPaused
+        awakeJob = scope.launch {
+            player.player.eventFlow
+                .filterIsInstance<MPVPlayer.Event.PauseChanged>()
+                .collect { isPlayingClip = !it.paused }
+        }
+    }
+    // <-- AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
 
     /**
      * Works out how tall [anime]'s card should be, without giving it a player.
@@ -417,7 +517,12 @@ class ScrollerPlaybackState internal constructor(
         // because a card moving from two ahead to one ahead without its file
         // changing is exactly the case the tier exists to serve.
         player.setPreloadTier(tier)
-        player.setMuted(isMuted, mayHoldAudioFocus = card.id == activeAnimeId)
+        // AM (A_AUDIBILITY_IS_DECIDED_IN_ONE_PLACE): through applyPlayState,
+        // which is already the one thing that decides which card may hold audio
+        // focus. This computed `card.id == activeAnimeId` itself - the same
+        // predicate written a second time, which is how a newly pooled instance
+        // could be brought to a state the feed's own rule disagreed with.
+        applyPlayState()
 
         // AM (SESSION_KEYED_TEMP_POSITIONS): before the load, which reads the
         // key to resume from. Local only here - an entry whose episodes have
@@ -452,6 +557,17 @@ class ScrollerPlaybackState internal constructor(
         watchPlayback(card.id, player)
         // <-- AM (BROWSE_SCROLLER_FRAME_WATCH)
 
+        // AM (SCROLLER_QUALITY): a card adopting an instance that already holds
+        // its file resolves nothing below, so its renditions come from the
+        // resolve that happened the first time round. Only when this card has
+        // none recorded: an instance retained across a scroll keeps playing
+        // whatever was picked on it, and the cache remembers the pick it was
+        // picked over.
+        if (!playables.containsKey(card.id)) {
+            (resolver.cached(card.id) as? ClipVideoResolver.Result.Playable)
+                ?.let { playables[card.id] = it }
+        }
+
         if (player.isLoaded) {
             applyPlayState()
             return
@@ -473,11 +589,20 @@ class ScrollerPlaybackState internal constructor(
         // not being loaded - and each of those gates in turn left the
         // frame-ready flag unset on some class of card, with a placeholder
         // drawn over its playing video. There is no gate left to get wrong.
+        // AM (SCROLLER_QUALITY): kept so the card can say what it is playing
+        // and what else it could play - see setQuality.
+        playables[card.id] = playable
+        // AM (A_PAIRS_AUDIO_IS_CACHED_TOO)
+        val audioUrl = cacheableAudioUrl(card.id, playable)
+        val videoUrl = timelinePartUrl(card.id, playable)
+        // AM (SCROLLER_TIMELINE): loaded as a timeline where a switch could
+        // ever happen, because the tail of a timeline is what a switch replaces
+        // - see beginTimeline.
+        val timeline = beginTimeline(card.id, player, playable, videoUrl, audioUrl)
         player.loadPaused(
             key = card.id,
-            url = cacheableUrl(card.id, playable),
-            // AM (A_PAIRS_AUDIO_IS_CACHED_TOO)
-            audioUrl = cacheableAudioUrl(card.id, playable),
+            url = timeline ?: videoUrl,
+            audioUrl = audioUrl,
             httpHeaderFields = playable.httpHeaderFields,
         )
         applyPlayState()
@@ -949,6 +1074,14 @@ class ScrollerPlaybackState internal constructor(
         // <-- AM (SCROLLER_MARKS_SEEN)
         // <-- AM (SCROLLER_WRITES_WATCH_PROGRESS)
         framesReady.remove(animeId)
+        // AM (SCROLLER_QUALITY): the pick goes with the instance, which is what
+        // makes it last as long as the player's own does and no longer.
+        playables.remove(animeId)
+        // AM (SCROLLER_TIMELINE)
+        timelineTails.remove(animeId)?.reset()
+        // AM (A_A_ADAPTS_ON_EVERY_SURFACE)
+        adaptives.remove(animeId)
+        adaptiveIndexed.remove(animeId)
         releaseRegistrations(animeId)
         pool.release(animeId)
         poolRevision++
@@ -1084,12 +1217,6 @@ class ScrollerPlaybackState internal constructor(
     var gestureSeekAmount by mutableStateOf<Pair<Int, Int>?>(null)
         private set
 
-    // Named as PlayerViewModel names its own setter for the same value; a
-    // plain setGestureSeekAmount would collide with the property's on the JVM.
-    fun updateGestureSeekAmount(value: Pair<Int, Int>?) {
-        gestureSeekAmount = value
-    }
-
     fun changeVolumeTo(volume: Int) {
         val newVolume = volume.coerceIn(0..maxVolume)
         audio.setVolume(newVolume)
@@ -1216,19 +1343,30 @@ class ScrollerPlaybackState internal constructor(
         controlsPaused = player.isPaused
     }
 
-    /** Dragging the thumb: the readout follows the finger, the file follows the thumb. */
-    fun onSeek(animeId: Long, seconds: Float) {
+    // AM (A_A_SEEK_IS_COMMITTED_ONCE) -->
+    /**
+     * Dragging the seekbar thumb: the readout follows the thumb and nothing is
+     * issued until it is let go - see [onSeekFinished].
+     *
+     * This used to seek the file on every call, and every call is a pointer
+     * event: one drag of the thumb was a stream of real mpv seeks, folded onto
+     * two instances for a pair. The player's own seekbar does not do that - its
+     * PlayerEvent.Seek updates the seek position and its SeekFinished issues
+     * the one seek (PlayerViewModel) - and this is now the same.
+     */
+    fun previewSeek(seconds: Float) {
         isSeeking = true
         seekPosition = seconds
         controlsPosition = seconds
-        pool.get(animeId)?.seekTo(seconds)
     }
 
     fun onSeekFinished(animeId: Long, seconds: Float) {
         pool.get(animeId)?.seekTo(seconds)
         controlsPosition = seconds
+        seekPosition = seconds
         isSeeking = false
     }
+    // <-- AM (A_A_SEEK_IS_COMMITTED_ONCE)
 
     /**
      * Expands a card to the real player's own controls over its own instance.
@@ -1346,6 +1484,9 @@ class ScrollerPlaybackState internal constructor(
             ControlAction.PlayPause -> player.togglePaused()
             ControlAction.PreviousEpisode -> onStep?.invoke(false)
             ControlAction.NextEpisode -> onStep?.invoke(true)
+            // AM (SCROLLER_MUTE): the feed's own mute, which is audio focus for
+            // this card rather than an mpv property - see toggleMuted.
+            ControlAction.Mute -> toggleMuted(cardId)
             // Custom keys, screenshots, sheets, panels, pip, casting and None:
             // a feed instance has no session for any of them, and a screenshot
             // of a card is not worth doing.
@@ -1403,7 +1544,378 @@ class ScrollerPlaybackState internal constructor(
     private fun releaseRegistrations(animeId: Long) {
         MediaProxyServer.releaseOwner(proxyOwner(animeId))
         MediaProxyServer.releaseOwner(ClipVideoResolver.audioOwner(proxyOwner(animeId)))
+        // AM (SCROLLER_TIMELINE): the parts this card registered, which are
+        // owners of their own precisely so they outlive each other.
+        timelineOwners.remove(animeId)?.forEach { MediaProxyServer.releaseOwner(it) }
     }
+
+    // AM (SCROLLER_CONTROLS_SURFACE) -->
+    /**
+     * Which way round an expanded card is, for the rotation button.
+     *
+     * Held here rather than on the player's playback data: an expanded card is
+     * not a session, and the overlay that applies this is the same one
+     * PlayerScreen uses - see OrientationOverlay.
+     */
+    var orientation: Int? by mutableStateOf(null)
+        private set
+
+    fun cycleRotation() {
+        orientation = RotationCycle.next(orientation)
+    }
+
+    /** Whether [cardId] is looping, which every card does until asked not to. */
+    fun isLooping(cardId: Long): Boolean = pool.get(cardId)?.isLooping ?: true
+
+    fun toggleLoop(cardId: Long) {
+        val player = pool.get(cardId) ?: return
+        player.setLoopEnabled(!player.isLooping)
+    }
+    // <-- AM (SCROLLER_CONTROLS_SURFACE)
+
+    // AM (SCROLLER_MORE) -->
+    /**
+     * The More sheet's settings, applied to one card's instance.
+     *
+     * The same three sequences the player runs - see MoreSheetSettings - against
+     * whichever instance this card is holding, so a decoder or channel layout
+     * chosen on a card means what it means everywhere else.
+     */
+    fun decoderFor(cardId: Long): Decoder =
+        getDecoderFromValue(pool.get(cardId)?.player?.mpv?.getPropertyString("hwdec-current") ?: "auto")
+
+    fun applyDecoder(cardId: Long, decoder: Decoder) {
+        val mpv = pool.get(cardId)?.player?.mpv ?: return
+        MoreSheetSettings.applyDecoder(mpv::setPropertyString, decoder)
+    }
+
+    fun applyStatisticsPage(cardId: Long, current: Int, page: Int) {
+        val mpv = pool.get(cardId)?.player?.mpv ?: return
+        MoreSheetSettings.applyStatisticsPage(
+            command = { mpv.command(*it) },
+            preferences = advancedPreferences,
+            current = current,
+            page = page,
+        )
+    }
+
+    fun applyAudioChannels(cardId: Long, channels: AudioChannels) {
+        val mpv = pool.get(cardId)?.player?.mpv ?: return
+        MoreSheetSettings.applyAudioChannels(mpv::setPropertyString, audioPreferences, channels)
+    }
+    // <-- AM (SCROLLER_MORE)
+
+    // AM (SCROLLER_TIMELINE) -->
+    /**
+     * Each card's timeline, so a quality change replaces its tail rather than
+     * reloading the file - see TimelineTail, which is the player's own
+     * mechanism and not a second one.
+     */
+    private val timelineTails = mutableMapOf<Long, TimelineTail>()
+
+    /** Per-part proxy owners, so a new part does not replace the playing one's. */
+    private val timelineOwners = mutableMapOf<Long, MutableSet<String>>()
+
+    // AM (A_A_ADAPTS_ON_EVERY_SURFACE) -->
+    /**
+     * Each card's adaptive decision, which is the player's own - see
+     * AdaptiveQuality. A card could switch quality and could not decide to:
+     * the handover was shared and the decision was not, so a feed nobody is
+     * holding played whatever it was handed until somebody opened the sheet.
+     */
+    private val adaptives = mutableMapOf<Long, AdaptiveQuality<Pair<Int, Int>>>()
+
+    /** Cards whose renditions have been priced, so it is done once per card. */
+    private val adaptiveIndexed = mutableSetOf<Long>()
+
+    private var adaptiveJob: Job? = null
+
+    private fun adaptiveFor(animeId: Long, tail: TimelineTail): AdaptiveQuality<Pair<Int, Int>> =
+        adaptives.getOrPut(animeId) {
+            AdaptiveQuality(
+                tail = tail,
+                bufferDepthSeconds = { playerPreferences.networkBufferSeconds.get().toDouble() },
+                isEnabled = { playerPreferences.videoQuality.get() == VideoQuality.ADAPTIVE },
+                apply = { candidate, lead ->
+                    val (hosterIndex, videoIndex) = candidate.payload
+                    setQuality(animeId, hosterIndex, videoIndex, leadSeconds = lead)
+                },
+            )
+        }
+
+    /**
+     * Prices every rendition of [animeId] so a switch has something to choose
+     * between, on the card being watched and once.
+     *
+     * The same pass the player makes: read each rendition's moov tables through
+     * the proxy, keep the ones that could be read, and publish after each so a
+     * decision taken while this is still running chooses among what is ready.
+     * The playing rendition is not re-registered - it is already serving, under
+     * the part url the tail reads through.
+     *
+     * Only the active card, because only the active card is playing: the pool
+     * holds six instances, and pricing all of them would spend the request
+     * budget on five cards nobody is watching.
+     */
+    private suspend fun indexCardRenditions(animeId: Long) {
+        if (!adaptiveIndexed.add(animeId)) return
+        val tail = timelineTails[animeId] ?: return
+        val playable = playables[animeId] ?: return
+        val source = watchedCards[animeId]?.second ?: return
+        val adaptive = adaptiveFor(animeId, tail)
+        val client = context.appGraph.networkHelper.client
+
+        val ready = playable.hosterStates.getOrNull(playable.hosterIndex) as? HosterState.Ready ?: return
+        val videoList = ready.videoList
+        val ranks = RenditionTimeline.orderedByQuality(
+            items = videoList,
+            label = { it.videoTitle },
+            resolution = { it.resolution },
+            bitrate = { it.bitrate },
+        ).withIndex().associate { (rank, entry) -> entry.index to rank }
+
+        val priceable = mutableListOf<AdaptiveQuality.Candidate<Pair<Int, Int>>>()
+        fun publish(video: Video, contentKey: String, videoIndex: Int) {
+            val height = RenditionTimeline.heightOf(video.videoTitle, video.resolution) ?: return
+            val rank = ranks[videoIndex] ?: return
+            priceable += AdaptiveQuality.Candidate(
+                contentKey = contentKey,
+                height = height,
+                rank = rank,
+                name = video.videoTitle,
+                payload = playable.hosterIndex to videoIndex,
+            )
+            adaptive.candidates = priceable.sortedBy { it.rank }
+        }
+
+        // The playing rendition first and without waiting: its moov is at the
+        // head of the file, which playback has just read, so this is a local
+        // read - and nothing can be priced against a connection until the
+        // rendition being served is one of the candidates.
+        val playingUrl = tail.parts.lastOrNull()?.second
+        val playingKey = playingUrl?.let { MediaProxyServer.contentKeyOf(it) }
+        if (playingUrl != null && playingKey != null) {
+            val indexed = Mp4Index.index(url = playingUrl, client = client, contentKey = playingKey)
+            if (indexed != null) {
+                videoList.getOrNull(playable.videoIndex)?.let {
+                    publish(it, playingKey, playable.videoIndex)
+                }
+            }
+        }
+
+        delay(AdaptiveQuality.INDEX_DELAY_MS)
+        for ((videoIndex, video) in videoList.withIndex()) {
+            if (videoIndex == playable.videoIndex) continue
+            if (!video.videoUrl.startsWith("http")) continue
+            if (!tail.isActive || pool.get(animeId) == null) return
+            val switched = resolver.switched(playable, source, playable.hosterIndex, videoIndex) ?: continue
+            val url = timelinePartUrl(animeId, switched)
+            val contentKey = MediaProxyServer.contentKeyOf(url) ?: continue
+            Mp4Index.index(url = url, client = client, contentKey = contentKey) ?: continue
+            publish(video, contentKey, videoIndex)
+        }
+        logcat(LogPriority.INFO) {
+            "ScrollerAdaptive: $animeId priceable " +
+                adaptive.candidates.joinToString { "#${it.rank} ${it.name}(${it.height}p)" }
+        }
+    }
+
+    /**
+     * Holds the active card's buffer ahead of its reader and asks whether to
+     * switch, which is the player's startTimelineAhead on a card.
+     *
+     * Restarted with the progress tick, so it follows the card being watched
+     * and stops with it rather than running for one that has scrolled away.
+     */
+    private fun followActiveForAdaptiveQuality(animeId: Long?, player: ScrollerPlayer?) {
+        adaptiveJob?.cancel()
+        if (animeId == null || player == null) return
+        adaptiveJob = scope.launchIO {
+            indexCardRenditions(animeId)
+            while (true) {
+                delay(AdaptiveQuality.POLL_MS)
+                val tail = timelineTails[animeId] ?: return@launchIO
+                if (!tail.isActive || pool.get(animeId) !== player) return@launchIO
+                val reader = player.player.mpv.getPropertyDouble("demuxer-cache-time")
+                    ?: player.positionSeconds.toDouble()
+                val depth = playerPreferences.networkBufferSeconds.get().toDouble()
+                if (depth <= TimelineTail.MPV_CACHE_SECONDS) continue
+                tail.holdAhead(from = reader, to = reader + depth)
+                adaptives[animeId]?.applyPending(reader)
+            }
+        }
+    }
+    // <-- AM (A_A_ADAPTS_ON_EVERY_SURFACE)
+    private var timelinePartSerial = 0
+
+    private fun tailFor(animeId: Long, player: ScrollerPlayer): TimelineTail =
+        timelineTails.getOrPut(animeId) {
+            TimelineTail(
+                property = { player.player.mpv.getPropertyDouble(it) },
+                command = { player.player.mpv.command(*it.toTypedArray()) },
+                positionSeconds = { player.positionSeconds.toDouble() },
+                scope = scope,
+                client = context.appGraph.networkHelper.client,
+                parIndex = RenditionTimeline.SINGLE_PAR,
+            )
+        }
+
+    /**
+     * Registers one part of [animeId]'s timeline and returns its url.
+     *
+     * An owner of its own, because an owner holds one registration at a time
+     * and replaces it on the next: registering a new rendition under the card's
+     * own owner would drop the mapping mpv is still reading the playing part
+     * through.
+     */
+    private fun timelinePartUrl(animeId: Long, playable: ClipVideoResolver.Result.Playable): String {
+        val owner = "${proxyOwner(animeId)}-t${++timelinePartSerial}"
+        timelineOwners.getOrPut(animeId) { mutableSetOf() }.add(owner)
+        return ClipVideoResolver.cacheableUrl(
+            context = context,
+            retainMaxBytes = playerPreferences.retainRecentEpisodeMediaMaxBytes.get(),
+            animeId = animeId,
+            playable = playable,
+            owner = owner,
+        )
+    }
+
+    /**
+     * The `edl://` url to load [videoUrl] as a timeline, or null to load it as
+     * the single file it has always been.
+     *
+     * Null for everything a switch cannot happen on: a card with one rendition,
+     * a card whose media the listing stated, a local url, and a pair - a pair's
+     * audio is a second instance rather than a stream of this file, so the par
+     * that would be replaced is not the one carrying its sound.
+     *
+     * The decoder is sized for the tallest rendition the card could reach
+     * before anything is loaded. MediaCodec allocates its output buffers at
+     * configure time, so one sized for the rendition that happens to be first
+     * cannot take a larger one later, and the switch that was supposed to be
+     * free stalls instead.
+     */
+    private fun beginTimeline(
+        animeId: Long,
+        player: ScrollerPlayer,
+        playable: ClipVideoResolver.Result.Playable,
+        videoUrl: String,
+        audioUrl: String?,
+    ): String? {
+        val tail = tailFor(animeId, player)
+        tail.reset()
+        // vd-lavc-o is global to the instance and sticks across loads, so a
+        // card that follows a timeline card in this slot would otherwise
+        // inherit its bounds.
+        player.player.mpv.setPropertyString("vd-lavc-o", "")
+
+        if (audioUrl != null) return null
+        if (!videoUrl.startsWith("http")) return null
+        val heights = playable.hosterStates
+            .filterIsInstance<HosterState.Ready>()
+            .flatMap { it.videoList }
+            .filter { it.videoUrl.startsWith("http") }
+            .mapNotNull { RenditionTimeline.heightOf(it.videoTitle, it.resolution) }
+        if (heights.size < 2) return null
+
+        val edl = RenditionTimeline.onePartEdl(videoUrl) ?: return null
+        RenditionTimeline.maxFrameSize(heights)?.let { (width, height) ->
+            player.player.mpv.setPropertyString("vd-lavc-o", "max_width=$width,max_height=$height")
+        }
+        tail.begin(videoUrl)
+        // AM (A_A_ADAPTS_ON_EVERY_SURFACE): a fresh pricing for a fresh
+        // timeline - the candidates of the card this slot was playing are not
+        // this card's, and their content keys would price against its rate.
+        adaptiveIndexed.remove(animeId)
+        adaptiveFor(animeId, tail).reset()
+        logcat(LogPriority.INFO) {
+            "ScrollerTimeline: $animeId over ${heights.size} renditions, " +
+                "decoder bounds ${RenditionTimeline.maxFrameSize(heights)}"
+        }
+        return edl
+    }
+    // <-- AM (SCROLLER_TIMELINE)
+
+    // AM (SCROLLER_QUALITY) -->
+    /**
+     * What each card holding an instance is playing, renditions included.
+     *
+     * A state map because the quality sheet reads it: a switch has to redraw
+     * the row that is ticked. Dropped with the card's instance, which is what
+     * makes a pick last exactly as long as it does in the player - the length
+     * of this playback and no longer.
+     */
+    val playables = mutableStateMapOf<Long, ClipVideoResolver.Result.Playable>()
+
+    /** The renditions [animeId] can be switched between, empty where it cannot. */
+    fun qualitiesFor(animeId: Long): List<HosterState> =
+        playables[animeId]?.hosterStates.orEmpty()
+
+    /** Where the playing rendition sits in [qualitiesFor]. */
+    fun selectedQuality(animeId: Long): Pair<Int, Int> =
+        playables[animeId]?.let { it.hosterIndex to it.videoIndex } ?: (-1 to -1)
+
+    /**
+     * Plays [animeId] at another of its renditions, from where it is now.
+     *
+     * The same operation the player's quality sheet performs, done the way
+     * this surface loads anything: resolve the rendition's url, register it
+     * under its own content key, and reload the clip at the position it had
+     * reached. The registration is re-made rather than released first - an
+     * owner holds one at a time and replaces it - so there is no instant where
+     * the card's url maps to nothing.
+     *
+     * Silent where the rendition cannot be resolved: the card goes on playing
+     * what it was playing, which is better than a card that stops because a
+     * quality nobody has to have did not come back.
+     */
+    fun setQuality(
+        animeId: Long,
+        hosterIndex: Int,
+        videoIndex: Int,
+        // AM (A_A_ADAPTS_ON_EVERY_SURFACE): where the boundary goes, for a
+        // switch the connection was priced for. A viewer's own pick has no
+        // lead to honour and takes the tail's own minimum, as it always did.
+        leadSeconds: Double? = null,
+    ) {
+        val lead = leadSeconds ?: TimelineTail.MIN_LEAD_SECONDS
+        val playable = playables[animeId] ?: return
+        if (playable.hosterIndex == hosterIndex && playable.videoIndex == videoIndex) return
+        val source = watchedCards[animeId]?.second ?: return
+        val player = pool.get(animeId) ?: return
+
+        scope.launch {
+            val switched = resolver.switched(playable, source, hosterIndex, videoIndex) ?: return@launch
+            // The card may have been handed its instance away while that
+            // resolved, in which case this would load into someone else's.
+            if (pool.get(animeId) !== player) return@launch
+
+            playables[animeId] = switched
+
+            // AM (SCROLLER_TIMELINE): the player's handover, on a card. The
+            // reload below is the fallback it has there too - a card with one
+            // par carrying a pair's video, or a load that never became a
+            // timeline.
+            val tail = timelineTails[animeId]
+            val partUrl = timelinePartUrl(animeId, switched)
+            if (tail != null && tail.isActive && tail.replace(partUrl, lead)) {
+                applyPlayState()
+                return@launch
+            }
+
+            val resumeAt = player.positionSeconds.toDouble().takeIf { it > 0.0 }
+            player.reloadAt(
+                key = animeId,
+                url = partUrl,
+                // AM (A_PAIRS_AUDIO_IS_CACHED_TOO)
+                audioUrl = cacheableAudioUrl(animeId, switched),
+                httpHeaderFields = switched.httpHeaderFields,
+                resumeAt = resumeAt,
+            )
+            applyPlayState()
+        }
+    }
+    // <-- AM (SCROLLER_QUALITY)
     // <-- AM (THE_FEED_RELEASES_BY_OWNER)
 
     internal fun pauseAll() = pool.forEach { _, player -> player.pause() }
@@ -1431,6 +1943,15 @@ class ScrollerPlaybackState internal constructor(
         // <-- AM (SCROLLER_MARKS_SEEN)
         // <-- AM (SCROLLER_WRITES_WATCH_PROGRESS)
         progressJob?.cancel()
+        // AM (A_A_ADAPTS_ON_EVERY_SURFACE)
+        adaptiveJob?.cancel()
+        // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY)
+        progressTarget = null
+        // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE): released with the instances it
+        // follows - nothing is playing once they are gone.
+        awakeJob?.cancel()
+        awakeJob = null
+        isPlayingClip = false
         // AM (BROWSE_SCROLLER_CONTROLS)
         controlsPollJob?.cancel()
         scope.cancel()
@@ -1515,6 +2036,9 @@ fun rememberScrollerPlayback(
                     context = context,
                     playerPreferences = graph.playerPreferences,
                     gesturePreferences = graph.gesturePreferences,
+                    // AM (SCROLLER_MORE)
+                    advancedPreferences = graph.advancedPlayerPreferences,
+                    audioPreferences = graph.audioPreferences,
                     controlBindingPreferences = graph.controlBindingPreferences,
                     videoOutput = videoOutput,
                     // AM (ENTRY_SCROLLER)

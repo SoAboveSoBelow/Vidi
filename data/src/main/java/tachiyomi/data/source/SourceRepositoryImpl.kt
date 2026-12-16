@@ -79,6 +79,8 @@ class SourceRepositoryImpl(
         listingKey: String?,
         skipCovered: () -> Boolean,
         coveredFraction: () -> Float,
+        currentEntry: () -> Long?,
+        noteViewedAtLoad: (Set<Long>) -> Unit,
     ): SourcePagingSource {
         return SourceSearchPagingSource(
             sourceManager.getOrStub(sourceId),
@@ -90,6 +92,8 @@ class SourceRepositoryImpl(
             listingKey,
             skipCovered,
             coveredFraction,
+            currentEntry,
+            noteViewedAtLoad,
         )
     }
 
@@ -98,6 +102,8 @@ class SourceRepositoryImpl(
         listingKey: String?,
         skipCovered: () -> Boolean,
         coveredFraction: () -> Float,
+        currentEntry: () -> Long?,
+        noteViewedAtLoad: (Set<Long>) -> Unit,
     ): SourcePagingSource {
         return SourcePopularPagingSource(
             sourceManager.getOrStub(sourceId),
@@ -107,6 +113,8 @@ class SourceRepositoryImpl(
             listingKey,
             skipCovered,
             coveredFraction,
+            currentEntry,
+            noteViewedAtLoad,
         )
     }
 
@@ -115,6 +123,8 @@ class SourceRepositoryImpl(
         listingKey: String?,
         skipCovered: () -> Boolean,
         coveredFraction: () -> Float,
+        currentEntry: () -> Long?,
+        noteViewedAtLoad: (Set<Long>) -> Unit,
     ): SourcePagingSource {
         return SourceLatestPagingSource(
             sourceManager.getOrStub(sourceId),
@@ -124,6 +134,8 @@ class SourceRepositoryImpl(
             listingKey,
             skipCovered,
             coveredFraction,
+            currentEntry,
+            noteViewedAtLoad,
         )
     }
 }

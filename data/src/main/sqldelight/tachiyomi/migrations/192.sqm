@@ -1,0 +1,17 @@
+-- AM (A_DRIFT_IS_A_COUNT_NOT_A_CORRECTION): see SourceCoverageSequence.
+--
+-- Entries removed from inside a sequence since it was recorded, as a COUNT.
+-- A tail landing early says how many went missing and nothing about where, so
+-- the bitmap's indices are off by that many places from somewhere onwards -
+-- which is a thing to record, not to guess at. The previous build truncated the
+-- bitmap from the end, which is a guess that the removal happened last.
+--
+-- While this is above zero the bitmap is not trusted per page and the
+-- sequence's average is used instead - the behaviour records without a bitmap
+-- already have. The pages a walk does load inside the sequence rewrite their
+-- own bits where they actually sit, and once a walk has rewritten the whole
+-- span the count goes back to zero.
+--
+-- A new migration rather than an edit to 191, which has already run on installs
+-- that took the previous build.
+ALTER TABLE source_sequence ADD COLUMN drift INTEGER NOT NULL DEFAULT 0;

@@ -1423,7 +1423,9 @@ class AnimeViewModel(
                 downloadManager.getQueuedDownloadOrNull(episode.id)
             }
             val downloaded = if (isLocal) {
-                true
+                // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): was a flat true,
+                // which a trashed file passed with everything else.
+                downloadManager.isLocalEpisodeDownloaded(episode.url)
             } else {
                 downloadManager.isEpisodeDownloaded(
                     episode.name,
@@ -1496,11 +1498,18 @@ class AnimeViewModel(
     // AY -->
     private fun List<SeasonAnime>.toAnimeSeasonItems(): List<AnimeSeasonItem> {
         return map { seasonAnime ->
+            val downloadCount = downloadManager.getDownloadCount(seasonAnime.anime)
             AnimeSeasonItem(
                 seasonAnime = seasonAnime,
-                downloadCount = downloadManager.getDownloadCount(seasonAnime.anime).toLong(),
+                downloadCount = downloadCount.toLong(),
                 unseenCount = seasonAnime.unseenCount,
                 isLocal = seasonAnime.anime.isLocal(),
+                // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED)
+                isDownloaded = if (seasonAnime.anime.isLocal()) {
+                    downloadManager.isLocalAnimeDownloaded(seasonAnime.anime.url)
+                } else {
+                    downloadCount > 0
+                },
                 sourceLanguage = sourceManager.getOrStub(seasonAnime.anime.source).lang,
                 showContinueOverlay = false,
             )
@@ -1694,13 +1703,20 @@ class AnimeViewModel(
                 .filter { episode ->
                     applyFilter(anime.downloadedFilter) {
                         val owner = childrenById[episode.animeId] ?: anime
-                        owner.isLocal() || downloadManager.isEpisodeDownloaded(
-                            episode.name,
-                            episode.scanlator,
-                            episode.url,
-                            owner.ogTitle,
-                            owner.source,
-                        )
+                        // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): was
+                        // `owner.isLocal() ||`, which let a trashed local file
+                        // through as downloaded.
+                        if (owner.isLocal()) {
+                            downloadManager.isLocalEpisodeDownloaded(episode.url)
+                        } else {
+                            downloadManager.isEpisodeDownloaded(
+                                episode.name,
+                                episode.scanlator,
+                                episode.url,
+                                owner.ogTitle,
+                                owner.source,
+                            )
+                        }
                     }
                 }
             // AM (EPISODE_SHUFFLE_MERGED_FIX) -->
@@ -4337,7 +4353,6 @@ class AnimeViewModel(
                 isPreordered: Boolean,
             ): Sequence<EpisodeList.Item> {
             // <-- AM (CUSTOM_EPISODE_ORDER)
-                val isLocalAnime = anime.isLocal()
                 val unseenFilter = anime.unseenFilter
                 val downloadedFilter = anime.downloadedFilter
                 val bookmarkedFilter = anime.bookmarkedFilter
@@ -4359,7 +4374,10 @@ class AnimeViewModel(
                     // AY -->
                     .filter { (episode) -> applyFilter(fillermarkedFilter) { episode.fillermark } }
                     // <-- AY
-                    .filter { applyFilter(downloadedFilter) { it.isDownloaded || isLocalAnime } }
+                    // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): isDownloaded
+                    // now answers for a local episode too, trash included, so
+                    // the blanket local override that sat beside it is gone.
+                    .filter { applyFilter(downloadedFilter) { it.isDownloaded } }
                     // AM (MERGED_SOURCES) -->
                     // Merged unions are already in watch order (season -> merge
                     // order -> episode number, descending applied at ingestion
@@ -4406,7 +4424,10 @@ class AnimeViewModel(
                     }
                     .filter { (season) -> applyFilter(bookmarkedFilter) { season.hasBookmarks } }
                     .filter { (season) -> applyFilter(fillermarkedFilter) { season.hasFillermarks } }
-                    .filter { applyFilter(downloadedFilter) { it.downloadCount > 0 || it.seasonAnime.anime.isLocal() } }
+                    // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED): was
+                    // `downloadCount > 0 || isLocal()`, which counted a local
+                    // entry sitting in the trash as downloaded.
+                    .filter { applyFilter(downloadedFilter) { it.isDownloaded } }
                     .sortedWith(compareBy(comparator) { it.seasonAnime })
                     .map {
                         val itemAnime = it.seasonAnime.anime
@@ -4415,6 +4436,8 @@ class AnimeViewModel(
                             downloadCount = if (anime.seasonDownloadedOverlay) it.downloadCount else -1L,
                             unseenCount = if (anime.seasonUnseenOverlay) it.unseenCount else -1L,
                             isLocal = anime.seasonLocalOverlay && it.isLocal,
+                            // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED)
+                            isDownloaded = it.isDownloaded,
                             sourceLanguage = if (anime.seasonLangOverlay) it.sourceLanguage else "",
                             showContinueOverlay =
                             anime.seasonContinueOverlay &&

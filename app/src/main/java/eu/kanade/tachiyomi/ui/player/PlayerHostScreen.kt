@@ -61,6 +61,7 @@ package eu.kanade.tachiyomi.ui.player
 
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.LocalActivity
+import animiru.domain.player.model.ControlSurface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -102,6 +103,8 @@ fun PlayerOverlayHost(
     // AM (CONTROL_BINDINGS): the editor shows the player with nothing playing, so it
     // is the one case where the host renders without a request.
     val layoutEditor by PlayerMediaHolder.layoutEditorFlow.collectAsStateWithLifecycle()
+    // AM (SCROLLER_CONTROLS_SURFACE)
+    val layoutEditorSurface by PlayerMediaHolder.layoutEditorSurfaceFlow.collectAsStateWithLifecycle()
     val currentRequest = request
     if (currentRequest == null && !layoutEditor) {
         // AM (APP_WIDE_ORIENTATION_RESET_FIX) -->
@@ -149,6 +152,8 @@ fun PlayerOverlayHost(
             request = currentRequest,
             // AM (CONTROL_BINDINGS)
             isLayoutEditor = layoutEditor,
+            // AM (SCROLLER_CONTROLS_SURFACE)
+            editorSurface = layoutEditorSurface,
             backPressPriorityKey = backPressPriorityKey,
         )
         // <-- AM (EXTERNAL_PLAYBACK)
@@ -174,6 +179,8 @@ fun PlayerHostScreen(
     // AM (CONTROL_BINDINGS): null request plus this is the editor; null request
     // without it cannot happen, the overlay having already returned.
     isLayoutEditor: Boolean = false,
+    // AM (SCROLLER_CONTROLS_SURFACE)
+    editorSurface: ControlSurface = ControlSurface.Player,
     // AM (PLAYER_BACK_PRIORITY_FIX) -->
     // Forwarded to PlayerScreen unchanged - see PlayerOverlayHost.
     backPressPriorityKey: Any? = null,
@@ -583,6 +590,8 @@ fun PlayerHostScreen(
             viewModel = currentViewModel,
             // AM (CONTROL_BINDINGS)
             isLayoutEditor = isLayoutEditor,
+            // AM (SCROLLER_CONTROLS_SURFACE)
+            editorSurface = editorSurface,
             onBack = {
                 // AM (CONTROL_BINDINGS): the editor is the flag, so leaving it clears
                 // the flag; a real session still ends by clearing its request.

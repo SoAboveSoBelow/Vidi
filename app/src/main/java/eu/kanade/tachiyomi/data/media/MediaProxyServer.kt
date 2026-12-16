@@ -21,6 +21,7 @@ import java.net.Socket
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 // AM (MEDIA_PROXY_SERVER) -->
 /**
@@ -45,6 +46,18 @@ import java.util.concurrent.ConcurrentHashMap
  * caller uses the upstream URL directly, which is exactly today's behaviour.
  */
 object MediaProxyServer {
+
+    /**
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): the frame height a master is narrowed
+     * against, or null for Adaptive, which takes the best variant there is.
+     *
+     * Nothing in this package reaches for a preference, so this is set rather
+     * than read - from the one place that reads the quality preference to pick
+     * a rendition, since a master's variants are that same pick one level down.
+     * Volatile because the narrowing runs on a connection thread.
+     */
+    @Volatile
+    var qualityTargetHeight: Int? = null
 
     private data class Upstream(
         val url: String,
@@ -392,11 +405,18 @@ object MediaProxyServer {
         }
 
         entry.acquire()
+        // AM (A_DOWNLOAD_WAITS_ONLY_FOR_BYTES_PLAYBACK_IS_FETCHING): a player's
+        // request is on record for exactly as long as it is being served.
+        val playerRead = if (upstream.throttled) null else entry.beginPlayerRead(end)
         try {
             var position = start
             val buffer = ByteArray(CHUNK_BYTES)
             var upstreamBody: InputStream? = null
             var upstreamPosition = -1L
+            // AM (MEASURE_SERVED_RATE): the meter's unit is a held socket, so the
+            // transfer is opened and closed wherever the body is, and a stretch
+            // served out of the cache counts as neither bytes nor busy time.
+            var transfer: Throttle.Transfer? = null
 
             try {
                 while (position <= end) {
@@ -406,6 +426,8 @@ object MediaProxyServer {
                         // holding - it is pointed at bytes we no longer need.
                         upstreamBody?.close()
                         upstreamBody = null
+                        transfer?.close()
+                        transfer = null
                         val want = minOf(cached, (end - position + 1), CHUNK_BYTES.toLong()).toInt()
                         val read = entry.read(position, buffer, want)
                         if (read <= 0) break
@@ -419,34 +441,26 @@ object MediaProxyServer {
                     //
                     // Throttling was the wrong shape for this: ranking a download
                     // below playback still had both of them pulling the same bytes
-                    // over one connection, just at different speeds. While playback
-                    // is fetching from the network for this entry, the download
-                    // reads nothing from the network at all - it takes what is
-                    // already on disk and waits for the rest, following behind at
-                    // whatever pace playback sets.
+                    // over one connection, just at different speeds. A byte an open
+                    // player request is fetching towards is left to that request:
+                    // the download reads what is on disk and waits for the rest,
+                    // following behind at whatever pace playback sets.
                     //
-                    // No timeout, and none needed. A wait here is never a wait on
-                    // something that might not happen: whatever playback leaves
-                    // unfetched - a region it skipped, a gap it would only revisit
-                    // if the user seeks back - stops being anyone's guess the
-                    // moment playback stops. The download takes the entry then and
-                    // fills the holes. The work is deferred, not dropped, so there
-                    // is nothing for a clock to rescue.
+                    // A byte no player request will deliver is the download's own
+                    // to fetch - the head, a region playback skipped, the tail
+                    // ffmpeg reads for the index or at the end of a remux. Waiting
+                    // on those while playback fetched something else could hold a
+                    // download at 100% for as long as playback ran: see
+                    // MediaCache.Entry.playbackWillDeliver.
                     //
-                    // What made earlier versions need an escape hatch was trying to
-                    // decide, while playback was still running, whether it would
-                    // ever produce a given byte. That question has no answer -
-                    // it depends on what the user does next - and both attempts at
-                    // it (a position comparison, then a timer) were wrong in the
-                    // cases they could not see. Waiting for playback to finish
-                    // answers it by not asking.
-                    //
-                    // Liveness comes from FOLLOW_WINDOW alone: a session that ends,
-                    // crashes or pauses stops registering fetches, and the download
-                    // proceeds within that window regardless of how it ended.
-                    if (upstream.throttled && entry.playbackIsFetching(FOLLOW_WINDOW_NANOS)) {
+                    // Liveness comes from FOLLOW_WINDOW alone: a request that ends
+                    // is dropped from the entry, and one that stops pulling stops
+                    // counting within that window, however it stopped.
+                    if (upstream.throttled && entry.playbackWillDeliver(position, FOLLOW_WINDOW_NANOS)) {
                         upstreamBody?.close()
                         upstreamBody = null
+                        transfer?.close()
+                        transfer = null
                         Thread.sleep(FOLLOW_POLL_MS)
                         continue
                     }
@@ -454,19 +468,23 @@ object MediaProxyServer {
 
                     if (upstreamBody == null || upstreamPosition != position) {
                         upstreamBody?.close()
+                        transfer?.close()
                         upstreamBody = openUpstream(upstream, httpClient, position, end)
+                        // Not capacity evidence: this body is feeding a reader and
+                        // moves at that reader's pace, not the link's.
+                        transfer = Throttle.begin(upstream.url, capacity = false)
                         upstreamPosition = position
                     }
 
                     val read = upstreamBody?.read(buffer) ?: -1
                     if (read == -1) break
                     if (upstream.throttled) Throttle.acquire(read)
-                    Throttle.record(read)
+                    transfer?.note(read)
                     // AM (PLAYER_LEADS_DOWNLOAD_FOLLOWS) -->
                     // Only playback's own fetches move the marker a download
                     // follows; a download's reads must not make it look like the
                     // leader and stall the real one.
-                    if (!upstream.throttled) entry.notePlayerFetch(position + read)
+                    playerRead?.let { entry.notePlayerFetch(it, position + read) }
                     // <-- AM (PLAYER_LEADS_DOWNLOAD_FOLLOWS)
                     entry.write(position, buffer, read)
                     // AM (EVICT_ON_WRITE): outside entry.write's own lock on
@@ -480,6 +498,7 @@ object MediaProxyServer {
                 }
             } finally {
                 upstreamBody?.close()
+                transfer?.close()
             }
 
             output.flush()
@@ -487,6 +506,7 @@ object MediaProxyServer {
                 throw TruncatedUpstreamException(position - start, length)
             }
         } finally {
+            playerRead?.let { entry.endPlayerRead(it) }
             entry.release()
             // AM (RETAIN_RECENT_EPISODE_MEDIA) -->
             // Write the range map out now the transfer is over, so the bytes just
@@ -609,7 +629,17 @@ object MediaProxyServer {
                 }
             }
             val playlistBody = if (eligible) {
-                val text = body.string()
+                // AM (MEASURE_SERVED_RATE): counted here, where the bytes cross the
+                // network, rather than where the narrowed body is written out - a
+                // manifest that is rewritten is served shorter than it was fetched,
+                // and one replayed from the cache is not fetched at all. Its length
+                // in bytes is its length in characters: a manifest is ASCII.
+                val transfer = Throttle.begin(upstream.url, capacity = false)
+                val text = try {
+                    body.string().also { transfer.note(it.length) }
+                } finally {
+                    transfer.close()
+                }
                 val served = narrowMasterPlaylist(text) ?: text
                 // AM (PRELOAD_PLAYLISTS): keep what was served, not what was
                 // fetched, so a replay is handed the same narrowed master.
@@ -661,7 +691,6 @@ object MediaProxyServer {
             // check below does not apply either - the length served is this
             // body's own, not the upstream's.
             if (playlistBody != null) {
-                Throttle.record(playlistBody.size)
                 output.write(playlistBody)
                 output.flush()
                 return
@@ -670,15 +699,22 @@ object MediaProxyServer {
 
             var written = 0L
             val buffer = ByteArray(CHUNK_BYTES)
-            body.byteStream().use { stream ->
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read == -1) break
-                    if (upstream.throttled) Throttle.acquire(read)
-                    Throttle.record(read)
-                    output.write(buffer, 0, read)
-                    written += read
+            // Not capacity evidence: written straight through to whoever asked
+            // for it, so its rate is their reading pace.
+            val transfer = Throttle.begin(upstream.url, capacity = false)
+            try {
+                body.byteStream().use { stream ->
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read == -1) break
+                        if (upstream.throttled) Throttle.acquire(read)
+                        transfer.note(read)
+                        output.write(buffer, 0, read)
+                        written += read
+                    }
                 }
+            } finally {
+                transfer.close()
             }
             output.flush()
 
@@ -922,24 +958,31 @@ object MediaProxyServer {
             if (length != null) entry.totalLength = length
             var offset = 0L
             val buffer = ByteArray(CHUNK_BYTES)
-            response.body.byteStream().use { stream ->
-                while (true) {
-                    if (key !in warmingKeys) return@use offset
-                    // Starving mid-warm means the active video lost the race for
-                    // bandwidth. Stop outright rather than carry on at the
-                    // throttle's floor; what has landed stays cached.
-                    if (PlayerMediaHolder.playbackStarved.value) return@use offset
-                    val read = stream.read(buffer)
-                    if (read == -1) break
-                    // Yields bandwidth the same way a download does - a warm is
-                    // the lowest-priority fetcher in the system, and the rate
-                    // limiter already ranks it below a starving player.
-                    Throttle.acquire(read)
-                    Throttle.record(read)
-                    entry.write(offset, buffer, read)
-                    offset += read
-                    if (offset > WARM_SEGMENT_MAX_BYTES) return@use offset
+            // Races the link, but under the limiter, so what it would report is
+            // this server's own cap rather than the source's.
+            val transfer = Throttle.begin(url, capacity = false)
+            try {
+                response.body.byteStream().use { stream ->
+                    while (true) {
+                        if (key !in warmingKeys) return@use offset
+                        // Starving mid-warm means the active video lost the race for
+                        // bandwidth. Stop outright rather than carry on at the
+                        // throttle's floor; what has landed stays cached.
+                        if (PlayerMediaHolder.playbackStarved.value) return@use offset
+                        val read = stream.read(buffer)
+                        if (read == -1) break
+                        // Yields bandwidth the same way a download does - a warm is
+                        // the lowest-priority fetcher in the system, and the rate
+                        // limiter already ranks it below a starving player.
+                        Throttle.acquire(read)
+                        transfer.note(read)
+                        entry.write(offset, buffer, read)
+                        offset += read
+                        if (offset > WARM_SEGMENT_MAX_BYTES) return@use offset
+                    }
                 }
+            } finally {
+                transfer.close()
             }
             if (length == null) entry.totalLength = offset
             offset
@@ -996,41 +1039,255 @@ object MediaProxyServer {
         url: String,
         headers: Headers,
         httpClient: OkHttpClient,
+    ): Long = streamRangeInto(
+        entry = entry,
+        url = url,
+        headers = headers,
+        httpClient = httpClient,
+        from = 0L,
+        to = WARM_FILE_HEAD_BYTES - 1,
+        keepGoing = { key in warmingKeys },
+        forPlayback = false,
+    )
+
+    /**
+     * Fetches [from]..[to] of [url] into [entry], returning the bytes written.
+     *
+     * [keepGoing] is how the caller stands the fetch down: it is asked before
+     * every chunk and the loop stops the moment it answers false.
+     *
+     * [forPlayback] says whether these bytes are for something being watched
+     * now. A speculative warm yields to playback - it stops on starvation and
+     * goes through the rate limiter - and neither of those is right for bytes
+     * the playhead is about to reach: stopping on starvation would stand down
+     * at the exact moment the fetch is most needed, and the limiter exists to
+     * rank downloads below playback, not to slow playback down.
+     */
+    private fun streamRangeInto(
+        entry: MediaCache.Entry,
+        url: String,
+        headers: Headers,
+        httpClient: OkHttpClient,
+        from: Long,
+        to: Long,
+        keepGoing: () -> Boolean,
+        forPlayback: Boolean,
     ): Long = runCatching {
         val client = warmClientFrom(httpClient)
         val request = Request.Builder()
             .url(url)
             .headers(headers)
-            .header("Range", "bytes=0-${WARM_FILE_HEAD_BYTES - 1}")
+            .header("Range", "bytes=$from-$to")
             .build()
         client.newCall(request).execute().use { response ->
             val total = when (response.code) {
                 HTTP_PARTIAL_CONTENT -> response.header("Content-Range")
                     ?.substringAfterLast('/')
                     ?.toLongOrNull()
-                HTTP_OK -> response.header("Content-Length")?.toLongOrNull()
+                HTTP_OK -> if (from == 0L) response.header("Content-Length")?.toLongOrNull() else null
                 else -> return@use 0L
             } ?: return@use 0L
             entry.totalLength = total
-            var offset = 0L
+            val wanted = to - from + 1
+            var written = 0L
             val buffer = ByteArray(CHUNK_BYTES)
-            response.body.byteStream().use { stream ->
-                while (offset < WARM_FILE_HEAD_BYTES) {
-                    if (key !in warmingKeys) return@use offset
-                    if (PlayerMediaHolder.playbackStarved.value) return@use offset
-                    val want = minOf(buffer.size.toLong(), WARM_FILE_HEAD_BYTES - offset).toInt()
-                    val read = stream.read(buffer, 0, want)
-                    if (read == -1) break
-                    Throttle.acquire(read)
-                    Throttle.record(read)
-                    entry.write(offset, buffer, read)
-                    offset += read
+            // The one transfer in this server that is both unthrottled and
+            // racing the link: a bounded range pulled as fast as it will come,
+            // ahead of a reader rather than for one. It is the instrument the
+            // whole capacity estimate rests on. A download takes the same path
+            // but under the limiter, so it is evidence of nothing.
+            val transfer = Throttle.begin(url, capacity = forPlayback)
+            try {
+                response.body.byteStream().use { stream ->
+                    while (written < wanted) {
+                        if (!keepGoing()) return@use written
+                        if (!forPlayback && PlayerMediaHolder.playbackStarved.value) return@use written
+                        val want = minOf(buffer.size.toLong(), wanted - written).toInt()
+                        val read = stream.read(buffer, 0, want)
+                        if (read == -1) break
+                        // AM (MEASURE_SERVED_RATE): acquiring is conditional and
+                        // recording is not. Both sat inside this branch, which left
+                        // the ahead-fetch - the largest single mover of bytes in
+                        // this server - out of the measurement entirely.
+                        if (!forPlayback) Throttle.acquire(read)
+                        transfer.note(read)
+                        entry.write(from + written, buffer, read)
+                        written += read
+                    }
                 }
+            } finally {
+                transfer.close()
             }
-            offset
+            written
         }
     }.getOrDefault(0L)
     // <-- AM (PRELOAD_PROGRESSIVE_FILES)
+
+    // AM (ADAPTIVE_TIMELINE) -->
+    /**
+     * The ahead-fetch running for each piece of content, and how far it goes.
+     *
+     * A generation per content key rather than one global token: while a
+     * rendition change is pending, two renditions legitimately need fetching at
+     * once - the one being read now, up to the switch point, and the one taking
+     * over after it. One token meant the second request stood the first one
+     * down, which is how the rendition actually on screen lost its buffer.
+     *
+     * Deliberately not [warmingKeys] either: that set is cleared whenever
+     * something new starts playing and an entry leaves it the moment a real
+     * request arrives for it, both right for a speculative warm and wrong here.
+     * An ahead-fetch is for the file being played, so a request arriving for it
+     * is the normal case, not a signal to stand down.
+     */
+    private val aheadRuns = ConcurrentHashMap<String, Long>()
+    private val aheadSerial = AtomicLong()
+
+    /**
+     * Fetches [from]..[to] of whatever [proxyUrl] serves into the cache, so it
+     * is on local storage before anything asks for it.
+     *
+     * This is the piece a rendition change needs. mpv opens the incoming part
+     * and seeks it to the switch point, but it does not read from it until the
+     * switch actually happens - so without this, the first bytes of the new
+     * rendition are fetched over the network at the instant of the handover,
+     * which is the one moment there is no slack for it. Fetching them here
+     * means the handover reads from disk. It is also what holds the depth once
+     * mpv's own cache is kept short enough for a switch to land soon.
+     *
+     * Only the bytes not already held are fetched, so re-asking for an
+     * overlapping range costs nothing, and an ask made while a fetch for the
+     * same content is still running is dropped rather than restarting it - the
+     * playhead moves continuously, so extending the target every couple of
+     * seconds would tear down and re-establish the request forever and never
+     * finish one. The next ask after it completes extends the buffer instead.
+     * Returns immediately; the fetch runs on this server's own scope.
+     */
+    fun fetchAhead(proxyUrl: String, from: Long, to: Long) {
+        val key = registrationKeyOf(proxyUrl) ?: return
+        val upstream = upstreams[key] ?: return
+        val cacheKey = upstream.cacheKey ?: return
+        val cache = mediaCache ?: return
+        val httpClient = baseClient ?: client ?: return
+        if (to < from) return
+
+        val entry = cache.entryFor(cacheKey)
+        val limit = entry.totalLength?.let { minOf(to, it - 1) } ?: to
+        if (limit < from) return
+
+        // A fetch already running for this content is doing this job.
+        if (aheadRuns.containsKey(cacheKey)) return
+
+        val generation = aheadSerial.incrementAndGet()
+        aheadRuns[cacheKey] = generation
+
+        scope.launch {
+            try {
+                // Past whatever is already held from the start of the range,
+                // which on a re-ask is usually all of it. One request for the
+                // remainder rather than a walk looking for holes: a hole
+                // further in gets rewritten with the same bytes, which costs
+                // bandwidth but cannot produce a wrong file, and holes do not
+                // arise in the first place for a range nothing has read yet.
+                val start = from + entry.availableAt(from)
+                if (start > limit) {
+                    logcat(LogPriority.INFO) {
+                        "AdaptiveTimeline: $from-$limit already held for $cacheKey"
+                    }
+                    return@launch
+                }
+                val fetched = streamRangeInto(
+                    entry = entry,
+                    url = upstream.url,
+                    headers = upstream.headers,
+                    httpClient = httpClient,
+                    from = start,
+                    to = limit,
+                    keepGoing = { aheadRuns[cacheKey] == generation },
+                    forPlayback = true,
+                )
+                logcat(LogPriority.INFO) {
+                    "AdaptiveTimeline: fetched ahead $fetched of ${limit - start + 1} bytes " +
+                        "at $start for $cacheKey"
+                }
+            } finally {
+                aheadRuns.remove(cacheKey, generation)
+            }
+        }
+    }
+
+    /** Stands down every ahead-fetch, for a player that is going away. */
+    fun cancelFetchAhead() {
+        aheadRuns.clear()
+    }
+
+    // AM (ADAPTIVE_QUALITY) -->
+    /**
+     * Contiguous bytes of [proxyUrl]'s content already on local storage from
+     * [offset] onwards, which is zero when [offset] itself is not held.
+     *
+     * The same question [fetchAhead] asks itself before fetching anything, asked
+     * from outside: this is where the depth actually is now that mpv holds only
+     * enough to switch inside, so this and not `demuxer-cache-time` is what any
+     * rule about how much buffer there is has to read.
+     */
+    fun heldBytesFrom(proxyUrl: String, offset: Long): Long {
+        val key = registrationKeyOf(proxyUrl) ?: return 0L
+        val cacheKey = upstreams[key]?.cacheKey ?: return 0L
+        val cache = mediaCache ?: return 0L
+        if (offset < 0) return 0L
+        return cache.entryFor(cacheKey).availableAt(offset)
+    }
+    // <-- AM (ADAPTIVE_QUALITY)
+
+    /**
+     * What [proxyUrl] identifies as content, rather than as a registration.
+     *
+     * Two loopback URLs for the same episode at the same quality share this,
+     * which is what lets anything derived from the file - an index of its
+     * sample tables, say - survive the registration being replaced.
+     */
+    fun contentKeyOf(proxyUrl: String): String? =
+        registrationKeyOf(proxyUrl)?.let { upstreams[it]?.cacheKey }
+
+    // AM (MEASURE_SERVED_RATE) -->
+    /**
+     * What the source behind [proxyUrl] has been serving per connection, with
+     * [connections] of them open, in bytes per second - or null when no recent
+     * transfer says.
+     *
+     * [connections] is how many this server expects to be holding against that
+     * source at the moment the bytes are wanted. Throttling is usually a
+     * per-connection cap, so the number this answers with is only meaningful
+     * alongside the count it was asked about.
+     *
+     * [maxAgeNanos] is how old an estimate the caller will accept. There is no
+     * one right answer to that: see the overload it forwards to.
+     *
+     * Keyed by host rather than by registration, which is what the per-connection
+     * cap is a property of. Per registration the answer would be absent for
+     * precisely the rendition a switch is aimed at - a different registration, with
+     * no transfer of its own yet - and absent means no switch, so the feature would
+     * never fire. Renditions of one episode come off one host in the ordinary case;
+     * when they do not, the incoming host has no samples and it fails closed, which
+     * is the right answer rather than a missing one.
+     *
+     * Null is the only safe-to-ignore reading. Every caller must treat it as "do
+     * not act", not as zero and not as slow: the rate is not ours to guarantee, so
+     * an unknown one is a replacement that does not happen.
+     */
+    fun servedBytesPerSecond(proxyUrl: String, connections: Int, maxAgeNanos: Long): Long? {
+        val key = registrationKeyOf(proxyUrl) ?: return null
+        val host = upstreams[key]?.url?.toHttpUrlOrNull()?.host ?: return null
+        return Throttle.servedBytesPerSecond(host, connections, maxAgeNanos)
+    }
+    // <-- AM (MEASURE_SERVED_RATE)
+
+    /** The registration key out of a loopback URL this server handed out. */
+    private fun registrationKeyOf(proxyUrl: String): String? {
+        val path = proxyUrl.toHttpUrlOrNull()?.pathSegments ?: return null
+        return if (path.size >= 2 && path[0] == "media") path[1] else null
+    }
+    // <-- AM (ADAPTIVE_TIMELINE)
 
     /**
      * Blocks until the active session's buffer is comfortably ahead, or gives
@@ -1079,7 +1336,14 @@ object MediaProxyServer {
         httpClient.newCall(Request.Builder().url(url).headers(headers).build()).execute().use { response ->
             if (!response.isSuccessful) return@use null
             val type = response.header("Content-Type")
-            val text = response.body.string()
+            // AM (MEASURE_SERVED_RATE): a speculative warm, so limiter-ranked, but
+            // the bytes crossed the network and are counted like any others.
+            val transfer = Throttle.begin(url, capacity = false)
+            val text = try {
+                response.body.string().also { transfer.note(it.length) }
+            } finally {
+                transfer.close()
+            }
             if (text.length > PLAYLIST_MAX_CHARS) null else text to type
         }
     }.getOrNull()
@@ -1106,8 +1370,12 @@ object MediaProxyServer {
                 append("Connection: close\r\n\r\n")
             }.toByteArray(),
         )
+        // AM (MEASURE_SERVED_RATE): nothing is recorded here. This manifest is
+        // already in memory and is being written to a loopback socket, so counting
+        // it was counting bytes that never crossed the network - and against a
+        // transferring-time denominator it is worse than noise, because it adds
+        // bytes to a window that may have no busy time to divide them by at all.
         if (!method.equals("HEAD", ignoreCase = true)) {
-            Throttle.record(body.size)
             output.write(body)
         }
         output.flush()
@@ -1168,28 +1436,40 @@ object MediaProxyServer {
         }
 
         val lines = trimmed.lines()
-        var bestTag = -1
-        var bestBandwidth = -1L
-        var variants = 0
-        for (i in lines.indices) {
-            if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue
-            if (uriLineAfter(lines, i) == -1) continue
-            variants++
-            val bandwidth = bandwidthOf(lines[i])
-            if (bandwidth > bestBandwidth) {
-                bestBandwidth = bandwidth
-                bestTag = i
-            }
+        val variantTags = lines.indices.filter {
+            lines[it].startsWith("#EXT-X-STREAM-INF") && uriLineAfter(lines, it) != -1
         }
         // One variant is already the narrow case, and a master whose entries
         // have no uri line is malformed - pass both through untouched rather
         // than rebuilding them from a parse that clearly did not understand it.
-        if (variants < 2 || bestTag == -1) {
+        if (variantTags.size < 2) {
             logcat(LogPriority.INFO) {
-                "HLS_SERVE_ONE_VARIANT $variants usable variants, serving unchanged"
+                "HLS_SERVE_ONE_VARIANT ${variantTags.size} usable variants, serving unchanged"
             }
             return null
         }
+
+        // AM (A_A_ONE_RULE_FOR_WHICH_ONE) -->
+        // Which variant to keep is the quality question, so it is asked the way
+        // the quality question is asked everywhere else. It used to be answered
+        // here with the highest BANDWIDTH, unconditionally: a target of 720p got
+        // the 4K variant anyway, and a master was the one place a quality
+        // preference did not reach.
+        //
+        // RESOLUTION is read where a variant declares it, which is what a fixed
+        // target is matched against. A master that declares none falls back to
+        // the bandwidth order, and that is the same fallback the quality sheet
+        // uses, not a rule of its own.
+        val pick = RenditionTimeline.pickForTarget(
+            items = variantTags,
+            label = { "" },
+            resolution = { resolutionOf(lines[it]) },
+            bitrate = { bandwidthOf(lines[it]).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() },
+            targetHeight = qualityTargetHeight,
+        ) ?: return null
+        val bestTag = variantTags[pick]
+        val bestBandwidth = bandwidthOf(lines[bestTag])
+        // <-- AM (A_A_ONE_RULE_FOR_WHICH_ONE)
         val bestUri = uriLineAfter(lines, bestTag)
 
         val kept = StringBuilder()
@@ -1212,10 +1492,19 @@ object MediaProxyServer {
             }
         }
         logcat(LogPriority.INFO) {
-            "HLS_SERVE_ONE_VARIANT serving 1 of $variants variants (bandwidth $bestBandwidth)"
+            "HLS_SERVE_ONE_VARIANT serving 1 of ${variantTags.size} variants " +
+                "(bandwidth $bestBandwidth, height ${resolutionOf(lines[bestTag])}, " +
+                "target $qualityTargetHeight)"
         }
         return kept.toString()
     }
+
+    /**
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): the frame height a variant declares, from
+     * `RESOLUTION=1920x1080`, or null where it declares none.
+     */
+    private fun resolutionOf(tag: String): Int? =
+        RESOLUTION_ATTRIBUTE.find(tag)?.groupValues?.getOrNull(2)?.toIntOrNull()
 
     /** The index of the uri line belonging to the stream tag at [tag], or -1. */
     private fun uriLineAfter(lines: List<String>, tag: Int): Int {
@@ -1226,6 +1515,12 @@ object MediaProxyServer {
         }
         return -1
     }
+
+    /**
+     * AM (A_A_ONE_RULE_FOR_WHICH_ONE): `RESOLUTION=<width>x<height>`, whose
+     * second number is the height - the one a fixed quality target names.
+     */
+    private val RESOLUTION_ATTRIBUTE = Regex("RESOLUTION\\s*=\\s*(\\d{2,5})[xX](\\d{2,5})")
 
     /** BANDWIDTH from a stream tag; AVERAGE-BANDWIDTH is deliberately ignored. */
     private fun bandwidthOf(tag: String): Long {
@@ -1279,7 +1574,8 @@ object MediaProxyServer {
     }
 
     /**
-     * Rate limiter shared by every connection this server is serving.
+     * Rate limiter shared by every connection this server is serving, and the
+     * meter the rest of the app asks what the network is actually delivering.
      *
      * The limit is re-read on every chunk rather than fixed when a transfer starts,
      * which is the entire point of owning the fetch: the cap appears when playback
@@ -1288,55 +1584,370 @@ object MediaProxyServer {
      * An absolute byte rate, not a multiple of the media's own bitrate: the thing
      * being protected is the connection, and a high-bitrate file would otherwise be
      * allowed to draw proportionally more of it.
-     */
-    /**
-     * Shares measured bandwidth between downloads and playback.
      *
-     * The earlier version handed downloads a fixed 1.5 MB/s while anything was
-     * streaming, and 64 KB/s while it was starving. Both numbers were guesses, and
-     * a fixed number is wrong in both directions at once: it throttles a download
-     * pointlessly on a fast link where playback has bandwidth to spare, and still
-     * lets it take too much on a slow one where playback is drowning.
+     * What it allocates from is what the connection has actually been delivering -
+     * every byte through this server, whichever consumer pulled it - and what
+     * decides the share is how full the player's own read-ahead buffer is. A stream
+     * the link comfortably outruns (watching 720p on a connection good for 4K)
+     * keeps its buffer pegged full, so the download is not capped at all; that is
+     * the independence a download deserves when nothing is competing. A buffer that
+     * is falling behind hands the download a proportionally smaller slice, and one
+     * that has run dry leaves it only a trickle.
      *
-     * What it allocates from now is what the connection has actually been
-     * delivering - every byte through this server over the last ten seconds,
-     * whichever consumer pulled it - and what decides the share is how full the
-     * player's own read-ahead buffer is. A stream the link comfortably outruns
-     * (watching 720p on a connection good for 4K) keeps its buffer pegged full, so
-     * the download is not capped at all; that is the independence a download
-     * deserves when nothing is competing. A buffer that is falling behind hands the
-     * download a proportionally smaller slice, and one that has run dry leaves it
-     * only a trickle.
+     * AM (MEASURE_SERVED_RATE): three things were wrong with how that rate was
+     * measured, and each of them made it unusable as the input to a switching
+     * decision rather than merely imprecise.
+     *
+     * The ahead-fetch - most of the bytes this server moves - was not counted at
+     * all, because [streamRangeInto] had its record call inside the same branch as
+     * the limiter. Acquiring is conditional, because the limiter exists to rank a
+     * download below playback. Recording never is: the byte crossed the network
+     * whoever pulled it.
+     *
+     * The rate divided by the window length instead of by the time spent
+     * transferring, so a link that delivered 2 MB in one busy second out of ten
+     * read as 200 KB/s, and an idle link read as zero rather than as unknown. Fed
+     * to a selection rule, that number collapses at exactly the moment the buffer
+     * is healthy enough that nothing is being fetched, and the rule down-switches
+     * on it. The denominator is now the wall time at least one transfer was open,
+     * and the result is null - unknown - when there is too little of it to divide
+     * by, which is a different answer from zero and has to stay different.
+     *
+     * Wall time, and deliberately not time spent inside read(): a reader that takes
+     * bytes in bursts finds them already in the socket buffer and returns
+     * instantly, which would read as an enormous rate.
+     *
+     * And it was one number across every upstream at once. A limiter sharing one
+     * link between a download and a player wants precisely that, so the aggregate
+     * stays for it. A deadline test does not: it needs what this source is serving
+     * now. Throttling is usually a per-connection cap, so the rate is a property of
+     * (source, connection count) - with a rendition change pending there are two
+     * connections to the same source, the fetch-ahead of what is on screen and the
+     * fetch-ahead of what is taking over - and it is held per key as an EWMA, so a
+     * source that begins throttling mid-session shows up within a couple of samples
+     * instead of being averaged away.
+     *
+     * What may teach that estimate is narrower than what it counts, and the
+     * distinction is the whole of [begin]'s `capacity` flag: only a transfer
+     * racing the link is evidence about the link. Everything else - a throttled
+     * download, a read paced by the demuxer behind it - counts towards the
+     * aggregate and the connection count and says nothing about capacity.
      */
     private object Throttle {
         private val lock = Any()
         private var tokens = 0.0
         private var lastRefillNanos = System.nanoTime()
 
+        // AM (MEASURE_SERVED_RATE) -->
+        /** Guards every field below it. */
+        private val meter = Any()
+
         /** Rolling record of bytes served, as (nanoTime, bytes) buckets. */
         private val samples = ArrayDeque<Pair<Long, Long>>()
+        private var windowBytes = 0L
 
-        /** Called for every byte this server fetches, throttled or not. */
-        fun record(bytes: Int) {
+        /**
+         * Closed wall intervals in which at least one transfer was open, as
+         * (from, to). Disjoint by construction: one is opened when the open count
+         * rises from zero and closed when it falls back to zero, so they are
+         * already the union and can be summed.
+         */
+        private val busy = ArrayDeque<Pair<Long, Long>>()
+        private var openCount = 0
+        private var openSinceNanos = 0L
+
+        /** Open transfers per host, which is the connection count of a sample. */
+        private val connections = HashMap<String, Int>()
+
+        private data class RateKey(val host: String, val connections: Int)
+        private class Rate(var bytesPerSecond: Double, var atNanos: Long)
+
+        private val rates = HashMap<RateKey, Rate>()
+
+        /**
+         * Opens a transfer over [url], to be [Transfer.close]d when the socket is
+         * released.
+         *
+         * [capacity] says whether this transfer's own rate is evidence of what
+         * the source will give us. Only a transfer that is trying to go as fast
+         * as it can is, and most of them are not:
+         *
+         * A transfer under this limiter delivers at the limiter's own rate, and
+         * an estimate learned from our own cap would ratchet itself downwards.
+         *
+         * A transfer serving a read, rather than running ahead of one, is paced
+         * by whoever is reading. mpv pulls a few hundred kilobits a second of
+         * audio through a connection it holds open for minutes; measured, that
+         * connection reports a few tens of KB/s, and it reports it continuously
+         * while the fetch-ahead reports its real figure in short bursts every
+         * couple of seconds. The continuous one wins the average, and the
+         * estimate converges on the demuxer's appetite instead of the link's
+         * capacity. That is not a conservative error that can be tolerated: the
+         * number it produces is unrelated to the question being asked of it.
+         *
+         * A transfer that is not capacity evidence still counts towards the
+         * connection count and the aggregate window. Both of those are about the
+         * link as it actually is - every byte in flight competes, whatever
+         * paced it - and only the capacity estimate needs the distinction.
+         */
+        fun begin(url: String, capacity: Boolean): Transfer {
+            val host = url.toHttpUrlOrNull()?.host
             val now = System.nanoTime()
-            synchronized(samples) {
-                samples.addLast(now to bytes.toLong())
-                val cutoff = now - MEASURE_WINDOW_NANOS
-                while (samples.isNotEmpty() && samples.first().first < cutoff) {
-                    samples.removeFirst()
+            synchronized(meter) {
+                if (openCount == 0) openSinceNanos = now
+                openCount++
+                if (host != null) connections[host] = (connections[host] ?: 0) + 1
+            }
+            return Transfer(host, capacity)
+        }
+
+        /** One upstream connection, for as long as this server holds the socket. */
+        class Transfer(
+            private val host: String?,
+            private val capacity: Boolean,
+        ) {
+            private var spanBytes = 0L
+            private var spanFromNanos = 0L
+            private var spanConnections = 0
+            private var spanStarted = false
+
+            /**
+             * True while the open span still begins at this transfer's first
+             * byte, which is what entitles a short transfer to be sampled whole
+             * at [close]. Any restart - a span emitted, or the concurrency
+             * changing under it - makes the open span an interior window of the
+             * transfer instead, and interior windows are what the duration floor
+             * exists to keep out.
+             */
+            private var spanFromFirstByte = false
+            private var closed = false
+
+            /** Records [bytes] that have just arrived over this connection. */
+            fun note(bytes: Int) {
+                if (bytes <= 0 || closed) return
+                val now = System.nanoTime()
+                Throttle.noteBytes(now, bytes.toLong())
+                val source = host ?: return
+                if (!capacity) return
+
+                val open = Throttle.connectionsTo(source)
+                if (!spanStarted) {
+                    spanStarted = true
+                    spanFromFirstByte = true
+                    spanFromNanos = now
+                    spanConnections = open
+                } else if (open != spanConnections) {
+                    // A span whose concurrency changed part-way through describes
+                    // neither count, so it restarts rather than being attributed -
+                    // and a restarted span no longer covers the whole transfer.
+                    spanFromFirstByte = false
+                    spanFromNanos = now
+                    spanBytes = 0L
+                    spanConnections = open
+                }
+                spanBytes += bytes
+
+                // A span is a rate only once it has lasted long enough to be one.
+                // Bytes do not make it honest: on a fast link a byte threshold is
+                // reached inside a single TCP burst, and what gets measured is the
+                // burst rather than what the link sustains - which over-reports,
+                // and over-reporting is the one direction nothing here may err in.
+                // A second is tens of round trips, which is long enough for the
+                // bursts to average out.
+                //
+                // AM (MEASURE_SLOW_SPANS): and duration is the WHOLE of what makes
+                // it honest, so a byte floor on top of it was not a second safeguard
+                // but a hole. A span that has run a second has averaged its bursts
+                // however few bytes arrived in it, and few bytes arriving in a
+                // second is not a measurement to be discarded - it is the
+                // measurement, and the only one that can ever report a link that
+                // has collapsed. Requiring 256 KB as well meant a link doing 20 KB/s
+                // emitted nothing for thirteen seconds, and one doing nothing at all
+                // emitted nothing ever, while the last fast estimate stood - accepted
+                // at any age by AdaptiveQuality.supported, which therefore went on
+                // pricing the playing rendition as affordable throughout exactly the
+                // stall a down-switch exists to answer. media3's meter samples every
+                // transfer whose elapsed time is above zero and weights it by
+                // sqrt(bytes); it has no threshold a slow transfer can fail.
+                val elapsed = now - spanFromNanos
+                if (elapsed >= RATE_SAMPLE_NANOS) {
+                    Throttle.noteRate(source, spanConnections, spanBytes, elapsed, now)
+                    spanFromFirstByte = false
+                    spanFromNanos = now
+                    spanBytes = 0L
+                }
+            }
+
+            fun close() {
+                if (closed) return
+                closed = true
+                val now = System.nanoTime()
+                // A fetch that finished before a span could run its second is
+                // still a rate - over the whole of itself, which is the one window
+                // of it that cannot be a burst, because it carries that fetch's own
+                // slow start. Strictly the whole of itself: [spanFromFirstByte] is
+                // false the moment anything restarts the span, and what is left
+                // then is an interior window wearing a whole transfer's clothes. A
+                // concurrent fetch starting or finishing is enough to do it, and
+                // with two renditions being held ahead at once that happens
+                // constantly - which is how a 300 KB tail arriving in 17ms got
+                // reported as 17 MB/s on a link doing six.
+                val source = host
+                if (source != null && capacity && spanFromFirstByte && spanBytes > 0L) {
+                    val elapsed = now - spanFromNanos
+                    // AM (MEASURE_SLOW_SPANS): two ways to be a whole transfer worth
+                    // dividing into a rate, and a slow one qualifies by the same
+                    // thing a span does. Size with the short floor is the fast case
+                    // the floor was written for - a megabyte landing in 200ms. The
+                    // alternative is for the transfer that took a second or more to
+                    // deliver whatever it delivered: its window starts at its own
+                    // first byte, so there is no backlog in it to mistake for speed,
+                    // and a small range that took that long took that long because
+                    // of the link.
+                    val sizeable = spanBytes >= RATE_SAMPLE_MIN_BYTES && elapsed >= RATE_MIN_SPAN_NANOS
+                    if (sizeable || elapsed >= RATE_SAMPLE_NANOS) {
+                        Throttle.noteRate(source, spanConnections, spanBytes, elapsed, now)
+                    }
+                }
+                Throttle.end(host, now)
+            }
+        }
+
+        private fun noteBytes(now: Long, bytes: Long) {
+            synchronized(meter) {
+                samples.addLast(now to bytes)
+                windowBytes += bytes
+                prune(now)
+            }
+        }
+
+        private fun end(host: String?, now: Long) {
+            synchronized(meter) {
+                if (openCount > 0) openCount--
+                if (openCount == 0) busy.addLast(openSinceNanos to now)
+                if (host != null) {
+                    val left = (connections[host] ?: 1) - 1
+                    if (left <= 0) connections.remove(host) else connections[host] = left
+                }
+                prune(now)
+            }
+        }
+
+        private fun connectionsTo(host: String): Int = synchronized(meter) { connections[host] ?: 0 }
+
+        private fun noteRate(host: String, open: Int, bytes: Long, elapsedNanos: Long, now: Long) {
+            if (elapsedNanos <= 0L || open < 1) return
+            val sample = bytes * NANOS_PER_SECOND / elapsedNanos
+            synchronized(meter) {
+                val key = RateKey(host, open)
+                val existing = rates[key]
+                if (existing == null) {
+                    rates[key] = Rate(sample, now)
+                } else {
+                    // A stale estimate is a starting point, not something to blend
+                    // towards: the link it described may not be the one in front
+                    // of us any more.
+                    val base = if (now - existing.atNanos > RATE_STALE_NANOS) {
+                        sample
+                    } else {
+                        existing.bytesPerSecond
+                    }
+                    existing.bytesPerSecond = RATE_EWMA_ALPHA * sample + (1 - RATE_EWMA_ALPHA) * base
+                    existing.atNanos = now
+                }
+                // Estimates are kept until something displaces them rather than
+                // until they age out, because a caller may ask for the oldest
+                // one there is. Bounded by count instead: one entry per (host,
+                // connection count) seen, and the least recently sampled goes
+                // when a session has reached more sources than that.
+                while (rates.size > MAX_RATE_KEYS) {
+                    val oldest = rates.entries.minByOrNull { it.value.atNanos } ?: break
+                    rates.remove(oldest.key)
                 }
             }
         }
 
-        /** Measured throughput over the window, in bytes per second. */
-        private fun measuredBytesPerSecond(): Long {
+        /**
+         * The per-connection rate [host] has been serving with [want] connections
+         * open, or null if nothing within [maxAgeNanos] says.
+         *
+         * How fresh an estimate has to be is the caller's question, not this
+         * meter's. The two callers want opposite things from the same number: a
+         * test that is about to commit to a handover at a particular instant has
+         * to refuse anything that might have gone stale, while a rule asking
+         * which rendition a connection can carry wants the best figure there is,
+         * because the alternative to an old figure is no figure.
+         */
+        fun servedBytesPerSecond(host: String, want: Int, maxAgeNanos: Long): Long? {
+            if (want < 1) return null
             val now = System.nanoTime()
-            val cutoff = now - MEASURE_WINDOW_NANOS
-            val total = synchronized(samples) {
-                samples.filter { it.first >= cutoff }.sumOf { it.second }
+            return synchronized(meter) {
+                val fresh = { rate: Rate -> now - rate.atNanos <= maxAgeNanos }
+                val exact = rates[RateKey(host, want)]?.takeIf(fresh)
+                if (exact != null) {
+                    exact.bytesPerSecond.toLong()
+                } else {
+                    // Nothing at this concurrency. The freshest sample at another
+                    // one can still bound it, but only downwards. A per-connection
+                    // cap means each connection keeps its rate however many are
+                    // open; a link-limited source splits one rate between them, and
+                    // nothing here can tell which of the two a source is. Scaling a
+                    // sample taken with fewer connections down by the ratio is
+                    // exactly the link-limited answer and is pessimistic for a
+                    // capped source, so it is safe under both. Scaling upwards is
+                    // only right for the link-limited one, so a sample taken with
+                    // more connections open is carried across unchanged instead.
+                    val best = rates.entries
+                        .filter { it.key.host == host && fresh(it.value) }
+                        .maxByOrNull { it.value.atNanos }
+                    when {
+                        best == null -> null
+                        best.key.connections < want ->
+                            (best.value.bytesPerSecond * best.key.connections / want).toLong()
+                        else -> best.value.bytesPerSecond.toLong()
+                    }
+                }
             }
-            return (total / MEASURE_WINDOW_SECONDS).toLong()
         }
+
+        private fun prune(now: Long) {
+            val cutoff = now - MEASURE_WINDOW_NANOS
+            while (samples.isNotEmpty() && samples.first().first < cutoff) {
+                windowBytes -= samples.removeFirst().second
+            }
+            while (busy.isNotEmpty() && busy.first().second < cutoff) {
+                busy.removeFirst()
+            }
+        }
+
+        /** Wall nanos inside the window during which something was transferring. */
+        private fun busyNanos(now: Long): Long {
+            val cutoff = now - MEASURE_WINDOW_NANOS
+            var total = 0L
+            for ((from, to) in busy) {
+                total += (to - maxOf(from, cutoff)).coerceAtLeast(0L)
+            }
+            if (openCount > 0) total += (now - maxOf(openSinceNanos, cutoff)).coerceAtLeast(0L)
+            return total
+        }
+
+        /**
+         * Aggregate throughput across every upstream, in bytes per second, or null
+         * when too little of the window was spent transferring to divide by.
+         */
+        private fun measuredBytesPerSecond(): Long? {
+            val now = System.nanoTime()
+            return synchronized(meter) {
+                prune(now)
+                val transferring = busyNanos(now)
+                if (transferring < MIN_MEASURE_NANOS || windowBytes <= 0L) {
+                    null
+                } else {
+                    (windowBytes * NANOS_PER_SECOND / transferring).toLong()
+                }
+            }
+        }
+        // <-- AM (MEASURE_SERVED_RATE)
 
         /**
          * The download's allowance right now, or null for uncapped.
@@ -1354,7 +1965,10 @@ object MediaProxyServer {
             // cleverer curve would be false precision.
             val share = MIN_DOWNLOAD_SHARE +
                 (1f - MIN_DOWNLOAD_SHARE) * (fill / HEALTHY_BUFFER_FILL)
-            val measured = measuredBytesPerSecond()
+            // AM (MEASURE_SERVED_RATE): an unknown rate is no basis for a share, so
+            // it holds the download at the floor - the same place the old zero put
+            // it, now reached only when nothing has actually been transferring.
+            val measured = measuredBytesPerSecond() ?: return STARVED_FLOOR_BYTES_PER_SECOND
             if (measured <= 0L) return STARVED_FLOOR_BYTES_PER_SECOND
             return (measured * share).toLong().coerceAtLeast(STARVED_FLOOR_BYTES_PER_SECOND)
         }
@@ -1458,5 +2072,73 @@ object MediaProxyServer {
     private const val MEASURE_WINDOW_SECONDS = 10.0
     private const val MEASURE_WINDOW_NANOS = (MEASURE_WINDOW_SECONDS * 1_000_000_000L).toLong()
     // <-- AM (MEASURED_BANDWIDTH_SHARE)
+
+    // AM (MEASURE_SERVED_RATE) -->
+    /**
+     * Busy time below which the window has nothing worth dividing by, and the
+     * aggregate rate is unknown rather than low. A quarter-second is several
+     * chunks at any rate a video plays at.
+     */
+    private const val MIN_MEASURE_NANOS = 250_000_000L
+
+    /**
+     * How long a span of a continuing transfer must run to be a rate.
+     *
+     * Duration is what makes a span honest, and there is deliberately no byte
+     * threshold that can complete one sooner. A rule that let 512 KB close a
+     * span whatever its duration measured a TCP burst out of a filled socket
+     * buffer - milliseconds of it - and reported several times what the link
+     * sustains. A second is tens of round trips, over which the bursts average.
+     */
+    private const val RATE_SAMPLE_NANOS = 1_000_000_000L
+
+    /**
+     * Shortest whole transfer that may be sampled as one.
+     *
+     * A fetch-ahead of a megabyte or two finishes well inside a second, so on a
+     * fast link almost nothing would ever be sampled if a second were required
+     * of every span - a 1.2 MB top-up over a 6 MB/s link is about 200ms, and
+     * those top-ups are nearly all of the traffic once a buffer is established.
+     *
+     * A completed transfer may be measured this short because its window starts
+     * where the response does. There is no backlog in the socket for it to
+     * mistake for speed: the server cannot send before the request, and the read
+     * loop starts the moment the headers land, so nothing has had time to pile
+     * up. What it measures instead is the whole arrival including its ramp,
+     * which under-reports. That is exactly what an interior window cannot claim,
+     * and the difference between the two is the whole reason this floor can be a
+     * tenth of a second while a span's is a full one.
+     */
+    private const val RATE_MIN_SPAN_NANOS = 100_000_000L
+
+    /**
+     * Size at which a whole transfer may be sampled on its size alone, over the
+     * short floor rather than the full second.
+     *
+     * AM (MEASURE_SLOW_SPANS): this is all it is for now. It was a floor under
+     * every sample, which silenced the measurement in proportion to how slow the
+     * link had become - the one quantity the estimate exists to track.
+     */
+    private const val RATE_SAMPLE_MIN_BYTES = 256L * 1024
+
+    /**
+     * Weight on the newest sample. At 0.4 a step change - a source that starts
+     * throttling mid-session - is two thirds of the way through after two samples
+     * and effectively complete after four, which is the responsiveness a switching
+     * decision needs from an estimate it is about to act on.
+     */
+    private const val RATE_EWMA_ALPHA = 0.4
+
+    /**
+     * Past this gap between samples, the previous estimate is treated as
+     * describing a link that may no longer be there, so the next sample replaces
+     * it outright instead of being blended into it. This is not an expiry: what
+     * counts as too old to read is the caller's to say, per call.
+     */
+    private const val RATE_STALE_NANOS = 5L * 1_000_000_000L
+
+    /** Most (host, connection count) estimates kept at once. */
+    private const val MAX_RATE_KEYS = 32
+    // <-- AM (MEASURE_SERVED_RATE)
 }
 // <-- AM (MEDIA_PROXY_SERVER)

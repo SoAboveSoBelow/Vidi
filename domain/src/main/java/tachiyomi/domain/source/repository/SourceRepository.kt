@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.source.model.Source
 // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
-import tachiyomi.domain.source.model.SourcePageCoverage
+import tachiyomi.domain.source.model.SourceCoverageSequence
 
 typealias SourcePagingSource = PagingSource<Long, Anime>
 
@@ -38,7 +38,16 @@ interface SourceRepository {
         listingKey: String? = null,
         skipCovered: () -> Boolean = { false },
         // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
-        coveredFraction: () -> Float = { SourcePageCoverage.COVERED_FRACTION },
+        coveredFraction: () -> Float = { SourceCoverageSequence.COVERED_FRACTION },
+        // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): the entry the user
+        // is on, which is what says a page was gone past rather than merely
+        // loaded. Null records nothing new, which is what a caller that is not
+        // a user-driven browse should pass.
+        currentEntry: () -> Long? = { null },
+        // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): which of a page's entries were
+        // already viewed when it loaded, reported outward so the trim can drop
+        // them. Ignored by a caller that does not trim.
+        noteViewedAtLoad: (Set<Long>) -> Unit = {},
     ): SourcePagingSource
 
     fun getPopular(
@@ -46,7 +55,16 @@ interface SourceRepository {
         listingKey: String? = null,
         skipCovered: () -> Boolean = { false },
         // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
-        coveredFraction: () -> Float = { SourcePageCoverage.COVERED_FRACTION },
+        coveredFraction: () -> Float = { SourceCoverageSequence.COVERED_FRACTION },
+        // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): the entry the user
+        // is on, which is what says a page was gone past rather than merely
+        // loaded. Null records nothing new, which is what a caller that is not
+        // a user-driven browse should pass.
+        currentEntry: () -> Long? = { null },
+        // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): which of a page's entries were
+        // already viewed when it loaded, reported outward so the trim can drop
+        // them. Ignored by a caller that does not trim.
+        noteViewedAtLoad: (Set<Long>) -> Unit = {},
     ): SourcePagingSource
 
     fun getLatest(
@@ -54,6 +72,15 @@ interface SourceRepository {
         listingKey: String? = null,
         skipCovered: () -> Boolean = { false },
         // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS)
-        coveredFraction: () -> Float = { SourcePageCoverage.COVERED_FRACTION },
+        coveredFraction: () -> Float = { SourceCoverageSequence.COVERED_FRACTION },
+        // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): the entry the user
+        // is on, which is what says a page was gone past rather than merely
+        // loaded. Null records nothing new, which is what a caller that is not
+        // a user-driven browse should pass.
+        currentEntry: () -> Long? = { null },
+        // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): which of a page's entries were
+        // already viewed when it loaded, reported outward so the trim can drop
+        // them. Ignored by a caller that does not trim.
+        noteViewedAtLoad: (Set<Long>) -> Unit = {},
     ): SourcePagingSource
 }

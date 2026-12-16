@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,6 +53,8 @@ import eu.kanade.tachiyomi.ui.player.Sheets
 import eu.kanade.tachiyomi.ui.player.components.CurrentChapter
 import eu.kanade.tachiyomi.ui.player.controls.components.ControlAvailability
 import eu.kanade.tachiyomi.ui.player.controls.components.ControlsButton
+import eu.kanade.tachiyomi.ui.player.controls.components.RotationCycle
+import eu.kanade.tachiyomi.ui.player.controls.components.slotIcon
 import eu.kanade.tachiyomi.ui.player.controls.components.ControlSlotMove
 import eu.kanade.tachiyomi.ui.player.controls.components.EmptySlotContent
 import eu.kanade.tachiyomi.ui.player.controls.components.ReorderableControlRow
@@ -89,10 +90,13 @@ fun BottomPlayerControls(
     availability: ControlAvailability,
     onLockControls: () -> Unit,
     onCycleRotation: () -> Unit,
+    currentOrientation: Int?,
     onPlaybackSpeedChange: (Float) -> Unit,
     onOpenSheet: (Sheets) -> Unit,
     onPipClick: () -> Unit,
     onAspectClick: () -> Unit,
+    // AM (SCROLLER_MUTE)
+    onAction: (ControlAction) -> Unit,
     modifier: Modifier = Modifier,
     // AM (CONTROL_BINDINGS): editor mode, as in the other rows.
     onSlotEdit: ((Int) -> Unit)? = null,
@@ -195,10 +199,13 @@ fun BottomPlayerControls(
             castError = castError,
             onLockControls = onLockControls,
             onCycleRotation = onCycleRotation,
+            currentOrientation = currentOrientation,
             onPlaybackSpeedChange = onPlaybackSpeedChange,
             onOpenSheet = onOpenSheet,
             onPipClick = onPipClick,
             onAspectClick = onAspectClick,
+            // AM (SCROLLER_MUTE)
+            onAction = onAction,
         )
         val rightSlots = ButtonGroup(
             buttons = rightButtons,
@@ -219,10 +226,13 @@ fun BottomPlayerControls(
             castError = castError,
             onLockControls = onLockControls,
             onCycleRotation = onCycleRotation,
+            currentOrientation = currentOrientation,
             onPlaybackSpeedChange = onPlaybackSpeedChange,
             onOpenSheet = onOpenSheet,
             onPipClick = onPipClick,
             onAspectClick = onAspectClick,
+            // AM (SCROLLER_MUTE)
+            onAction = onAction,
         )
         val leftSlotIds = leftSlots.mapTo(mutableSetOf()) { it.id }
         ReorderableControlRow(
@@ -318,10 +328,16 @@ private fun ButtonGroup(
     castError: Boolean,
     onLockControls: () -> Unit,
     onCycleRotation: () -> Unit,
+    currentOrientation: Int?,
     onPlaybackSpeedChange: (Float) -> Unit,
     onOpenSheet: (Sheets) -> Unit,
     onPipClick: () -> Unit,
     onAspectClick: () -> Unit,
+    // AM (SCROLLER_MUTE): where an action this row has no hand-written case for
+    // goes. It drew the icon with onClick = {} - so a slot bound to anything
+    // outside the when below was a button that existed and did nothing, which
+    // is what a newly added action is by definition.
+    onAction: (ControlAction) -> Unit,
 ): List<ReorderableControlSlot> {
     val slots = buildList {
         fun freeSlot(index: Int): ReorderableControlSlot = ReorderableControlSlot(
@@ -359,7 +375,7 @@ private fun ButtonGroup(
                             onClick = onLockControls,
                         )
                         ControlAction.CycleRotation -> ControlsButton(
-                            Icons.Default.ScreenRotation,
+                            RotationCycle.icon(currentOrientation),
                             onClick = onCycleRotation,
                         )
                         ControlAction.PlaybackSpeed -> ControlsButton(
@@ -420,8 +436,19 @@ private fun ButtonGroup(
                                 ControlsButton(icon = icon, onClick = {})
                             }
                         }
-                        else -> controlActionIcon(button)?.let { icon ->
-                            ControlsButton(icon = icon, onClick = {})
+                        // AM (SCROLLER_MUTE)
+                        // AM (ROTATION_IS_THREE_STATES): a seeded native resolves to
+                        // its row, so this is the branch the row's buttons draw in -
+                        // the hand-written cases above only see an unresolved layout.
+                        // The icon asks the same resolver the player does, and the
+                        // slot honours the long press its row defines rather than
+                        // dropping it on the floor.
+                        else -> slotIcon(button, currentOrientation)?.let { icon ->
+                            ControlsButton(
+                                icon = icon,
+                                onClick = { onAction(button) },
+                                onLongClick = { entry.longPress?.let(onAction) },
+                            )
                         }
                     }
                 },

@@ -1,0 +1,20 @@
+-- AM (A_WHICH_ENTRIES_WERE_VIEWED_IS_A_BITMAP): see domain EntryBits.
+--
+-- One bit per entry, indexed from the sequence's head, so each PAGE of a
+-- sequence can be judged on its own entries. viewed_count alone could not: the
+-- skip threshold is about a page, and at 1.0 a single unviewed entry in a
+-- thousand made a whole region unskippable while at 0.85 a region averaging
+-- 0.90 would skip a page that was half unviewed.
+--
+-- Added rather than replacing viewed_count, and null for the rows already
+-- here. No bitmap means no per-entry detail, and those rows keep being judged
+-- on their average, which is the behaviour they already had - no re-learning
+-- walk, and no requests spent on one. They gain bits as they are extended.
+--
+-- Nullable rather than defaulted to an empty blob: the dialect accepts no blob
+-- literal in a DEFAULT clause, and null says the same thing more plainly.
+--
+-- A new migration rather than an edit to 190, which has already run on installs
+-- that took the previous build: a migration that has run is never run again
+-- however it is later changed.
+ALTER TABLE source_sequence ADD COLUMN viewed_bits BLOB;

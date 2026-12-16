@@ -83,6 +83,7 @@ import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.model.Anime
+import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 import tachiyomi.domain.episode.interactor.GetEpisode
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.source.service.SourceManager
@@ -290,8 +291,14 @@ class EpisodeOptionsDialogViewModel(
             selectedHosterState.getChangedAt(videoIndex, video, Video.State.LOAD_VIDEO),
         )
 
+        // AM (ONE_QUALITY_RESOLUTION): the same resolution the player and the
+        // feed use, so a quality resolved here is resolved once for all of them.
         val resolvedVideo = if (selectedHosterState.videoState[videoIndex] != Video.State.READY) {
-            hosterLoader.getResolvedVideo(source, video)
+            hosterLoader.resolveRendition(
+                source = source,
+                video = video,
+                sharedKey = ResolvedVideoCache.key(episode.value?.id, video.videoTitle),
+            )
         } else {
             video
         }

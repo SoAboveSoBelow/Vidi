@@ -2,6 +2,7 @@ package animiru.domain.player.service
 
 import animiru.domain.player.model.PlayerOrientation
 import animiru.domain.player.model.QueueCleaning
+import animiru.domain.player.model.VideoQuality
 import animiru.domain.player.model.VideoAspect
 import animiru.domain.player.model.VideoAspectOverride
 import dev.zacsweers.metro.AppScope
@@ -71,6 +72,30 @@ class PlayerPreferences(
         30,
     )
     // <-- AM (NETWORK_BUFFER_SECONDS)
+
+    // AM (ADAPTIVE_QUALITY) -->
+    /**
+     * The quality every surface plays at unless a source overrides it.
+     *
+     * Adaptive by default. It was a switch, off by default, on the grounds that
+     * a viewer who picked a quality deliberately is entitled to keep it - which
+     * is true and is not an argument about this preference. A deliberate pick is
+     * the source's own quality setting and the quality sheet, and both of those
+     * still win: the sheet is a choice about the episode in hand, and the flag
+     * an extension sets is a choice about that source. This is the fallback
+     * underneath them, which is exactly the thing that should not need setting,
+     * and a fallback of "whatever the source happened to list first" is not a
+     * preference anyone expressed.
+     *
+     * Read by the one selection every surface shares - HosterLoader's
+     * selectBestVideo - so the player, the scroller, the episode dialog, an
+     * external player and the downloader all mean the same thing by it.
+     */
+    val videoQuality: Preference<VideoQuality> = preferenceStore.getEnum(
+        "pref_video_quality",
+        VideoQuality.ADAPTIVE,
+    )
+    // <-- AM (ADAPTIVE_QUALITY)
 
     val backgroundPlayback: Preference<Boolean> = preferenceStore.getBoolean(
         "pref_player_background_playback",

@@ -2,6 +2,7 @@ package aniyomi.ui.browse.scroller
 
 import animiru.domain.player.model.ControlAction
 import animiru.domain.player.model.ControlBinding
+import animiru.domain.player.model.ControlSurface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -47,7 +51,10 @@ import eu.kanade.tachiyomi.ui.player.components.BrightnessOverlay
 import eu.kanade.tachiyomi.ui.player.components.FeedVideoSurfaceBox
 import eu.kanade.tachiyomi.ui.player.components.MpvSurface
 import eu.kanade.tachiyomi.ui.player.controls.LocalPlayerButtonsClickEvent
+import eu.kanade.tachiyomi.ui.player.Sheets
+import eu.kanade.tachiyomi.ui.player.components.OrientationOverlay
 import eu.kanade.tachiyomi.ui.player.controls.MiddlePlayerControls
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.MoreSheet
 import eu.kanade.tachiyomi.ui.player.controls.components.ControlAvailability
 import eu.kanade.tachiyomi.ui.player.controls.PlayerControls
 // AM (SHARED_PLAYER_GESTURES) -->
@@ -57,6 +64,9 @@ import eu.kanade.tachiyomi.ui.player.controls.PlayerZoomGestures
 import eu.kanade.tachiyomi.ui.player.controls.playerDragGestures
 import eu.kanade.tachiyomi.ui.player.controls.playerWheelZoom
 // <-- AM (SHARED_PLAYER_GESTURES)
+import eu.kanade.tachiyomi.ui.player.components.HosterState
+import eu.kanade.tachiyomi.ui.player.components.QualitySheet
+import eu.kanade.tachiyomi.ui.player.controls.TopRightPlayerControls
 import eu.kanade.tachiyomi.ui.player.controls.components.SeekbarWithTimers
 import kotlinx.coroutines.delay
 import mihon.app.di.appGraph
@@ -91,6 +101,16 @@ fun ScrollerCardControls(
     // The same reset the real player uses: any button press restarts the
     // timeout rather than letting it run out under an active hand.
     var resetControls by remember { mutableStateOf(false) }
+
+    // AM (SCROLLER_QUALITY) -->
+    // What this card can be played at, which the top-right slot renders from
+    // and the sheet draws. Read here because both of them need it and they sit
+    // in different parts of the layout: the slot inside the revealed controls,
+    // the sheet outside them, since the controls time out while it is open.
+    val qualities = playback.qualitiesFor(animeId)
+    val switchable = switchableQualities(qualities)
+    var showQualities by remember(animeId) { mutableStateOf(false) }
+    // <-- AM (SCROLLER_QUALITY)
 
     LaunchedEffect(visible, playback.controlsPaused, playback.isSeeking, resetControls) {
         if (visible && !playback.controlsPaused && !playback.isSeeking) {
@@ -152,8 +172,36 @@ fun ScrollerCardControls(
                         exit = fadeOut(),
                         modifier = Modifier.align(Alignment.Center),
                     )
+
+                    // AM (SCROLLER_QUALITY): the player's top-right cluster,
+                    // one slot of it, drawn inside the revealed controls and
+                    // over the video exactly as the centre is. Not a button of
+                    // the feed's own in a corner of the card: that one floated
+                    // free of the controls it belongs to, and it re-asked in an
+                    // `if` the question ControlAvailability already answers -
+                    // quality is a slot only for an online episode, which for a
+                    // card is one with renditions behind it.
+                    TopRightPlayerControls(
+                        entries = listOf(ControlBinding(tap = ControlAction.VideoQuality)),
+                        customButtons = emptyList(),
+                        customToggleStates = emptyMap(),
+                        autoPlayEnabled = false,
+                        availability = ControlAvailability(isEpisodeOnline = switchable),
+                        onAction = { showQualities = true },
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    )
                 }
             }
+
+            // AM (SCROLLER_QUALITY)
+            ScrollerQualitySheet(
+                playback = playback,
+                animeId = animeId,
+                qualities = qualities,
+                shown = showQualities,
+                onDismiss = { showQualities = false },
+            )
+            // <-- AM (SCROLLER_QUALITY)
 
             // The sound button and the seekbar share one bottom-end stack, so
             // the button is in the same corner it has always been in when it
@@ -208,6 +256,120 @@ fun ScrollerCardControls(
     }
 }
 
+// AM (SCROLLER_QUALITY) -->
+/**
+ * The player's quality sheet for one card, in a window of its own.
+ *
+ * A card is a few hundred dp of video and the sheet is a list to read and pick
+ * from, so it is not drawn on the card: a Popup is measured against the window
+ * rather than the feed item, the video keeps playing above it, and the
+ * LazyColumn underneath cannot take its drags. Focusable, so PlayerSheet's own
+ * BackHandler gets the back press.
+ *
+ * One composable because both surfaces show it - a card in the feed and the
+ * same card expanded - and a sheet that behaved differently between them would
+ * be two sheets.
+ */
+@Composable
+private fun ScrollerQualitySheet(
+    playback: ScrollerPlaybackState,
+    animeId: Long,
+    qualities: List<HosterState>,
+    shown: Boolean,
+    onDismiss: () -> Unit,
+) {
+    if (!shown) return
+
+    // A hoster that never answered before the winner cancelled its siblings is
+    // a row that expands to nothing rather than one this surface can load on
+    // demand, which is why onClickHoster only expands.
+    //
+    // A snapshot list, so toggling a row recomposes the sheet without a second
+    // piece of state to say that it changed.
+    val expanded = remember(animeId, qualities.size) {
+        mutableStateListOf(
+            *Array(qualities.size) { it == playback.selectedQuality(animeId).first },
+        )
+    }
+    var dismissing by remember(animeId) { mutableStateOf(false) }
+
+    Popup(
+        alignment = Alignment.BottomCenter,
+        properties = PopupProperties(focusable = true),
+        onDismissRequest = onDismiss,
+    ) {
+        QualitySheet(
+            isLoadingHosters = false,
+            hosterState = qualities,
+            expandedState = expanded,
+            selectedVideoIndex = playback.selectedQuality(animeId),
+            onClickHoster = { index -> expanded[index] = !expanded[index] },
+            onClickVideo = { hosterIdx, videoIdx ->
+                playback.setQuality(animeId, hosterIdx, videoIdx)
+                dismissing = true
+            },
+            displayHosters = Pair(false, false),
+            onDismissRequest = {
+                dismissing = false
+                onDismiss()
+            },
+            dismissSheet = dismissing,
+        )
+    }
+}
+
+/**
+ * The player's More sheet for one card, in a window of its own.
+ *
+ * AM (SCROLLER_MORE): the same sheet, not a feed-shaped version of it. Its
+ * decoder, statistics page and channel layout are properties of whatever
+ * instance is playing, and a card has one; its sleep timer and filters panel
+ * need a session and a panel host, which a card has not, so those two buttons
+ * are left out - see MoreSheet.
+ */
+@Composable
+private fun ScrollerMoreSheet(
+    playback: ScrollerPlaybackState,
+    animeId: Long,
+    shown: Boolean,
+    onDismiss: () -> Unit,
+) {
+    if (!shown) return
+
+    val context = LocalContext.current
+    val graph = remember { context.appGraph }
+    val statisticsPage by graph.advancedPlayerPreferences.playerStatisticsPage.collectAsState()
+    val audioChannels by graph.audioPreferences.audioChannels.collectAsState()
+    // Read from the instance rather than a preference, as the player does:
+    // hwdec-current is what mpv actually ended up using.
+    var decoder by remember(animeId) { mutableStateOf(playback.decoderFor(animeId)) }
+
+    Popup(
+        alignment = Alignment.BottomCenter,
+        properties = PopupProperties(focusable = true),
+        onDismissRequest = onDismiss,
+    ) {
+        MoreSheet(
+            statisticsPage = statisticsPage,
+            audioChannels = audioChannels,
+            selectedDecoder = decoder,
+            onSelectDecoder = {
+                playback.applyDecoder(animeId, it)
+                decoder = playback.decoderFor(animeId)
+            },
+            remainingTime = 0,
+            onStatisticsPageChange = { playback.applyStatisticsPage(animeId, statisticsPage, it) },
+            onAudioChannelsChange = { playback.applyAudioChannels(animeId, it) },
+            onDismissRequest = onDismiss,
+        )
+    }
+}
+
+/** Whether [qualities] holds more than one rendition to choose between. */
+private fun switchableQualities(qualities: List<HosterState>): Boolean =
+    qualities.any { it is HosterState.Ready && it.videoList.size > 1 }
+// <-- AM (SCROLLER_QUALITY)
+
 /** The sound button's own spacing, unchanged from where it has always sat. */
 private val ScrollerSoundButtonPadding = 6.dp
 private val ScrollerSoundIconSize = 22.dp
@@ -233,7 +395,9 @@ private fun ScrollerSeekbar(
         duration = playback.controlsDuration,
         remaining = (playback.controlsDuration - playback.controlsPosition).coerceAtLeast(0f),
         readAheadValue = playback.controlsReadAhead,
-        onValueChange = { playback.onSeek(animeId, it) },
+        // AM (A_A_SEEK_IS_COMMITTED_ONCE): the thumb moves the readout and the
+        // release moves the file, as the player's own seekbar does.
+        onValueChange = { playback.previewSeek(it) },
         onValueChangeFinished = { playback.onSeekFinished(animeId, it) },
         timersInverted = Pair(false, false),
         positionTimerOnClick = {},
@@ -294,7 +458,6 @@ fun ScrollerFullscreenPlayer(
     val gesturePreferences = remember { context.appGraph.gesturePreferences }
     val playerPreferences = remember { context.appGraph.playerPreferences }
     val brightnessManager = remember { context.appGraph.brightnessManager }
-    val horizontalGesture by gesturePreferences.gestureHorizontalSeek.collectAsState()
     val gestureVolumeBrightness by gesturePreferences.gestureVolumeBrightness.collectAsState()
     val swapVolumeBrightness by gesturePreferences.swapVolumeBrightness.collectAsState()
     val pinchZoom by gesturePreferences.gesturePinchZoom.collectAsState()
@@ -305,6 +468,17 @@ fun ScrollerFullscreenPlayer(
     // same controls without a view model, so it has to seed them too - left at
     // their defaults they were not "unset", they were a second set of answers
     // disagreeing with the player's.
+    // AM (SCROLLER_QUALITY) -->
+    // The two controls the feed owns rather than the player: a quality sheet,
+    // which the card has and this did not, and mute, which is the feed's idea
+    // and has no place in the player's bindings at all.
+    val qualities = playback.qualitiesFor(animeId)
+    val switchable = switchableQualities(qualities)
+    var showQualities by remember(animeId) { mutableStateOf(false) }
+    // AM (SCROLLER_MORE)
+    var showMore by remember(animeId) { mutableStateOf(false) }
+    // <-- AM (SCROLLER_QUALITY)
+
     val reduceMotion by playerPreferences.reduceMotion.collectAsState()
     val displayVolumeAsPercentage by playerPreferences.displayVolPer.collectAsState()
     val showLoadingCirclePref by playerPreferences.showLoadingCircle.collectAsState()
@@ -317,36 +491,18 @@ fun ScrollerFullscreenPlayer(
     var invertDuration by remember { mutableStateOf(playerPreferences.invertDuration.get()) }
     // <-- AM (SHARED_PLAYER_GESTURES)
 
+    // AM (A_A_HELD_EDGE_IS_NOT_A_SEEK): the arbiter needs a seek to call, and
+    // never calls it here - horizontal seek is off for this view (see the
+    // playerDragGestures call below), and Seek is the only mode that reaches
+    // any of these. Inert rather than a second implementation of a seek path
+    // the scroller does not have.
     val seekGestures = object : PlayerSeekGestures {
         override fun position(): Int = playback.controlsPosition.toInt()
-
         override fun duration(): Int = playback.controlsDuration.toInt()
-
-        // Nothing to open: a card's seek moves the file as the finger moves
-        // (see onSeek), so there is no pending value to start accumulating and
-        // a seek here would be a jump to where it already is.
         override fun onSeekBegin(fromPosition: Int) = Unit
-
-        override fun onSeekDrag(fromPosition: Int, toPosition: Int) {
-            val duration = playback.controlsDuration
-            playback.onSeek(animeId, toPosition.toFloat().coerceIn(0f, duration))
-            // Clamped the way the player clamps it, so the readout cannot
-            // claim a jump past either end of the clip.
-            playback.updateGestureSeekAmount(
-                fromPosition to (toPosition - fromPosition)
-                    .coerceIn(-fromPosition, duration.toInt() - fromPosition),
-            )
-        }
-
-        override fun onSeekEnd() {
-            playback.onSeekFinished(animeId, playback.seekPosition)
-            playback.updateGestureSeekAmount(null)
-        }
-
-        // The same thing, deliberately. Abandoning is only distinct where the
-        // seek was pending; here the file has already followed the drag, so
-        // what is left to do is let go of the thumb either way.
-        override fun onSeekCancel() = onSeekEnd()
+        override fun onSeekDrag(fromPosition: Int, toPosition: Int) = Unit
+        override fun onSeekEnd() = Unit
+        override fun onSeekCancel() = Unit
     }
 
     val sliderGestures = object : PlayerSliderGestures {
@@ -469,12 +625,13 @@ fun ScrollerFullscreenPlayer(
                     }
                     // AM (SHARED_PLAYER_GESTURES) -->
                     // The player's own drag gestures, the same arbiter running
-                    // over this card instead of a session: horizontal seeks,
-                    // vertical moves volume or brightness, two fingers zoom and
-                    // pan, and a vertical swipe steps the feed where the player
-                    // would step the episode. Every preference that governs
-                    // them there governs them here, because they are literally
-                    // the same code - see PlayerDragGestures.
+                    // over this card instead of a session: vertical moves
+                    // volume or brightness, two fingers zoom and pan, and a
+                    // vertical swipe steps the feed where the player would step
+                    // the episode. Every preference that governs them there
+                    // governs them here, because they are literally the same
+                    // code - see PlayerDragGestures. Horizontal seek is the one
+                    // exception - see AM (A_A_HELD_EDGE_IS_NOT_A_SEEK) below.
                     .playerWheelZoom(
                         enabled = pinchZoom,
                         zoom = zoomGestures,
@@ -484,7 +641,15 @@ fun ScrollerFullscreenPlayer(
                     )
                     .playerDragGestures(
                         enabled = true,
-                        horizontalSeek = horizontalGesture,
+                        // AM (A_A_HELD_EDGE_IS_NOT_A_SEEK): never, whatever the
+                        // player's horizontal-seek setting says. The scroller's
+                        // seek is the double tap on an edge, bound per zone in
+                        // its own control layout; a drag that seeks as well put
+                        // a second seek under the same edge, and a finger held
+                        // there to begin a double tap crossed slop on its own
+                        // jitter and seeked instead. The seekbar is still the
+                        // way to scrub.
+                        horizontalSeek = false,
                         volumeBrightness = gestureVolumeBrightness,
                         // AM (ENTRY_SCROLLER) -->
                         // A vertical swipe steps the feed, which is what the
@@ -526,7 +691,10 @@ fun ScrollerFullscreenPlayer(
                         // AM (SHARED_PLAYER_GESTURES): a real figure now, since
                         // the volume slider the swipe raises is drawn against it.
                         maxVolume = playback.maxVolume,
-                        isEpisodeOnline = false,
+                        // AM (SCROLLER_QUALITY): still a condition rather than a
+                        // binding - the quality slot is in this surface's layout,
+                        // and a card with one rendition has nothing to switch to.
+                        isEpisodeOnline = switchable,
                         isPipAvailable = false,
                         // AM (ENTRY_SCROLLER)
                         hasPreviousEpisode = hasPrevious,
@@ -586,7 +754,8 @@ fun ScrollerFullscreenPlayer(
                     onPlayerEvent = { event ->
                         when (event) {
                             is PlayerEvent.PlayPause -> playback.togglePlayPause(animeId)
-                            is PlayerEvent.Seek -> playback.onSeek(animeId, event.position.toFloat())
+                            // AM (A_A_SEEK_IS_COMMITTED_ONCE)
+                            is PlayerEvent.Seek -> playback.previewSeek(event.position.toFloat())
                             is PlayerEvent.SeekFinished ->
                                 playback.onSeekFinished(animeId, event.position.toFloat())
                             // AM (ENTRY_SCROLLER) -->
@@ -616,6 +785,23 @@ fun ScrollerFullscreenPlayer(
                                 playback.displayVolumeSlider(event.show)
                             is PlayerEvent.ShowBrightnessSlider ->
                                 playback.displayBrightnessSlider(event.show)
+                            // AM (SCROLLER_MUTE): the feed's mute, which is
+                            // audio focus for this card - see toggleMuted.
+                            is PlayerEvent.ToggleMute -> playback.toggleMuted(animeId)
+                            // AM (SCROLLER_CONTROLS_SURFACE): the other two this
+                            // surface's rows carry. Loop is the card's own
+                            // ClipPlayback switch, the same one the player
+                            // toggles; rotation is applied by the overlay below.
+                            is PlayerEvent.ToggleLoop -> playback.toggleLoop(animeId)
+                            is PlayerEvent.CycleRotation -> playback.cycleRotation()
+                            // AM (SCROLLER_QUALITY): the sheets this view has.
+                            // Everything else still falls through below.
+                            is PlayerEvent.SetSheet -> when (event.sheet) {
+                                Sheets.QualityTracks -> showQualities = true
+                                // AM (SCROLLER_MORE)
+                                Sheets.More -> showMore = true
+                                else -> Unit
+                            }
                             is PlayerEvent.ShowPlayerUpdate ->
                                 playback.playerUpdate = event.update
                             // Tapping the duration flips it for the sitting,
@@ -642,7 +828,6 @@ fun ScrollerFullscreenPlayer(
                         .coerceAtLeast(0f)
                         .toInt(),
                     playbackSpeed = null,
-                    showTrackControls = false,
                     // AM (ENTRY_SCROLLER) -->
                     showMediaButtons = onStep != null,
                     // Collapsing, for the same reason the card expands on it:
@@ -650,7 +835,35 @@ fun ScrollerFullscreenPlayer(
                     // the button is what sits on top of it.
                     onPlayPauseDoubleClick = playback::exitFullscreen,
                     // <-- AM (ENTRY_SCROLLER)
+                    // AM (SCROLLER_CONTROLS_SURFACE): this surface's own rows -
+                    // see ControlBindingPreferences, where they are seeded.
+                    surface = ControlSurface.Scroller,
                 )
+
+                // AM (SCROLLER_CONTROLS_SURFACE): the player's own overlay, for
+                // the rotation button in the row above.
+                OrientationOverlay(orientation = playback.orientation)
+
+                // AM (SCROLLER_MUTE): mute is a bound button now - a
+                // bottom-bar option in the controls list, off by default - so
+                // this view does not place one of its own. See
+                // ControlAction.Mute and ScrollerPlaybackState.dispatchControl.
+                ScrollerQualitySheet(
+                    playback = playback,
+                    animeId = animeId,
+                    qualities = qualities,
+                    shown = showQualities,
+                    onDismiss = { showQualities = false },
+                )
+
+                // AM (SCROLLER_MORE)
+                ScrollerMoreSheet(
+                    playback = playback,
+                    animeId = animeId,
+                    shown = showMore,
+                    onDismiss = { showMore = false },
+                )
+                // <-- AM (SCROLLER_QUALITY)
             }
         }
     }

@@ -1,0 +1,36 @@
+-- AM (A_A_SEQUENCE_IS_CONTENT_NOT_PAGES): see data/source_sequence.sq.
+--
+-- The table is replaced rather than altered. Its old rows described regions by
+-- page number and offset, which is exactly what this stops doing: the page a
+-- region sat on is not a fact about the region, and a record built on one has
+-- to be corrected every time the listing gains an entry at the top. There is
+-- nothing in those rows to carry across - a head url and an entry count are not
+-- recoverable from a start page and a span of pages, because the entries that
+-- have been added above them since are not known.
+--
+-- Nothing is lost that cannot be re-learned: the records are observations of
+-- ordinary browsing and are recorded again as a side effect of the next walk.
+-- What it costs is the requests that walk no longer gets to skip.
+--
+-- A new migration rather than an edit to 188 or 189, both of which have already
+-- run on installs that took the earlier builds: a migration that has run is
+-- never run again however it is later changed.
+--
+-- source_listing_health is left alone. It records which listings reorder
+-- themselves per request and must not be tracked at all, which is true of the
+-- listing however coverage is stored, and re-learning it costs a page of
+-- requests per listing.
+DROP TABLE IF EXISTS source_sequence;
+
+CREATE TABLE source_sequence(
+    source INTEGER NOT NULL,
+    listing_key TEXT NOT NULL,
+    head_url TEXT NOT NULL,
+    head_anchors TEXT NOT NULL,
+    tail_anchors TEXT NOT NULL,
+    entry_count INTEGER NOT NULL,
+    viewed_count INTEGER NOT NULL,
+    page_length INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(source, listing_key, head_url)
+);

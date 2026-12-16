@@ -20,6 +20,7 @@ import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.domain.track.store.DelayedTrackingStore
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.discord.PlayerData
@@ -176,7 +177,15 @@ class ExternalIntents(
      * @param video the video being sent to the external player.
      */
     private suspend fun getVideoUrl(source: AnimeSource, context: Context, video: Video): Uri? {
-        val resolvedVideo = hosterLoader.getResolvedVideo(source, video)
+        // AM (ONE_QUALITY_RESOLUTION): the shared resolution, so a quality the
+        // player or a download already resolved is not fetched again on the way
+        // to an external player - and one that is resolved here is there for
+        // them.
+        val resolvedVideo = hosterLoader.resolveRendition(
+            source = source,
+            video = video,
+            sharedKey = ResolvedVideoCache.key(episode.id, video.videoTitle),
+        )
 
         if (resolvedVideo == null || resolvedVideo.videoUrl.isEmpty()) {
             makeErrorToast(context, Exception("Video URL is empty."))

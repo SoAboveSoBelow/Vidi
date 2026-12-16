@@ -1,0 +1,22 @@
+-- AM (A_A_RUN_IS_FOUND_RATHER_THAN_LOOKED_UP): see data/source_sequence.sq.
+--
+-- A separate migration rather than an edit to 188, which has already run on
+-- installs that took the previous build: a migration that has run is never run
+-- again however it is later changed, so correcting 188 would reach only the
+-- installs that had not run it yet and leave the rest without these columns.
+--
+-- The offsets are where inside its first and last page the run's content
+-- actually begins and ends. Both start at the page boundaries, which is what
+-- every existing row means: it was recorded before anything had moved, so its
+-- content starts at the top of its first page. A run whose listing has since
+-- been prepended to gets its real offsets the next time a walk locates it.
+ALTER TABLE source_sequence ADD COLUMN start_offset INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE source_sequence ADD COLUMN end_offset INTEGER NOT NULL DEFAULT 0;
+
+-- The last entry of a full page, which is what every existing row's last page
+-- is: a run only ends on a short page when it ends on the listing's own last
+-- page, and that one is re-measured the next time a walk locates the run. The
+-- default has to be a constant, so the real value is set here rather than in
+-- the ADD COLUMN above.
+UPDATE source_sequence SET end_offset = page_size - 1;

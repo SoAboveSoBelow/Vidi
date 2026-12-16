@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import animiru.domain.player.model.PlayerOrientation
 import animiru.domain.player.model.QueueCleaning
+import animiru.domain.player.model.VideoQuality
 import animiru.domain.player.service.PlayerPreferences
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.more.settings.Preference
@@ -143,6 +144,21 @@ object PlayerSettingsPlayerScreen : SearchableSettings {
                 title = stringResource(AMMR.strings.player_pref_network_buffer_seconds),
             ),
             // <-- AM (NETWORK_BUFFER_SECONDS)
+            // AM (ADAPTIVE_QUALITY): sits next to the buffer setting because the
+            // two are the same subject - the buffer is what an automatic switch
+            // spends and what protects it while it lands.
+            //
+            // No subtitle. The old one explained a switch whose title did not
+            // say what it did; a list whose first entry is "Adaptive" says it
+            // by being a list of qualities.
+            Preference.PreferenceItem.ListPreference(
+                preference = playerPreferences.videoQuality,
+                entries = VideoQuality.entries.associateWith { quality ->
+                    quality.targetHeight?.let { "${it}p" }
+                        ?: stringResource(AMMR.strings.player_pref_video_quality_adaptive)
+                },
+                title = stringResource(AMMR.strings.player_pref_video_quality),
+            ),
             Preference.PreferenceItem.ListPreference(
                 preference = playerPreferences.defaultPlayerOrientationType,
                 entries = PlayerOrientation.entries.associateWith {

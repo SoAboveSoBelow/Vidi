@@ -48,59 +48,69 @@ class MediaCache(private val cacheDir: File) {
         var lastUsedAt: Long = System.currentTimeMillis()
 
         // AM (PLAYER_LEADS_DOWNLOAD_FOLLOWS) -->
-        /** Byte offset playback most recently pulled from the network for this entry. */
-        @Volatile
-        var playerOffset: Long = -1L
+        // AM (A_DOWNLOAD_WAITS_ONLY_FOR_BYTES_PLAYBACK_IS_FETCHING) -->
+        // What playback has on the wire for this entry: one record per player
+        // request, for as long as that request is being served.
+        //
+        // This replaces a single offset-and-timestamp for the whole entry, which
+        // answered "is playback fetching anything here" - and the download waited
+        // on that answer for whatever byte it needed. Any byte: the head, a region
+        // playback had skipped, or the tail ffmpeg reads for the index or at the
+        // end of the remux, none of which playback's stream would ever deliver.
+        // So a download waited on bytes nobody was fetching for as long as the
+        // player kept fetching something else - the whole of a long playback -
+        // and could sit at 100% with ffmpeg blocked on its last read. A narrower check
+        // (playbackWillReach) had been written for exactly that and was never
+        // called; the single shared offset it needed could not have answered it
+        // anyway once more than one player request was open on the entry, since
+        // each would overwrite the other's position.
+        //
+        // A request knows exactly what it will deliver - from where it is to the
+        // end of its range - so the question "will playback produce this byte" is
+        // asked of each open request and answered by its own bounds, not guessed.
+        private val playerReads = ConcurrentHashMap.newKeySet<PlayerRead>()
 
-        /** When playback last pulled from the network, for deciding if it is still leading. */
-        @Volatile
-        var playerActiveAtNanos: Long = 0L
+        /** One player request being served from this entry. */
+        class PlayerRead internal constructor(val end: Long) {
+            /** The next byte this request will pull from the network; -1 until it does. */
+            @Volatile
+            var position: Long = -1L
+                internal set
 
-        fun notePlayerFetch(offset: Long) {
-            playerOffset = offset
-            playerActiveAtNanos = System.nanoTime()
+            @Volatile
+            var activeAtNanos: Long = 0L
+                internal set
+        }
+
+        fun beginPlayerRead(end: Long): PlayerRead = PlayerRead(end).also { playerReads.add(it) }
+
+        fun endPlayerRead(read: PlayerRead) {
+            playerReads.remove(read)
+        }
+
+        fun notePlayerFetch(read: PlayerRead, next: Long) {
+            read.position = next
+            read.activeAtNanos = System.nanoTime()
         }
 
         /**
-         * Whether playback is fetching from the network for this entry right now.
+         * Whether an open player request is fetching from the network and will
+         * deliver [offset]: it is at or before [offset], [offset] is inside its
+         * range, and it pulled from the network within [windowNanos].
          *
-         * Deliberately not "is playback ahead of this byte". That comparison was
-         * trying to infer intent from a position and could not: playback sitting
-         * behind an offset means both "it skipped that region permanently" and "it
-         * seeked forward and will come back", which want opposite behaviour. Being
-         * wrong in the second case is what put two fetches on one URL at once.
-         *
-         * This asks something knowable instead, and the rule it supports is stable
-         * enough to state without reading the code: while playback is on the wire
-         * for an entry, a download reads that entry from disk or waits. Regions
-         * playback has already fetched are on disk and never waited for at all, so
-         * waiting only ever applies to bytes that genuinely do not exist yet.
+         * The window is how a request that has stopped pulling - its reader's
+         * buffer is full, or it is about to be dropped - stops holding a download
+         * back; a request that has ended is removed outright.
          */
-        fun playbackIsFetching(windowNanos: Long): Boolean {
-            if (playerOffset < 0L) return false
-            return System.nanoTime() - playerActiveAtNanos <= windowNanos
+        fun playbackWillDeliver(offset: Long, windowNanos: Long): Boolean {
+            val now = System.nanoTime()
+            return playerReads.any { read ->
+                read.position in 0..offset &&
+                    offset <= read.end &&
+                    now - read.activeAtNanos <= windowNanos
+            }
         }
-
-        /**
-         * Whether playback will plausibly reach [offset] soon enough to be worth
-         * waiting for.
-         *
-         * "Playback is fetching" alone was not enough, and the case that proved it
-         * is the first thing every download does: ffmpeg reads the head of the
-         * file, then seeks to the END for the index before it starts reading
-         * sequentially. A linear stream is never going to produce those tail bytes,
-         * so a download deferring on them waited for something that could not
-         * arrive - with no timeout left to rescue it, until playback stopped
-         * altogether. No bytes, no statistics, a progress spinner that never moved.
-         *
-         * Waiting is only ever right for bytes just ahead of where playback already
-         * is. Anything behind it, or far enough ahead to be a different part of the
-         * file, is the download's own to fetch.
-         */
-        fun playbackWillReach(offset: Long, lookaheadBytes: Long): Boolean {
-            if (playerOffset < 0L) return false
-            return offset >= playerOffset && offset - playerOffset <= lookaheadBytes
-        }
+        // <-- AM (A_DOWNLOAD_WAITS_ONLY_FOR_BYTES_PLAYBACK_IS_FETCHING)
         // <-- AM (PLAYER_LEADS_DOWNLOAD_FOLLOWS)
 
         val inUse: Boolean get() = readers.get() > 0

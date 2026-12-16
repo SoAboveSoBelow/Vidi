@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -22,21 +24,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
 import animiru.domain.player.model.ControlAction
-import animiru.domain.player.model.ControlInput
 import dev.icerock.moko.resources.StringResource
 import eu.kanade.presentation.components.AlertDialog
 import eu.kanade.presentation.more.settings.screen.player.editor.codeeditor.githubTheme
 import eu.kanade.presentation.more.settings.screen.player.editor.codeeditor.luaHighlight
 import eu.kanade.presentation.more.settings.screen.player.editor.codeeditor.toAnnotatedString
 import eu.kanade.tachiyomi.ui.player.controls.components.controlButtonIconChoices
+import eu.kanade.tachiyomi.ui.player.controls.components.customButtonIcon
 import tachiyomi.domain.custombutton.model.CustomButton
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
@@ -44,11 +49,28 @@ import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 
-private enum class CodeTarget {
-    Tap,
-    DoubleTap,
-    LongPress,
-    Startup,
+private val DIALOG_ROW_MIN_HEIGHT = 48.dp
+
+private enum class ButtonSlot(
+    val labelRes: StringResource,
+    val editorTitleRes: StringResource,
+    val initialCode: (CustomButton) -> String,
+) {
+    Tap(
+        labelRes = AYMR.strings.pref_player_controls_tap,
+        editorTitleRes = AYMR.strings.pref_player_custom_button_content,
+        initialCode = CustomButton::content,
+    ),
+    DoubleTap(
+        labelRes = AYMR.strings.pref_player_controls_double_tap,
+        editorTitleRes = AYMR.strings.pref_player_custom_button_content_double,
+        initialCode = CustomButton::doubleTapContent,
+    ),
+    LongPress(
+        labelRes = AYMR.strings.pref_player_controls_long_press,
+        editorTitleRes = AYMR.strings.pref_player_custom_button_content_long,
+        initialCode = CustomButton::longPressContent,
+    ),
 }
 
 @Composable
@@ -62,12 +84,22 @@ fun CustomButtonButtonDialog(
     onDelete: (() -> Unit)? = null,
 ) {
     var title by remember { mutableStateOf(initialState?.name ?: "") }
-    var icon by remember { mutableStateOf(initialState?.icon ?: ControlAction.PrimaryCustomButton.key) }
-    var content by remember { mutableStateOf(initialState?.content ?: "") }
-    var doubleTapContent by remember { mutableStateOf(initialState?.doubleTapContent ?: "") }
-    var longPressContent by remember { mutableStateOf(initialState?.longPressContent ?: "") }
-    var startUp by remember { mutableStateOf(initialState?.onStartup ?: "") }
-    var editingCode by remember { mutableStateOf<CodeTarget?>(null) }
+    var icon by remember { mutableStateOf(initialState?.icon) }
+    val codes = remember {
+        mutableStateMapOf<ButtonSlot, String>().apply {
+            ButtonSlot.entries.forEach { slot ->
+                put(slot, initialState?.let(slot.initialCode).orEmpty())
+            }
+        }
+    }
+    fun codeOf(slot: ButtonSlot): String = codes[slot].orEmpty()
+
+    // onStartup is init code generated into this button's block of custombuttons.lua
+    // (it needs button_id in scope and runs whether or not user scripts are enabled).
+    // It is not a user-facing slot, so the dialog carries the stored value through
+    // unchanged; startup code of the user's own belongs in the script editor.
+    val onStartup = initialState?.onStartup.orEmpty()
+    var editingSlot by remember { mutableStateOf<ButtonSlot?>(null) }
     var confirmingDelete by remember { mutableStateOf(false) }
 
     if (confirmingDelete) {
@@ -92,25 +124,14 @@ fun CustomButtonButtonDialog(
         return
     }
 
-    editingCode?.let { target ->
-        val code = when (target) {
-            CodeTarget.Tap -> content
-            CodeTarget.DoubleTap -> doubleTapContent
-            CodeTarget.LongPress -> longPressContent
-            CodeTarget.Startup -> startUp
-        }
+    editingSlot?.let { slot ->
         CustomButtonCodeDialog(
-            titleRes = target.titleRes(),
-            initialCode = code,
-            onDismissRequest = { editingCode = null },
+            titleRes = slot.editorTitleRes,
+            initialCode = codeOf(slot),
+            onDismissRequest = { editingSlot = null },
             onConfirm = { updated ->
-                when (target) {
-                    CodeTarget.Tap -> content = updated
-                    CodeTarget.DoubleTap -> doubleTapContent = updated
-                    CodeTarget.LongPress -> longPressContent = updated
-                    CodeTarget.Startup -> startUp = updated
-                }
-                editingCode = null
+                codes[slot] = updated
+                editingSlot = null
             },
         )
         return
@@ -137,16 +158,18 @@ fun CustomButtonButtonDialog(
                         Text(text = stringResource(MR.strings.action_cancel))
                     }
                     TextButton(
-                        enabled = title.isNotEmpty() && content.isNotEmpty() && !titleAlreadyExists,
+                        enabled = title.isNotEmpty() &&
+                            codeOf(ButtonSlot.Tap).isNotEmpty() &&
+                            !titleAlreadyExists,
                         onClick = {
                             onAction(
                                 title,
-                                content,
-                                doubleTapContent,
-                                longPressContent,
-                                startUp,
+                                codeOf(ButtonSlot.Tap),
+                                codeOf(ButtonSlot.DoubleTap),
+                                codeOf(ButtonSlot.LongPress),
+                                onStartup,
                                 icon,
-                                content.isToggleButton(startUp),
+                                codeOf(ButtonSlot.Tap).isToggleButton(onStartup),
                             )
                             onDismissRequest()
                         },
@@ -174,51 +197,43 @@ fun CustomButtonButtonDialog(
                 verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text(text = stringResource(AYMR.strings.pref_player_custom_button_title)) },
-                    supportingText = {
-                        val msgRes = if (title.isNotEmpty() && titleAlreadyExists) {
-                            AYMR.strings.pref_player_custom_button_error_exists
-                        } else {
-                            MR.strings.information_required_plain
-                        }
-                        Text(text = stringResource(msgRes))
-                    },
-                    isError = title.isNotEmpty() && titleAlreadyExists,
-                    singleLine = true,
-                )
-
-                ButtonIconPicker(selected = icon, onSelect = { icon = it })
-
-                ControlInput.entries.forEach { input ->
-                    val code = when (input) {
-                        ControlInput.Tap -> content
-                        ControlInput.DoubleTap -> doubleTapContent
-                        ControlInput.LongPress -> longPressContent
-                    }
-                    CustomButtonInputRow(
-                        input = input,
-                        code = code,
-                        onCodeChange = { updated ->
-                            when (input) {
-                                ControlInput.Tap -> content = updated
-                                ControlInput.DoubleTap -> doubleTapContent = updated
-                                ControlInput.LongPress -> longPressContent = updated
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                ) {
+                    OutlinedTextField(
+                        modifier = Modifier.weight(1f),
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text(text = stringResource(AYMR.strings.pref_player_custom_button_title)) },
+                        supportingText = {
+                            val msgRes = if (title.isNotEmpty() && titleAlreadyExists) {
+                                AYMR.strings.pref_player_custom_button_error_exists
+                            } else {
+                                MR.strings.information_required_plain
                             }
+                            Text(text = stringResource(msgRes))
                         },
-                        onEditCode = {
-                            editingCode = when (input) {
-                                ControlInput.Tap -> CodeTarget.Tap
-                                ControlInput.DoubleTap -> CodeTarget.DoubleTap
-                                ControlInput.LongPress -> CodeTarget.LongPress
-                            }
-                        },
+                        isError = title.isNotEmpty() && titleAlreadyExists,
+                        singleLine = true,
+                    )
+
+                    ButtonIconPicker(
+                        buttonId = initialState?.id ?: 0L,
+                        selected = icon,
+                        onSelect = { icon = it },
+                        modifier = Modifier.padding(top = MaterialTheme.padding.extraSmall),
                     )
                 }
 
-                CustomButtonStartupRow(onEditCode = { editingCode = CodeTarget.Startup })
+                ButtonSlot.entries.forEach { slot ->
+                    CustomButtonActionRow(
+                        labelRes = slot.labelRes,
+                        code = codeOf(slot),
+                        onEditCode = { editingSlot = slot },
+                    )
+                }
             }
         },
     )
@@ -226,35 +241,33 @@ fun CustomButtonButtonDialog(
 
 @Composable
 private fun ButtonIconPicker(
-    selected: String,
-    onSelect: (String) -> Unit,
+    buttonId: Long,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val selectedChoice = controlButtonIconChoices.firstOrNull { it.key == selected }
-        ?: controlButtonIconChoices.first { it.key == ControlAction.PrimaryCustomButton.key }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = true },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
-        ) {
-            Icon(imageVector = selectedChoice.icon, contentDescription = null)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(AYMR.strings.pref_player_custom_button_icon),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = stringResource(selectedChoice.action.stringRes),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+    Box(modifier = modifier) {
+        IconButton(onClick = { expanded = true }) {
+            Icon(
+                imageVector = customButtonIcon(buttonId, selected),
+                contentDescription = stringResource(AYMR.strings.pref_player_custom_button_icon),
+            )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium)) {
+                        Icon(imageVector = customButtonIcon(buttonId, null), contentDescription = null)
+                        Text(text = stringResource(MR.strings.label_default))
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    onSelect(null)
+                },
+            )
             controlButtonIconChoices.forEach { choice ->
                 DropdownMenuItem(
                     text = {
@@ -274,85 +287,34 @@ private fun ButtonIconPicker(
 }
 
 @Composable
-private fun CustomButtonInputRow(
-    input: ControlInput,
+private fun CustomButtonActionRow(
+    labelRes: StringResource,
     code: String,
-    onCodeChange: (String) -> Unit,
     onEditCode: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val assignedAction = code.assignedControlAction()
-    val title = when {
-        assignedAction != null -> stringResource(assignedAction.stringRes)
-        code.isBlank() -> stringResource(MR.strings.none)
-        else -> stringResource(AYMR.strings.single_action_custom)
-    }
-
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEditCode)
+            .heightIn(min = DIALOG_ROW_MIN_HEIGHT),
         verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = true },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = stringResource(input.labelRes()), style = MaterialTheme.typography.bodyMedium)
-                    Text(text = title, style = MaterialTheme.typography.bodySmall)
-                }
-                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                ControlAction.selectable
-                    .filterNot { it == ControlAction.PrimaryCustomButton }
-                    .forEach { action ->
-                        DropdownMenuItem(
-                            text = { Text(text = stringResource(action.stringRes)) },
-                            onClick = {
-                                expanded = false
-                                onCodeChange(action.toControlActionLua())
-                            },
-                        )
-                    }
-                DropdownMenuItem(
-                    text = { Text(text = stringResource(AYMR.strings.single_action_custom)) },
-                    onClick = {
-                        expanded = false
-                        if (assignedAction != null) onCodeChange("")
-                        onEditCode()
-                    },
-                )
-            }
-        }
-        IconButton(onClick = onEditCode) {
-            Icon(
-                imageVector = Icons.Outlined.Edit,
-                contentDescription = stringResource(MR.strings.action_edit),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CustomButtonStartupRow(onEditCode: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
     ) {
         Text(
-            text = stringResource(AYMR.strings.pref_player_custom_button_startup),
+            text = stringResource(labelRes),
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onEditCode) {
-            Icon(
-                imageVector = Icons.Outlined.Edit,
-                contentDescription = stringResource(MR.strings.action_edit),
-            )
-        }
+        Text(
+            text = code.actionLabel(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -377,12 +339,27 @@ private fun CustomButtonCodeDialog(
         onDismissRequest = onDismissRequest,
         title = { Text(text = stringResource(titleRes)) },
         text = {
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.copy(luaHighlight.toAnnotatedString(it.text)) },
-                minLines = 8,
-                maxLines = 16,
-            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
+            ) {
+                CodeActionPicker(
+                    code = code.text,
+                    onSelect = { lua ->
+                        code = TextFieldValue(
+                            annotatedString = luaHighlight.toAnnotatedString(lua),
+                            selection = TextRange(lua.length),
+                            composition = null,
+                        )
+                    },
+                )
+
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it.copy(luaHighlight.toAnnotatedString(it.text)) },
+                    minLines = 8,
+                    maxLines = 16,
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(code.text) }) {
@@ -397,17 +374,52 @@ private fun CustomButtonCodeDialog(
     )
 }
 
-private fun CodeTarget.titleRes(): StringResource = when (this) {
-    CodeTarget.Tap -> AYMR.strings.pref_player_custom_button_content
-    CodeTarget.DoubleTap -> AYMR.strings.pref_player_custom_button_content_double
-    CodeTarget.LongPress -> AYMR.strings.pref_player_custom_button_content_long
-    CodeTarget.Startup -> AYMR.strings.pref_player_custom_button_startup
+@Composable
+private fun CodeActionPicker(
+    code: String,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+                .heightIn(min = DIALOG_ROW_MIN_HEIGHT),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = code.actionLabel(),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            ControlAction.selectable
+                .filterNot { it == ControlAction.PrimaryCustomButton }
+                .forEach { action ->
+                    DropdownMenuItem(
+                        text = { Text(text = stringResource(action.stringRes)) },
+                        onClick = {
+                            expanded = false
+                            onSelect(action.toControlActionLua())
+                        },
+                    )
+                }
+        }
+    }
 }
 
-private fun ControlInput.labelRes(): StringResource = when (this) {
-    ControlInput.Tap -> AYMR.strings.pref_player_controls_tap
-    ControlInput.DoubleTap -> AYMR.strings.pref_player_controls_double_tap
-    ControlInput.LongPress -> AYMR.strings.pref_player_controls_long_press
+@Composable
+private fun String.actionLabel(): String {
+    val assignedAction = assignedControlAction()
+    return when {
+        assignedAction != null -> stringResource(assignedAction.stringRes)
+        isBlank() -> stringResource(MR.strings.none)
+        else -> stringResource(AYMR.strings.single_action_custom)
+    }
 }
 
 private val controlActionLuaPattern = Regex(

@@ -239,7 +239,25 @@ class BrowseSourceViewModel(
      * re-collection reaches every entry's same verdict and the listing comes
      * back as it was left.
      */
-    private val viewedTrim: Flow<ViewedAnimeIds?> = combine(
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT) -->
+    /**
+     * The entry the listing has settled on, or null before it has settled once.
+     *
+     * Held here rather than in the pager because it is the UI that knows it and
+     * the pager that needs it: the layouts already work out where the user is
+     * for the anchor (see BrowseListingAnchor), and coverage needs the same
+     * answer to tell a page the user went PAST from a page that merely loaded.
+     * Read per load rather than collected, for the same reason the trim toggle
+     * is - a walk in progress should see where the user is now.
+     */
+    private val reachedEntry = MutableStateFlow<Long?>(null)
+
+    fun noteEntryReached(animeId: Long) {
+        reachedEntry.value = animeId
+    }
+    // <-- AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+
+    private val recordedTrim: Flow<ViewedAnimeIds?> = combine(
         state.map { it.listing }.distinctUntilChanged(),
         hideViewedPreference.changes().distinctUntilChanged(),
     ) { _, trimViewed -> trimViewed }
@@ -247,9 +265,48 @@ class BrowseSourceViewModel(
         .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
     // <-- AM (BROWSE_HIDE_VIEWED)
 
+    // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) -->
+    /**
+     * Entries that were already viewed when the page carrying them loaded.
+     *
+     * The read above happens when the listing is OPENED, and that is the only
+     * moment it happens, so it cannot answer for a page fetched later against a
+     * table that has moved since. A refresh is where that shows: the pager
+     * refetches from page one - a pull to refresh, or the restart a failed jump
+     * triggers (see BaseSourcePagingSource) - and every one of those pages is
+     * trimmed against a reading taken before the session's watching, so what
+     * was watched comes back.
+     *
+     * So each page is read as it lands and its verdict kept here, which is
+     * where the rule belongs: an entry with a history row is viewed, whatever
+     * page it is on and whether or not that page is part of a run.
+     *
+     * Grows as pages load and holds only entries viewed BEFORE their own page
+     * arrived, which is what keeps this a decision per page rather than a live
+     * condition over the listing. Nothing already on screen is ever in a batch
+     * added here, so watching a card never pulls it out from under the person
+     * watching it.
+     *
+     * Reset when the listing changes, since the next ordering refetches from
+     * page one and will report its own verdicts.
+     */
+    private val viewedAtLoad = MutableStateFlow<Set<Long>>(emptySet())
+
+    /** The trim as one verdict: the listing's opening read plus each page's own. */
+    private val viewedTrim: Flow<ViewedTrim?> = recordedTrim
+        .combine(viewedAtLoad) { recorded, atLoad ->
+            recorded?.let { ViewedTrim(recorded = it, atLoad = atLoad) }
+        }
+        .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+    // <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
+
     val animePagerFlowFlow = state.map { it.listing }
         .distinctUntilChanged()
         .map { listing ->
+            // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): a new ordering refetches
+            // from page one, so the verdicts of the old one describe pages that
+            // no longer exist.
+            viewedAtLoad.value = emptySet()
             val pager = Pager(PagingConfig(pageSize = 25)) {
                 // AM (A_COVERAGE_IS_OBSERVED_NOT_INFERRED): the ordering this
                 // listing's page observations belong to. Filters are part of it,
@@ -268,6 +325,15 @@ class BrowseSourceViewModel(
                     // the same reason as skipCovered above - changing the
                     // setting must reach a walk already in progress.
                     coveredFraction = { sourcePreferences.browsePageSkipThreshold.get() },
+                    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): read per
+                    // load, so a page folds into a run as soon as the user is
+                    // past it rather than on whatever the position was when the
+                    // listing opened.
+                    currentEntry = { reachedEntry.value },
+                    // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): collected into the
+                    // trim's second half, so the page is filtered by what the
+                    // table said as it arrived.
+                    noteViewedAtLoad = { viewed -> viewedAtLoad.update { it + viewed } },
                 )
             }.flow.map { pagingData ->
                 // AM (A_CARD_OBSERVES_ONLY_WHILE_IT_IS_WATCHED) -->
@@ -328,10 +394,13 @@ class BrowseSourceViewModel(
             // this flow emits again, which is what lets the toggle clean up -
             // or restore - the pages already on screen without refetching one.
             //
-            // That re-run is also why [viewedTrim] holds its answer still: the
-            // transform cannot tell a toggle from the screen merely being
+            // That re-run is also why [recordedTrim] holds its answer still:
+            // the transform cannot tell a toggle from the screen merely being
             // collected again - leaving a source and coming back is the latter -
-            // so the verdict it is handed has to be the same one either way.
+            // so the reading of the TABLE it is handed has to be the same one
+            // either way. AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) is what covers
+            // the pages fetched after that reading was taken, without turning
+            // the trim into something that re-decides what is already drawn.
             combine(pager, viewedTrim) { pagingData, viewed ->
                 if (viewed == null) return@combine pagingData
                 pagingData.filter { it.value.id !in viewed }
@@ -436,6 +505,35 @@ class BrowseSourceViewModel(
                     }
                 }
             }
+
+            // AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
+            // The loop above only recognises a tag that the source declared as
+            // a filter OF ITS OWN NAME - a checkbox called "Comedy", a Select
+            // value called "Comedy". A source whose tags are open-ended (a feed
+            // site, where every clip carries whatever words its uploader typed)
+            // can never declare them, so nothing ever matched and every tag tap
+            // fell through to the free-text branch below: the tag went into the
+            // search box as plain words and the site searched titles with it.
+            // That is not a tag search, and it is nothing the Copy action in
+            // the same menu could not already do.
+            //
+            // So: a source that cannot enumerate its tags can still accept one,
+            // by declaring a text filter for them. Matched by name, which is
+            // how the whole declared-filter protocol is keyed (see JsFilters -
+            // a project reads back `args.filters['Tag']`), and a name is the
+            // only thing the host can match on without the source handing over
+            // a vocabulary it does not have.
+            //
+            // The free-text fallback stays for a source that declares neither,
+            // because the alternative is a menu action that does nothing.
+            if (!genreExists) {
+                val tagFilter = defaultFilters.findTextFilterNamed(TAG_FILTER_NAMES)
+                if (tagFilter != null) {
+                    tagFilter.state = genreName
+                    genreExists = true
+                }
+            }
+            // <-- AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG)
 
             state.update {
                 val listing = if (genreExists) {
@@ -891,3 +989,57 @@ class BrowseSourceViewModel(
         val selectionMode get() = selection.isNotEmpty()
     }
 }
+
+// AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) -->
+/**
+ * One trim verdict over two readings of the same table.
+ *
+ * [recorded] is the source's viewed entries as of the listing being opened or
+ * the toggle flipped - one read, held still, because the trim runs over pages
+ * that are already on screen and must reach the same verdict every time it
+ * does. [atLoad] is what each page since was read against as it arrived, which
+ * the first read cannot answer for and which is viewed just the same.
+ *
+ * A pair rather than one merged structure: [recorded] is built once for up to a
+ * hundred thousand ids and is immutable (see ViewedAnimeIds), and rebuilding it
+ * per page to add a handful would undo the point of it. Two membership tests,
+ * the cheap one second.
+ */
+private class ViewedTrim(
+    private val recorded: ViewedAnimeIds,
+    private val atLoad: Set<Long>,
+) {
+    operator fun contains(id: Long): Boolean = id in recorded || id in atLoad
+}
+// <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
+
+// AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
+/**
+ * The names a text filter may carry to be offered a tapped tag.
+ *
+ * Lower case; a declared name is trimmed and lowered before it is matched.
+ */
+private val TAG_FILTER_NAMES = setOf("tag", "tags", "genre", "genres")
+
+/**
+ * The first text filter declared under one of [names], a group's children
+ * included.
+ *
+ * One level of nesting, which is as deep as the filter sheet renders and as
+ * deep as the host ever builds (see JsFilters.toAnimeFilter).
+ */
+private fun AnimeFilterList.findTextFilterNamed(names: Set<String>): SourceModelFilter.Text? {
+    fun matches(filter: SourceModelFilter<*>): SourceModelFilter.Text? =
+        (filter as? SourceModelFilter.Text)?.takeIf { it.name.trim().lowercase() in names }
+
+    forEach { filter ->
+        matches(filter)?.let { return it }
+        if (filter is SourceModelFilter.Group<*>) {
+            filter.state.forEach { child ->
+                if (child is SourceModelFilter<*>) matches(child)?.let { return it }
+            }
+        }
+    }
+    return null
+}
+// <-- AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG)

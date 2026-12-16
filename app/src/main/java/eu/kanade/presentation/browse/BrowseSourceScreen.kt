@@ -86,6 +86,11 @@ fun BrowseSourceContent(
     // AM (BROWSE_SCROLLER): the settled item in the scroller layout, for
     // whoever wants to act on it. Ignored by every other layout.
     onActiveIndexChange: (Int) -> Unit = {},
+    // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT): the entry the user has
+    // settled on, which is what tells coverage which pages they have gone past
+    // rather than merely loaded. Defaulted for the screens that pick a
+    // migration target, whose walks record nothing.
+    onEntryReached: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -186,6 +191,8 @@ fun BrowseSourceContent(
             onCreatorSearch = onCreatorSearch,
             // <-- AM (BROWSE_SCROLLER_CARD_ACTIONS)
             onActiveIndexChange = onActiveIndexChange,
+            // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+            onEntryReached = onEntryReached,
         )
         return
     }
@@ -204,6 +211,8 @@ fun BrowseSourceContent(
                 onAnimeDoubleClick = onAnimeDoubleClick,
                 // AM (BROWSE_SELECTION)
                 selection = selection,
+                // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+                onEntryReached = onEntryReached,
             )
         }
         LibraryDisplayMode.List -> {
@@ -222,6 +231,8 @@ fun BrowseSourceContent(
                 onAnimeDoubleClick = onAnimeDoubleClick,
                 // AM (BROWSE_SELECTION)
                 selection = selection,
+                // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+                onEntryReached = onEntryReached,
             )
         }
         LibraryDisplayMode.CompactGrid, LibraryDisplayMode.CoverOnlyGrid -> {
@@ -237,6 +248,8 @@ fun BrowseSourceContent(
                 onAnimeDoubleClick = onAnimeDoubleClick,
                 // AM (BROWSE_SELECTION)
                 selection = selection,
+                // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
+                onEntryReached = onEntryReached,
             )
         }
     }

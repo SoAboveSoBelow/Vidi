@@ -72,6 +72,7 @@ import eu.kanade.tachiyomi.ui.player.controls.DoubleTapToSeekOvals
 import eu.kanade.tachiyomi.ui.player.controls.GestureHandler
 import eu.kanade.tachiyomi.ui.player.controls.LocalPlayerButtonsClickEvent
 import eu.kanade.tachiyomi.ui.player.controls.PlayerControls
+import eu.kanade.tachiyomi.ui.player.controls.components.sheets.MoreSheetSettings
 import eu.kanade.tachiyomi.ui.player.controls.PlayerDialogs
 // AM (CUSTOM_EPISODE_ORDER) -->
 import eu.kanade.tachiyomi.ui.player.controls.components.dialogs.SeasonAdvanceDialog
@@ -129,6 +130,9 @@ fun PlayerScreen(
      * gesture layer included, is the session's as usual.
      */
     isLayoutEditor: Boolean = false,
+    // AM (SCROLLER_CONTROLS_SURFACE): which surface's rows the editor is for,
+    // and the rows this screen previews while editing them.
+    editorSurface: ControlSurface = ControlSurface.Player,
     // <-- AM (CONTROL_BINDINGS)
     modifier: Modifier = Modifier,
 ) {
@@ -482,7 +486,10 @@ fun PlayerScreen(
             )
         } else {
             val mpvVolume by viewModel.propFlow<Int>("volume").collectAsStateWithLifecycle()
-            val readAhead by viewModel.propFlow<Float>("demuxer-cache-time").collectAsStateWithLifecycle()
+            // AM (A_PAIRS_BUFFER_IS_BOTH_HALVES): the entry's buffer rather than
+            // this instance's, which for a pair is the video half alone - see
+            // PlayerViewModel.bufferedPositionSeconds.
+            val readAhead by viewModel.bufferedPositionSeconds.collectAsStateWithLifecycle()
             val remaining by viewModel.propFlow<Int>("playtime-remaining").collectAsStateWithLifecycle()
             val playbackSpeed by viewModel.propFlow<Float>("speed").collectAsStateWithLifecycle()
 
@@ -907,11 +914,15 @@ fun PlayerScreen(
                             null
                         },
                         arrangingRegion = arranging?.region,
+                        // AM (SCROLLER_CONTROLS_SURFACE): the rows under edit are
+                        // the ones the editor was opened for.
+                        surface = editorSurface,
                         // The row previews locally while dragging and submits its ordered
                         // swaps on release, keeping parent state out of the active gesture.
                         moveSlot = if (isLayoutEditor) {
                             { region, moves ->
-                                val preference = controlBindings.entries(ControlSurface.Player, region)
+                                // AM (SCROLLER_CONTROLS_SURFACE)
+                                val preference = controlBindings.entries(editorSurface, region)
                                 preference.set(preference.get().reordered(moves))
                             }
                         } else {
@@ -966,7 +977,10 @@ fun PlayerScreen(
                     chapters = stateData.chapters,
                     onSeekToChapter = viewModel::selectChapter,
                     decoder = decoder,
-                    onUpdateDecoder = { viewModel.setPropertyString("hwdec", it.value) },
+                    // AM (SCROLLER_MORE)
+                    onUpdateDecoder = {
+                        MoreSheetSettings.applyDecoder(viewModel::setPropertyString, it)
+                    },
                     pitchCorrection = pitchCorrection || mpvAudioPitchCorrection == true,
                     onPitchCorrectionChange = {
                         audioPreferences.enablePitchCorrection.set(it)
@@ -988,23 +1002,21 @@ fun PlayerScreen(
                     audioChannels = audioChannels,
                     sleepTimerTimeRemaining = playbackData.remainingTime,
                     onStartSleepTimer = viewModel::startTimer,
+                    // AM (SCROLLER_MORE)
                     onStatisticsPageChange = { page ->
-                        if ((page == 0) xor
-                            (statisticsPage == 0)
-                        ) {
-                            viewModel.mpvCommand("script-binding", "stats/display-stats-toggle")
-                        }
-                        if (page != 0) viewModel.mpvCommand("script-binding", "stats/display-page-$page")
-                        advancedPreferences.playerStatisticsPage.set(page)
+                        MoreSheetSettings.applyStatisticsPage(
+                            command = { viewModel.mpvCommand(*it) },
+                            preferences = advancedPreferences,
+                            current = statisticsPage,
+                            page = page,
+                        )
                     },
                     onAudioChannelsChange = {
-                        audioPreferences.audioChannels.set(it)
-                        if (it == AudioChannels.ReverseStereo) {
-                            viewModel.setPropertyString(AudioChannels.AutoSafe.property, AudioChannels.AutoSafe.value)
-                        } else {
-                            viewModel.setPropertyString(AudioChannels.ReverseStereo.property, "")
-                        }
-                        viewModel.setPropertyString(it.property, it.value)
+                        MoreSheetSettings.applyAudioChannels(
+                            setProperty = viewModel::setPropertyString,
+                            preferences = audioPreferences,
+                            channels = it,
+                        )
                     },
                     isLocalSource = stateData.currentSource?.isLocal() == true,
                     showSubtitles = showSubtitles,
@@ -1461,7 +1473,8 @@ fun PlayerScreen(
                 val slotEdit = editingSlot
                 if (slotEdit != null) {
                     val preference = remember(slotEdit.region) {
-                        controlBindings.entries(ControlSurface.Player, slotEdit.region)
+                        // AM (SCROLLER_CONTROLS_SURFACE)
+                        controlBindings.entries(editorSurface, slotEdit.region)
                     }
                     val entries = preference.get()
                     SlotEditDialog(

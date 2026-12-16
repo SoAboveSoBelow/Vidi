@@ -5,6 +5,7 @@ import aniyomi.ui.browse.scroller.ScrollerCardRef
 import aniyomi.ui.browse.scroller.ScrollerFeedMedia
 import eu.kanade.tachiyomi.data.media.MediaCache
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
+import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 
 import eu.kanade.domain.anime.model.toSAnime
 import eu.kanade.domain.episode.model.copyFromSEpisode
@@ -12,6 +13,7 @@ import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.network.SourceRequestBudget
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.ui.player.components.HosterState
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
 import kotlinx.coroutines.CancellationException
@@ -76,6 +78,31 @@ class ClipVideoResolver(
             /** Non-null only for an http source, which is what the cache proxy needs. */
             val httpSource: AnimeHttpSource?,
             val headers: Headers?,
+            // AM (SCROLLER_QUALITY) -->
+            /**
+             * The renditions this was chosen out of, and where in them it sits.
+             *
+             * Empty for a card the listing stated its media for: that path
+             * never visits a hoster, so there is one url by construction and
+             * nothing to choose between. Everything else carries what
+             * HosterLoader.selectVideo already knew.
+             */
+            val hosterStates: List<HosterState> = emptyList(),
+            val hosterIndex: Int = -1,
+            val videoIndex: Int = -1,
+            /**
+             * The chosen rendition's label, which is the quality half of the
+             * cache key - see [cacheKey]. Null where there is only one.
+             */
+            val quality: String? = null,
+            /**
+             * What this card is, for the shared link cache - see [sharedKey].
+             * The entry always; the episode only where the card carries a real
+             * row rather than one made for the feed.
+             */
+            val cardAnimeId: Long = -1L,
+            val cardEpisodeId: Long? = null,
+            // <-- AM (SCROLLER_QUALITY)
         ) : Result
         data object Unresolved : Result
     }
@@ -160,10 +187,19 @@ class ClipVideoResolver(
                 // <-- AM (ENTRY_SCROLLER)
 
                 val hosters = episodeLoader.getHosters(episode, anime, source)
-                val video = hosterLoader.getBestVideo(source, hosters)
+                // AM (SCROLLER_QUALITY): the selection rather than just the
+                // video, so the card can offer the qualities it was chosen
+                // from. The walk is the same one and costs the same requests.
+                val selection = hosterLoader.selectVideo(source, hosters)
                     ?: return@withIOContext Result.Unresolved
+                val video = selection.video
 
-                val resolved = hosterLoader.getResolvedVideo(source, video) ?: video
+                // AM (ONE_QUALITY_RESOLUTION)
+                val resolved = hosterLoader.resolveRendition(
+                    source = source,
+                    video = video,
+                    sharedKey = sharedKey(anime.id, episode.id, video.videoTitle),
+                ) ?: video
                 // videoUrl is a non-null String that defaults to empty, and
                 // the "null" sentinel is what Video's own factory writes when
                 // a source hands it nothing.
@@ -176,6 +212,14 @@ class ClipVideoResolver(
                     httpHeaderFields = httpHeaderFields(resolved, httpSource),
                     httpSource = httpSource,
                     headers = resolved.headers ?: httpSource?.headers,
+                    // AM (SCROLLER_QUALITY)
+                    hosterStates = selection.hosterStates,
+                    hosterIndex = selection.hosterIndex,
+                    videoIndex = selection.videoIndex,
+                    quality = resolved.videoTitle.takeIf { it.isNotEmpty() },
+                    // AM (ONE_QUALITY_RESOLUTION)
+                    cardAnimeId = anime.id,
+                    cardEpisodeId = episode.id,
                 )
             }
         } catch (e: CancellationException) {
@@ -196,6 +240,68 @@ class ClipVideoResolver(
         }
         return result
     }
+
+    // AM (ONE_QUALITY_RESOLUTION) -->
+    /**
+     * What a card knows a rendition by, for the shared link cache.
+     *
+     * The player keys on the episode, which a feed card usually does not have:
+     * its episodes are transient objects never written to the database, so for
+     * those the entry stands in for the episode. Where a card does carry a real
+     * row - an episode feed - its id is used, which is the same key the player
+     * and the downloader write under, so a quality resolved in one is free in
+     * the other.
+     */
+    private fun sharedKey(animeId: Long, episodeId: Long?, quality: String): String? =
+        ResolvedVideoCache.key(episodeId?.takeIf { it > 0 } ?: -animeId, quality)
+
+    private fun sharedKey(playable: Result.Playable, hosterIndex: Int, videoIndex: Int): String? {
+        val ready = playable.hosterStates.getOrNull(hosterIndex) as? HosterState.Ready
+        val quality = ready?.videoList?.getOrNull(videoIndex)?.videoTitle ?: return null
+        return sharedKey(playable.cardAnimeId, playable.cardEpisodeId, quality)
+    }
+    // <-- AM (ONE_QUALITY_RESOLUTION)
+
+    // AM (SCROLLER_QUALITY) -->
+    /**
+     * [playable] played at the rendition at [hosterIndex]/[videoIndex]
+     * instead, or null where that rendition cannot be played.
+     *
+     * An instance method, next to [resolve], because it is the same job: this
+     * resolves one rendition's url where that resolves the chosen one's, and
+     * both need the hoster loader this already holds.
+     *
+     * Nothing is written to the resolve cache. A quality picked on a card is
+     * the same thing it is in the player - a choice about what is playing now,
+     * which the next load of that entry does not inherit.
+     */
+    suspend fun switched(
+        playable: Result.Playable,
+        source: AnimeSource,
+        hosterIndex: Int,
+        videoIndex: Int,
+    ): Result.Playable? {
+        val ready = playable.hosterStates.getOrNull(hosterIndex) as? HosterState.Ready ?: return null
+        val video = ready.videoList.getOrNull(videoIndex) ?: return null
+        // AM (ONE_QUALITY_RESOLUTION): the player's resolution, cache and all,
+        // under the key a card knows a rendition by.
+        val resolved = hosterLoader.resolveRendition(
+            source = source,
+            video = video,
+            sharedKey = sharedKey(playable, hosterIndex, videoIndex),
+        ) ?: return null
+        val url = resolved.videoUrl.takeIf { it != "null" } ?: return null
+        val httpSource = playable.httpSource
+        return playable.copy(
+            url = url,
+            httpHeaderFields = httpHeaderFields(resolved, httpSource),
+            headers = resolved.headers ?: httpSource?.headers,
+            hosterIndex = hosterIndex,
+            videoIndex = videoIndex,
+            quality = resolved.videoTitle.takeIf { it.isNotEmpty() },
+        )
+    }
+    // <-- AM (SCROLLER_QUALITY)
 
     companion object {
         /**
@@ -274,7 +380,15 @@ class ClipVideoResolver(
             animeId: Long,
             playable: Result.Playable,
             owner: String,
-        ): String = proxied(context, retainMaxBytes, playable, playable.url, cacheKey(animeId), owner)
+        ): String = proxied(
+            context,
+            retainMaxBytes,
+            playable,
+            playable.url,
+            // AM (SCROLLER_QUALITY)
+            cacheKey(animeId, playable.quality),
+            owner,
+        )
 
         // AM (A_PAIRS_AUDIO_IS_CACHED_TOO) -->
         /**
@@ -319,7 +433,14 @@ class ClipVideoResolver(
          */
         fun audioCacheKey(animeId: Long, playable: Result.Playable): String? {
             val audioUrl = playable.audioUrl ?: return null
-            return if (audioUrl == playable.url) cacheKey(animeId) else "${cacheKey(animeId)}-audio"
+            // AM (SCROLLER_QUALITY): the video's key carries the rendition, so
+            // a same-file pair follows it; a separate audio file is the same
+            // file whatever the video rendition is, so it does not.
+            return if (audioUrl == playable.url) {
+                cacheKey(animeId, playable.quality)
+            } else {
+                "${cacheKey(animeId)}-audio"
+            }
         }
         // <-- AM (A_PAIRS_AUDIO_IS_CACHED_TOO)
 
@@ -349,7 +470,26 @@ class ClipVideoResolver(
         }
 
         /** The entry's content key, which every host of it shares. */
-        fun cacheKey(animeId: Long) = "scroller-a$animeId"
+        /**
+         * The content key an entry's clip is cached under.
+         *
+         * AM (SCROLLER_QUALITY): the rendition is part of it. It was the entry
+         * alone, which was true while a card had exactly one rendition for the
+         * life of the feed - and the moment a card can be switched it stops
+         * being true in the worst way: the new url would register under the key
+         * the old rendition's bytes are already held at, and the proxy would
+         * serve those bytes as this file's. A stated pair keeps the bare key,
+         * because it has no rendition to name and the player and the downloader
+         * read its bytes by that key.
+         */
+        fun cacheKey(animeId: Long, quality: String? = null): String {
+            val base = "scroller-a$animeId"
+            val safe = quality?.filter { it.isLetterOrDigit() }?.take(MAX_QUALITY_KEY_LENGTH)
+            return if (safe.isNullOrEmpty()) base else "$base-q$safe"
+        }
+
+        /** As MediaProxyServer's own key does, so the two read alike. */
+        private const val MAX_QUALITY_KEY_LENGTH = 24
 
         // AM (PRELOAD_PROGRESSIVE_FILES) -->
         /**
@@ -362,7 +502,8 @@ class ClipVideoResolver(
             val httpSource = playable.httpSource ?: return
             MediaProxyServer.attachCache(MediaCache.get(context, retainMaxBytes > 0, retainMaxBytes))
             val headers = playable.headers ?: httpSource.headers
-            val videoKey = cacheKey(animeId)
+            // AM (SCROLLER_QUALITY)
+            val videoKey = cacheKey(animeId, playable.quality)
             MediaProxyServer.warmFileHead(playable.url, headers, httpSource.client, videoKey)
             val audioUrl = playable.audioUrl ?: return
             val audioKey = audioCacheKey(animeId, playable)?.takeIf { it != videoKey } ?: return

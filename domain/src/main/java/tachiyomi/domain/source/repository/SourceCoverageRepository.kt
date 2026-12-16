@@ -1,41 +1,54 @@
 package tachiyomi.domain.source.repository
 
-import tachiyomi.domain.anime.model.Anime
 // AM (A_RECORDED_SEQUENCES_CAN_BE_DUMPED)
+import tachiyomi.domain.source.model.SequenceWrite
+import tachiyomi.domain.source.model.SourceCoverageSequence
 import tachiyomi.domain.source.model.SourceCoverageUsage
 import tachiyomi.domain.source.model.SourceListingHealth
-import tachiyomi.domain.source.model.SourcePageCoverage
 
-// AM (A_COVERAGE_IS_OBSERVED_NOT_INFERRED) -->
+// AM (A_COVERAGE_IS_A_SEQUENCE_NOT_A_PAGE) -->
 /**
- * Records what a listing's pages held, and reads it back.
+ * Records the runs of a listing the user has walked past, and reads them back.
  *
- * BaseSourcePagingSource both writes these and reads them: it records every page
- * it loads, and uses what was recorded on an earlier walk to skip a page it can
- * prove is already covered. See A_COVERED_PAGE_NEED_NOT_BE_FETCHED there for
- * what "prove" means, which is the whole of the design.
+ * BaseSourcePagingSource both writes these and reads them: it folds in each
+ * page the user is seen to go past, and uses the runs an earlier walk left to
+ * jump a region it can prove is already covered. See
+ * A_COVERED_PAGE_NEED_NOT_BE_FETCHED there for what "prove" means, which is the
+ * whole of the design.
  */
 interface SourceCoverageRepository {
 
     /**
-     * Records one page as loaded.
+     * Which of [animeIds] have been viewed - opened in the player or played as
+     * a card in the feed.
      *
-     * Takes the entries rather than a viewed count: which of them are viewed is
-     * a fact about `history`, not something the caller should have to decide, and
-     * resolving it here keeps the browse paths from carrying a predicate they
-     * would only be passing through. [entries] must be in the order the source
-     * returned them, because the first and last are what a later skip verifies
-     * a region against.
+     * Exposed rather than folded into a record call because the walk needs it
+     * at two moments for the same page: when the page is folded into a run, to
+     * count what the run covers, and when the page is loaded with the trim on,
+     * to drop the entries the user has already seen. One query answers both.
      */
-    suspend fun record(
-        sourceId: Long,
-        listingKey: String,
-        page: Long,
-        entries: List<Anime>,
-        hasNextPage: Boolean,
-    )
+    suspend fun viewedAmong(animeIds: List<Long>): Set<Long>
 
-    suspend fun getByListing(sourceId: Long, listingKey: String): List<SourcePageCoverage>
+    suspend fun getByListing(sourceId: Long, listingKey: String): List<SourceCoverageSequence>
+
+    /**
+     * Applies one fold - see [tachiyomi.domain.source.model.foldPage].
+     *
+     * The save and the deletions go together because they are one change: a
+     * merge writes the joined sequence and drops the one it absorbed, and a
+     * page folded above a sequence moves its head, which is its key.
+     */
+    suspend fun commit(write: SequenceWrite.Save)
+
+    // AM (A_A_SEQUENCE_CHANGED_INSIDE_IS_THE_ONE_WORTH_DROPPING)
+    /**
+     * Forgets one sequence, because its tail was not where its entry count said
+     * it would be - so something was inserted or removed inside it.
+     *
+     * One sequence, not the listing: each is identified by its own content, so
+     * a sequence whose interior changed says nothing about the others.
+     */
+    suspend fun deleteSequence(sourceId: Long, listingKey: String, headUrl: String)
 
     /**
      * This listing's ordering-stability record, or null if it has never failed.
@@ -57,11 +70,11 @@ interface SourceCoverageRepository {
     suspend fun noteStable(sourceId: Long, listingKey: String)
 
     /**
-     * Forgets one listing's coverage, because its ordering moved.
+     * Forgets one listing's coverage entirely.
      *
-     * Called when a loaded page does not match what was recorded for it: the
-     * records describe an ordering that no longer exists, and a shift moves
-     * entries across page boundaries, so none of the listing's rows survive it.
+     * Kept for the callers that void a listing wholesale rather than one
+     * sequence - see RemoveHistory. A sequence that disagrees with itself takes
+     * only itself, which is what [deleteSequence] is for.
      */
     suspend fun deleteByListing(sourceId: Long, listingKey: String)
 
@@ -87,9 +100,9 @@ interface SourceCoverageRepository {
      * walk. What it costs is the requests that walk no longer gets to skip.
      *
      * The source's listing-health rows are deliberately left alone - see
-     * source_page_coverage.sq's deleteBySource for why.
+     * source_sequence.sq's deleteBySource for why.
      */
     suspend fun deleteBySource(sourceId: Long)
     // <-- AM (A_RECORDED_SEQUENCES_CAN_BE_DUMPED)
 }
-// <-- AM (A_COVERAGE_IS_OBSERVED_NOT_INFERRED)
+// <-- AM (A_COVERAGE_IS_A_SEQUENCE_NOT_A_PAGE)

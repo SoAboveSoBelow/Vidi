@@ -75,11 +75,16 @@ fun MoreSheet(
     selectedDecoder: Decoder,
     onSelectDecoder: (Decoder) -> Unit,
     remainingTime: Int,
-    onStartTimer: (Int) -> Unit,
     onStatisticsPageChange: (Int) -> Unit,
     onAudioChannelsChange: (AudioChannels) -> Unit,
     onDismissRequest: () -> Unit,
-    onEnterFiltersPanel: () -> Unit,
+    // AM (SCROLLER_MORE): null where the surface showing this sheet has nowhere
+    // to put the thing behind the button. A feed card has no session to run a
+    // sleep timer for and no panel host to open filters in, while the decoder,
+    // the statistics page and the audio channels below are all properties of
+    // whatever instance is playing - which a card has.
+    onStartTimer: ((Int) -> Unit)? = null,
+    onEnterFiltersPanel: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     PlayerSheet(
@@ -107,7 +112,8 @@ fun MoreSheet(
                     horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
                 ) {
                     var isSleepTimerDialogShown by remember { mutableStateOf(false) }
-                    TextButton(onClick = { isSleepTimerDialogShown = true }) {
+                    // AM (SCROLLER_MORE)
+                    if (onStartTimer != null) TextButton(onClick = { isSleepTimerDialogShown = true }) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
@@ -128,12 +134,13 @@ fun MoreSheet(
                                 TimePickerDialog(
                                     remainingTime = remainingTime,
                                     onDismissRequest = { isSleepTimerDialogShown = false },
-                                    onTimeSelect = onStartTimer,
+                                    onTimeSelect = { onStartTimer(it) },
                                 )
                             }
                         }
                     }
-                    TextButton(onClick = onEnterFiltersPanel) {
+                    // AM (SCROLLER_MORE)
+                    if (onEnterFiltersPanel != null) TextButton(onClick = onEnterFiltersPanel) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
