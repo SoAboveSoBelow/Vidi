@@ -352,9 +352,24 @@ sealed interface ControlAction {
          */
         // <-- AM (A_LOOPING_IS_THE_USERS_CALL)
 
+        /**
+         * Natives that no longer have a seeded Lua row of their own.
+         *
+         * [nativeOrder] is append-only, so a merged-away button keeps its index
+         * and every id after it stays put. What changes is that resolution must
+         * stop sending its slots to a row that is not there - a slot pointed at a
+         * missing row resolves to None, which is how a bound control comes to be
+         * drawn and do nothing. Retired here, the action keeps its own binding and
+         * its hand-written control, and stays dispatchable by key from Lua.
+         */
+        // AM (ROTATION_IS_THREE_STATES): lock is rotation's long press now - see 194.sqm.
+        private val retiredNativeButtons: Set<ControlAction> = setOf(Lock)
+
         /** Stable seeded Lua row for a native default button; user buttons use positive IDs. */
-        fun nativeButtonId(action: ControlAction): Long? = nativeOrder.indexOf(action)
-            .takeIf { it > 0 }
+        fun nativeButtonId(action: ControlAction): Long? = action
+            .takeIf { it !in retiredNativeButtons }
+            ?.let { nativeOrder.indexOf(it) }
+            ?.takeIf { it > 0 }
             ?.let { -(it + 1).toLong() }
 
         // AM (ENTRY_SCROLLER) -->

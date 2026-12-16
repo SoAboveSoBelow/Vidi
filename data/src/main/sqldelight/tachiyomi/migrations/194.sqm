@@ -1,0 +1,16 @@
+-- AM (ROTATION_IS_THREE_STATES): rotation and lock were two buttons for one
+-- corner of the row. Rotation now cycles auto/landscape/portrait instead of
+-- flipping between two, and the touch lock - which is a press you undo from its
+-- own overlay, not a state you cycle through - becomes rotation's long press.
+--
+-- Lock's row goes, because the rows are the button list: leaving it would leave
+-- the two buttons this merge exists to collapse. The action itself stays
+-- dispatchable by key, which is what rotation's long press calls.
+--
+-- Only an untouched row is given the long press: an install that wrote its own
+-- long press onto rotation keeps it.
+UPDATE custom_buttons
+SET longPressContent = 'aniyomi.control_action("lock")'
+WHERE _id = -11 AND longPressContent = '';
+
+DELETE FROM custom_buttons WHERE _id = -10;

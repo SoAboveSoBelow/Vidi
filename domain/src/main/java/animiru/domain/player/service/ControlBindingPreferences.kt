@@ -595,8 +595,12 @@ class ControlBindingPreferences(
             val bottom = preferenceStore
                 .getEnumSlots(
                     "pref_bottom_player_buttons",
+                    // AM (ROTATION_IS_THREE_STATES): rotation absorbed lock's slot.
+                    // Rotation cycles auto/landscape/portrait, and the touch lock
+                    // rides the long press of rotation's own row - a slot's own
+                    // longPress is replaced by its row's when the layout resolves,
+                    // so the row is the only place that binding can live.
                     listOf(
-                        BottomPlayerButton.Lock,
                         BottomPlayerButton.Rotation,
                         BottomPlayerButton.Speed,
                         BottomPlayerButton.Chapters,

@@ -135,6 +135,7 @@ import eu.kanade.tachiyomi.ui.player.components.MIN_BRIGHTNESS
 import eu.kanade.tachiyomi.ui.player.components.PlaylistSeasons
 import eu.kanade.tachiyomi.ui.player.components.getChangedAt
 import eu.kanade.tachiyomi.ui.player.controls.components.IndexedSegment
+import eu.kanade.tachiyomi.ui.player.controls.components.RotationCycle
 import eu.kanade.tachiyomi.ui.player.domain.AudioManager
 import eu.kanade.tachiyomi.ui.player.domain.BrightnessManager
 import eu.kanade.tachiyomi.ui.player.domain.VideoZoomState
@@ -4366,18 +4367,7 @@ class PlayerViewModel(
     }
 
     private fun cycleRotations() {
-        val orientation = when (playbackData.value.currentOrientation) {
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
-            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT,
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-            -> {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            }
-            else -> {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            }
-        }
-        updatePlaybackData { it.copy(currentOrientation = orientation) }
+        updatePlaybackData { it.copy(currentOrientation = RotationCycle.next(it.currentOrientation)) }
     }
 
     // === Casting ===

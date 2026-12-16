@@ -785,6 +785,7 @@ fun PlayerControls(
                     availability = controlAvailability,
                     onLockControls = { if (editSlot == null) onPlayerEvent(PlayerEvent.LockControls(true)) },
                     onCycleRotation = { if (editSlot == null) onPlayerEvent(PlayerEvent.CycleRotation) },
+                    currentOrientation = playbackData.currentOrientation,
                     onPlaybackSpeedChange = { if (editSlot == null) onPlayerEvent(PlayerEvent.ChangeSpeed(it)) },
                     onOpenSheet = { if (editSlot == null) onPlayerEvent(PlayerEvent.SetSheet(it)) },
                     onPipClick = { if (editSlot == null) onPlayerEvent(PlayerEvent.EnterPip) },

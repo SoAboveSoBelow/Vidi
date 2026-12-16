@@ -1,7 +1,6 @@
 package aniyomi.ui.browse.scroller
 
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,6 +21,7 @@ import animiru.domain.player.service.GesturePreferences
 import animiru.domain.player.service.PlayerPreferences
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.ui.player.components.HosterState
+import eu.kanade.tachiyomi.ui.player.controls.components.RotationCycle
 import animiru.domain.player.model.AudioChannels
 import animiru.domain.player.service.AdvancedPlayerPreferences
 import animiru.domain.player.service.AudioPreferences
@@ -1561,10 +1561,7 @@ class ScrollerPlaybackState internal constructor(
         private set
 
     fun cycleRotation() {
-        orientation = when (orientation) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
+        orientation = RotationCycle.next(orientation)
     }
 
     /** Whether [cardId] is looping, which every card does until asked not to. */
