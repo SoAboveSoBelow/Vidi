@@ -89,6 +89,15 @@ val controlButtonIconChoices: List<ControlButtonIconChoice> = ControlAction.sele
         )
     }
 
+/**
+ * The icon a custom button actually draws with: its chosen icon, else the seeded
+ * native action's icon for that id, else the generic custom-button icon. Shared so
+ * previews cannot drift from what the player renders.
+ */
+fun customButtonIcon(id: Long, iconKey: String?): ImageVector =
+    controlActionIcon(ControlAction.CustomButton(id = id, icon = iconKey))
+        ?: Icons.Filled.TouchApp
+
 fun controlButtonIcon(key: String): ImageVector? = ControlAction.fromKey(key)?.let { action ->
     controlActionIcon(action) ?: Icons.Filled.PlayCircleOutline
 }
