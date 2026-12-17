@@ -11,6 +11,7 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
+import eu.kanade.tachiyomi.ui.category.sources.SourceCategoryScreen
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.authenticate
 import mihon.app.di.appGraph
 import tachiyomi.core.common.i18n.stringResource
@@ -20,6 +21,7 @@ import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 
 object SettingsBrowseScreen : SearchableSettings {
 
@@ -36,11 +38,58 @@ object SettingsBrowseScreen : SearchableSettings {
         val getExtensionStoreCountAsFlow = remember { context.appGraph.getExtensionStoreCountAsFlow }
 
         val reposCount by getExtensionStoreCountAsFlow().collectAsState(0)
+        // AM (KOMIKKU_BROWSE)
+        val sourceCategories by sourcePreferences.sourcesTabCategories.collectAsState()
+        // AM (KOMIKKU_BROWSE)
+        val uiPreferences = remember { context.appGraph.uiPreferences }
+        val hideFeedTab by uiPreferences.hideFeedTab.collectAsState()
 
         return listOf(
+            // AM (KOMIKKU_BROWSE) -->
+            Preference.PreferenceGroup(
+                title = stringResource(AMMR.strings.am_feed),
+                preferenceItems = listOf(
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = uiPreferences.hideFeedTab,
+                        title = stringResource(AMMR.strings.am_pref_hide_feed),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = uiPreferences.feedTabInFront,
+                        title = stringResource(AMMR.strings.am_pref_feed_position),
+                        subtitle = stringResource(AMMR.strings.am_pref_feed_position_summary),
+                        enabled = !hideFeedTab,
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.hideInLibraryFeedItems,
+                        title = stringResource(MR.strings.pref_hide_in_library_items),
+                    ),
+                ),
+            ),
+            // <-- AM (KOMIKKU_BROWSE)
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.label_sources),
                 preferenceItems = listOf(
+                    // AM (KOMIKKU_BROWSE) -->
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.action_edit_categories),
+                        subtitle = pluralStringResource(
+                            MR.plurals.num_categories,
+                            sourceCategories.size,
+                            sourceCategories.size,
+                        ),
+                        onClick = { navigator.push(SourceCategoryScreen()) },
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.sourcesTabCategoriesFilter,
+                        title = stringResource(AMMR.strings.am_pref_source_categories_filter),
+                        subtitle = stringResource(AMMR.strings.am_pref_source_categories_filter_summary),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.useNewSourceNavigation,
+                        title = stringResource(AMMR.strings.am_pref_source_navigation),
+                        subtitle = stringResource(AMMR.strings.am_pref_source_navigation_summary),
+                    ),
+                    // <-- AM (KOMIKKU_BROWSE)
                     Preference.PreferenceItem.SwitchPreference(
                         preference = sourcePreferences.hideInLibraryItems,
                         title = stringResource(MR.strings.pref_hide_in_library_items),

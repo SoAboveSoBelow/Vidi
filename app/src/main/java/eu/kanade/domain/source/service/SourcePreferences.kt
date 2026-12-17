@@ -97,6 +97,36 @@ class SourcePreferences(
 
     val pinnedSources: Preference<Set<String>> = preferenceStore.getStringSet("pinned_catalogues", emptySet())
 
+    // AM (KOMIKKU_BROWSE) -->
+    /** The user's source category names. Keys match Komikku's, so its settings carry over. */
+    val sourcesTabCategories: Preference<Set<String>> =
+        preferenceStore.getStringSet("sources_tab_categories", emptySet())
+
+    /**
+     * Source membership in [sourcesTabCategories], one `"<sourceId>|<category>"` entry per
+     * membership. A category name can therefore never contain `|`, which CreateSourceCategory
+     * enforces.
+     */
+    val sourcesTabSourcesInCategories: Preference<Set<String>> =
+        preferenceStore.getStringSet("sources_tab_source_categories", emptySet())
+
+    /** Whether a source in a category is listed only there and not also under its language. */
+    val sourcesTabCategoriesFilter: Preference<Boolean> =
+        preferenceStore.getBoolean("sources_tab_categories_filter", false)
+
+    /**
+     * Whether tapping a source opens its feed (Latest, Popular and its feed's saved searches)
+     * instead of its Popular listing, which also hides the row's Latest button. On by default,
+     * as in Komikku, and under its key.
+     */
+    val useNewSourceNavigation: Preference<Boolean> =
+        preferenceStore.getBoolean("use_new_source_navigation", true)
+
+    /** Komikku's "Hide entries already in library" for feed rows, separate from browse's. */
+    val hideInLibraryFeedItems: Preference<Boolean> =
+        preferenceStore.getBoolean("feed_hide_in_library_items", false)
+    // <-- AM (KOMIKKU_BROWSE)
+
     val lastUsedSource: Preference<Long> = preferenceStore.getLong(
         Preference.appStateKey("last_catalogue_source"),
         -1,

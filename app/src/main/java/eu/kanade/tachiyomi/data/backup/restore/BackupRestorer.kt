@@ -11,9 +11,11 @@ import eu.kanade.tachiyomi.data.backup.models.BackupAnime
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupCustomButtons
 import eu.kanade.tachiyomi.data.backup.models.BackupExtension
+import eu.kanade.tachiyomi.data.backup.models.BackupFeed
 import eu.kanade.tachiyomi.data.backup.models.BackupJsProject
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
+import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.restore.restorers.AnimeRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.BackupEntryResolver
@@ -23,9 +25,11 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.DownloadStateRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.EntryExtrasRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionsRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.FeedRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.JsProjectsRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MergeRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -68,6 +72,9 @@ class BackupRestorer(
     private val extensionsRestorer: ExtensionsRestorer,
     // AM (JS_PROJECT_SOURCES) -->
     private val jsProjectsRestorer: JsProjectsRestorer,
+    // AM (KOMIKKU_BROWSE)
+    private val savedSearchRestorer: SavedSearchRestorer,
+    private val feedRestorer: FeedRestorer,
     // <-- AM (JS_PROJECT_SOURCES)
     // <-- AY
     // AM -->
@@ -171,7 +178,12 @@ class BackupRestorer(
                 restoreAppPreferences(backup.backupPreferences, backup.backupCategories.takeIf { options.categories })
             }
             if (options.sourceSettings) {
-                restoreSourcePreferences(backup.backupSourcePreferences)
+                // AM (KOMIKKU_BROWSE)
+                restoreSourcePreferences(
+                    backup.backupSourcePreferences,
+                    backup.backupSavedSearches,
+                    backup.backupFeeds,
+                )
             }
             if (options.libraryEntries) {
                 restoreAnime(backup.backupAnime, if (options.categories) backup.backupCategories else emptyList())
@@ -398,9 +410,18 @@ class BackupRestorer(
         )
     }
 
-    private fun CoroutineScope.restoreSourcePreferences(preferences: List<BackupSourcePreferences>) = launch {
+    private fun CoroutineScope.restoreSourcePreferences(
+        preferences: List<BackupSourcePreferences>,
+        // AM (KOMIKKU_BROWSE)
+        savedSearches: List<BackupSavedSearch>,
+        feeds: List<BackupFeed>,
+    ) = launch {
         ensureActive()
         preferenceRestorer.restoreSource(preferences)
+        // AM (KOMIKKU_BROWSE): part of the source settings step, so it takes no step of its own.
+        // Saved searches first: feed rows point at them.
+        savedSearchRestorer(savedSearches)
+        feedRestorer(feeds)
 
         val progress = restoreProgress.incrementAndFetch()
         notifier.showRestoreProgress(

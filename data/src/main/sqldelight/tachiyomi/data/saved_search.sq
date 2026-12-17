@@ -1,0 +1,41 @@
+import kotlin.Boolean;
+
+-- AM (KOMIKKU_BROWSE) -->
+-- A source search the user named and kept: a query and the filter sheet's state,
+-- re-applied to the source's own filter list when it is opened again. Komikku's
+-- table, under its name, with filters_json holding Vidi's name-matched encoding
+-- (SavedSearchFilters) rather than Komikku's positional one. A feed_only search
+-- belongs to the one Feed tab row it was made for: it is not listed with the
+-- source's saved searches, and deleting that row deletes it.
+CREATE TABLE saved_search(
+    _id INTEGER NOT NULL PRIMARY KEY,
+    source INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    query TEXT,
+    filters_json TEXT,
+    feed_only INTEGER AS Boolean NOT NULL DEFAULT 0
+);
+
+CREATE INDEX saved_search_source_index ON saved_search(source);
+
+selectBySource:
+SELECT * FROM saved_search WHERE source = :sourceId AND feed_only = 0;
+
+selectById:
+SELECT * FROM saved_search WHERE _id = :id;
+
+selectAll:
+SELECT * FROM saved_search;
+
+insert:
+INSERT INTO saved_search (source, name, query, filters_json, feed_only)
+VALUES (:source, :name, :query, :filtersJson, :feedOnly)
+RETURNING _id;
+
+deleteById:
+DELETE FROM saved_search WHERE _id = :id;
+
+deleteFeedOnlyOfFeed:
+DELETE FROM saved_search
+WHERE feed_only = 1 AND _id = (SELECT saved_search FROM feed_saved_search WHERE _id = :feedId);
+-- <-- AM (KOMIKKU_BROWSE)

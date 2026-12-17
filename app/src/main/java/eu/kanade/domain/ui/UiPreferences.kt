@@ -37,6 +37,12 @@ class UiPreferences(
 
     val relativeTime: Preference<Boolean> = preferenceStore.getBoolean("relative_time_v2", true)
 
+    // AM (KOMIKKU_BROWSE) -->
+    // Komikku's Feed tab settings, under its keys (SY's, from when the tab was "Latest").
+    val hideFeedTab: Preference<Boolean> = preferenceStore.getBoolean("hide_latest_tab", false)
+    val feedTabInFront: Preference<Boolean> = preferenceStore.getBoolean("latest_tab_position", false)
+    // <-- AM (KOMIKKU_BROWSE)
+
     val dateFormat: Preference<String> = preferenceStore.getString("app_date_format", "")
 
     val tabletUiMode: Preference<TabletUiMode> = preferenceStore.getEnum("tablet_ui_mode", TabletUiMode.AUTOMATIC)

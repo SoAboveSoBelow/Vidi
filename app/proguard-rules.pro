@@ -46,6 +46,14 @@
     java.lang.Object readResolve();
 }
 
+# WebView calls these from JavaScript only, so R8 sees no caller and removes them. The keeps above
+# are class-level with no member spec, which does not hold a method R8 considers unreachable. This
+# covers the Cloudflare bypass's interactive-challenge bridge and the Discord login's token bridge,
+# both of which fail silently in release when stripped.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Provided by the OEM at runtime when supported
 -dontwarn androidx.window.extensions.**
 -dontwarn androidx.window.sidecar.**

@@ -1,6 +1,5 @@
 package eu.kanade.presentation.browse
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -19,11 +18,9 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GetApp
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,14 +51,11 @@ import eu.kanade.presentation.anime.components.DotSeparatorNoSpaceText
 import eu.kanade.presentation.browse.components.BaseBrowseItem
 import eu.kanade.presentation.browse.components.ExtensionIcon
 import eu.kanade.presentation.components.AlertDialog
-import eu.kanade.presentation.components.AppBarTitle
-import eu.kanade.presentation.components.SearchToolbar
 import eu.kanade.presentation.components.WarningBanner
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.util.rememberRequestPackageInstallsPermissionState
 import eu.kanade.tachiyomi.extension.model.Extension
 import eu.kanade.tachiyomi.extension.model.InstallStep
-import eu.kanade.tachiyomi.ui.browse.extension.ExtensionFilterScreen
 import eu.kanade.tachiyomi.ui.browse.extension.ExtensionUiModel
 import eu.kanade.tachiyomi.ui.browse.extension.ExtensionsViewModel
 import eu.kanade.tachiyomi.util.system.LocaleHelper
@@ -69,7 +63,6 @@ import eu.kanade.tachiyomi.util.system.launchRequestPackageInstallsPermission
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.FastScrollLazyColumn
 import tachiyomi.presentation.core.components.material.PullRefresh
-import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.components.material.topSmallPaddingValues
 import tachiyomi.presentation.core.i18n.stringResource
@@ -85,6 +78,8 @@ import tachiyomi.presentation.core.util.secondaryItemAlpha
 @Composable
 fun ExtensionScreen(
     state: ExtensionsViewModel.State,
+    // AM (KOMIKKU_BROWSE): a tab of Browse now, under the tab row's search toolbar.
+    contentPadding: PaddingValues,
     searchQuery: String?,
     onLongClickItem: (Extension) -> Unit,
     onClickItemCancel: (Extension) -> Unit,
@@ -96,89 +91,49 @@ fun ExtensionScreen(
     onOpenExtension: (Extension.Installed) -> Unit,
     onClickUpdateAll: () -> Unit,
     onRefresh: () -> Unit,
-    // AM (BROWSE) -->
-    toSourcesScreen: () -> Unit,
-    onChangeSearchQuery: (String?) -> Unit,
-    modifier: Modifier = Modifier,
-    // <-- AM (BROWSE)
 ) {
     val navigator = LocalNavigator.currentOrThrow
 
-    // AM (BROWSE) -->
-    Scaffold(
-        modifier = modifier,
-        topBar = { scrollBehavior ->
-            SearchToolbar(
-                titleContent = { AppBarTitle(stringResource(MR.strings.label_extensions)) },
-                searchQuery = searchQuery,
-                onChangeSearchQuery = onChangeSearchQuery,
-                actions = {
-                    IconButton(onClick = { navigator.push(ExtensionFilterScreen()) }) {
-                        Icon(
-                            Icons.Outlined.Translate,
-                            contentDescription = stringResource(MR.strings.action_filter),
-                        )
-                    }
-                    IconButton(onClick = { navigator.push(ExtensionStoresScreen()) }) {
-                        Icon(
-                            Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(MR.strings.extensionStores),
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-                navigateUp = { toSourcesScreen() },
-            )
-        },
-    ) { contentPadding ->
-        BackHandler(enabled = state.searchQuery != null) {
-            onChangeSearchQuery(null)
-        }
-
-        // <-- AM (BROWSE)
-        PullRefresh(
-            refreshing = state.isRefreshing,
-            onRefresh = onRefresh,
-            // AM (BROWSE) -->
-            indicatorPadding = contentPadding,
-            // <-- AM (BROWSE)
-            enabled = !state.isLoading,
-        ) {
-            when {
-                state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
-                state.isEmpty -> {
-                    val msg = if (!searchQuery.isNullOrEmpty()) {
-                        MR.strings.no_results_found
-                    } else {
-                        MR.strings.empty_screen
-                    }
-                    EmptyScreen(
-                        stringRes = msg,
-                        modifier = Modifier.padding(contentPadding),
-                        actions = listOf(
-                            EmptyScreenAction(
-                                stringRes = MR.strings.extensionStores,
-                                icon = Icons.Outlined.Settings,
-                                onClick = { navigator.push(ExtensionStoresScreen()) },
-                            ),
+    PullRefresh(
+        refreshing = state.isRefreshing,
+        onRefresh = onRefresh,
+        indicatorPadding = contentPadding,
+        enabled = !state.isLoading,
+    ) {
+        when {
+            state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
+            state.isEmpty -> {
+                val msg = if (!searchQuery.isNullOrEmpty()) {
+                    MR.strings.no_results_found
+                } else {
+                    MR.strings.empty_screen
+                }
+                EmptyScreen(
+                    stringRes = msg,
+                    modifier = Modifier.padding(contentPadding),
+                    actions = listOf(
+                        EmptyScreenAction(
+                            stringRes = MR.strings.extensionStores,
+                            icon = Icons.Outlined.Settings,
+                            onClick = { navigator.push(ExtensionStoresScreen()) },
                         ),
-                    )
-                }
-                else -> {
-                    ExtensionContent(
-                        state = state,
-                        contentPadding = contentPadding,
-                        onLongClickItem = onLongClickItem,
-                        onClickItemCancel = onClickItemCancel,
-                        onOpenWebView = onOpenWebView,
-                        onInstallExtension = onInstallExtension,
-                        onUninstallExtension = onUninstallExtension,
-                        onUpdateExtension = onUpdateExtension,
-                        onTrustExtension = onTrustExtension,
-                        onOpenExtension = onOpenExtension,
-                        onClickUpdateAll = onClickUpdateAll,
-                    )
-                }
+                    ),
+                )
+            }
+            else -> {
+                ExtensionContent(
+                    state = state,
+                    contentPadding = contentPadding,
+                    onLongClickItem = onLongClickItem,
+                    onClickItemCancel = onClickItemCancel,
+                    onOpenWebView = onOpenWebView,
+                    onInstallExtension = onInstallExtension,
+                    onUninstallExtension = onUninstallExtension,
+                    onUpdateExtension = onUpdateExtension,
+                    onTrustExtension = onTrustExtension,
+                    onOpenExtension = onOpenExtension,
+                    onClickUpdateAll = onClickUpdateAll,
+                )
             }
         }
     }

@@ -1,0 +1,11 @@
+-- AM (KOMIKKU_BROWSE): saved source searches. The same statements as saved_search.sq,
+-- which is what a fresh install creates.
+CREATE TABLE saved_search(
+    _id INTEGER NOT NULL PRIMARY KEY,
+    source INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    query TEXT,
+    filters_json TEXT
+);
+
+CREATE INDEX saved_search_source_index ON saved_search(source);

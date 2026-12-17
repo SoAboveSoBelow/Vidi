@@ -510,4 +510,32 @@
     <string name="am_trash_retention_8_hours">8 hours</string>
     <string name="am_trash_retention_2_hours">2 hours</string>
     <string name="am_trash_retention_never">Never</string>
+
+    <!-- AM (KOMIKKU_BROWSE) -->
+    <string name="am_action_search_for_source">Search for sources</string>
+    <string name="am_action_toggle_nsfw_only">Toggle NSFW only</string>
+    <string name="am_no_source_categories">No source categories available</string>
+    <string name="am_invalid_category_name">Invalid category name</string>
+    <string name="am_pref_source_categories_filter">Filter sources in categories</string>
+    <string name="am_pref_source_categories_filter_summary">Filter the sources that are in categories, making the sources not get put under the language if they are in a category</string>
+    <string name="am_saved_searches_delete">Saved Searches (Hold to delete)</string>
+    <string name="am_save_search">Save current search query?</string>
+    <string name="am_save_search_hint">My search name</string>
+    <string name="am_save_search_invalid_name">Invalid saved search name</string>
+    <string name="am_save_search_delete">Delete saved search query?</string>
+    <string name="am_save_search_delete_message">Are you sure you wish to delete your saved search query: \'%1$s\'?</string>
+    <string name="am_pref_source_navigation">Replace latest button</string>
+    <string name="am_pref_source_navigation_summary">Replace latest button with a custom browse view that includes both latest and browse</string>
+    <string name="am_saved_searches">Saved Searches</string>
+    <string name="am_saved_searches_add_feed">Saved Searches (Hold to add to Feed)</string>
+    <string name="am_too_many_in_feed">Too many sources in your feed, cannot add more than 20</string>
+    <string name="am_action_sort_feed">Sort feeds</string>
+    <string name="am_feed">Feed</string>
+    <string name="am_feed_add">Add %1$s to feed?</string>
+    <string name="am_feed_delete">Delete feed item?</string>
+    <string name="am_feed_custom">Custom feed</string>
+    <string name="am_feed_tab_empty">You don\'t have any sources in your feed, navigate to the top right to add one</string>
+    <string name="am_pref_hide_feed">Hide Feed tab</string>
+    <string name="am_pref_feed_position">Feed tab position</string>
+    <string name="am_pref_feed_position_summary">Do you want the feed tab to be the first tab in browse? This will make it the default tab when opening browse, not recommended if you\'re on data or a metered network</string>
 </resources>

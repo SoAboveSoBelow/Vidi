@@ -1,162 +1,126 @@
 package eu.kanade.presentation.browse
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SwapCalls
-import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SmallExtendedFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.browse.components.BaseSourceItem
 import eu.kanade.presentation.components.AlertDialog
-import eu.kanade.presentation.components.AppBar
-import eu.kanade.presentation.components.AppBarTitle
+import eu.kanade.presentation.components.AnimatedFloatingSearchBox
+import eu.kanade.presentation.components.SOURCE_SEARCH_BOX_HEIGHT
+import eu.kanade.presentation.components.rememberSourceSearchState
 import eu.kanade.tachiyomi.extension.model.Extension
-import eu.kanade.tachiyomi.ui.browse.extension.details.ExtensionDetailsScreen
-import eu.kanade.tachiyomi.ui.browse.migration.sources.MigrateSourceScreen
-import eu.kanade.tachiyomi.ui.browse.source.SourcesFilterScreen
 import eu.kanade.tachiyomi.ui.browse.source.SourcesViewModel
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
-import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import tachiyomi.domain.source.model.Pin
 import tachiyomi.domain.source.model.Source
 import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.components.ScrollbarLazyColumn
+import tachiyomi.i18n.animiru.AMMR
+import tachiyomi.presentation.core.components.FastScrollLazyColumn
+import tachiyomi.presentation.core.components.LabeledCheckbox
+import tachiyomi.presentation.core.components.Scroller.STICKY_HEADER_KEY_PREFIX
 import tachiyomi.presentation.core.components.material.SECONDARY_ALPHA
-import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
-import tachiyomi.presentation.core.components.material.topSmallPaddingValues
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.presentation.core.theme.header
-import tachiyomi.presentation.core.util.plus
-import tachiyomi.presentation.core.util.shouldExpandFAB
 import tachiyomi.source.local.isLocal
 
+// AM (KOMIKKU_BROWSE): Komikku's sources tab. The tab row's toolbar now carries the actions this
+// screen used to put in its own app bar, and the extensions panel is a tab rather than a FAB.
 @Composable
 fun SourcesScreen(
     state: SourcesViewModel.State,
+    contentPadding: PaddingValues,
     onClickItem: (Source, Listing) -> Unit,
     onClickPin: (Source) -> Unit,
     onLongClickItem: (Source) -> Unit,
-    // AM (BROWSE) -->
-    toExtensionsScreen: () -> Unit,
-    updateCount: Int,
-    modifier: Modifier = Modifier,
-    // <-- AM (BROWSE)
+    onChangeSearchQuery: (String) -> Unit,
 ) {
-    // AM (BROWSE) -->
-    val navigator = LocalNavigator.currentOrThrow
-    Scaffold(
-        modifier = modifier,
-        topBar = { scrollBehavior ->
-            AppBar(
-                titleContent = { AppBarTitle(stringResource(MR.strings.browse)) },
-                actions = {
-                    IconButton(onClick = { navigator.push(GlobalSearchScreen()) }) {
-                        Icon(
-                            Icons.Outlined.TravelExplore,
-                            contentDescription = stringResource(MR.strings.action_global_search),
-                        )
-                    }
-                    IconButton(onClick = { navigator.push(SourcesFilterScreen()) }) {
-                        Icon(
-                            Icons.Outlined.FilterList,
-                            contentDescription = stringResource(MR.strings.action_filter),
-                        )
-                    }
-                    IconButton(onClick = { navigator.push(MigrateSourceScreen()) }) {
-                        Icon(
-                            Icons.Outlined.SwapCalls,
-                            contentDescription = stringResource(MR.strings.action_migrate),
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
-        },
-    ) { contentPadding ->
-        val extensionsListState = rememberLazyListState()
-        // <-- AM (BROWSE)
-        when {
-            state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
-            state.isEmpty -> EmptyScreen(
-                stringRes = MR.strings.source_empty_screen,
-                modifier = Modifier.padding(contentPadding),
-            )
-            else -> {
-                // AM (BROWSE) -->
-                Scaffold(
-                    floatingActionButton = {
-                        val buttonText = if (updateCount != 0) MR.strings.ext_update else MR.strings.ext_install
-                        val buttonIcon = if (updateCount != 0) Icons.Filled.Upload else Icons.Filled.Download
-                        SmallExtendedFloatingActionButton(
-                            text = { Text(text = stringResource(buttonText)) },
-                            icon = { Icon(imageVector = buttonIcon, contentDescription = stringResource(buttonText)) },
-                            onClick = { toExtensionsScreen() },
-                            expanded = (extensionsListState.shouldExpandFAB()) || updateCount != 0,
-                        )
-                    },
-                ) {
-                    ScrollbarLazyColumn(
-                        state = extensionsListState,
-                        // <-- AM (BROWSE)
-                        contentPadding = contentPadding + topSmallPaddingValues,
-                    ) {
-                        items(
-                            items = state.items,
-                            contentType = {
-                                when (it) {
-                                    is SourceUiModel.Header -> "header"
-                                    is SourceUiModel.Item -> "item"
-                                }
-                            },
-                            key = {
-                                when (it) {
-                                    is SourceUiModel.Header -> it.hashCode()
-                                    is SourceUiModel.Item -> "source-${it.source.key()}"
-                                }
-                            },
-                        ) { model ->
-                            when (model) {
-                                is SourceUiModel.Header -> {
-                                    SourceHeader(
-                                        modifier = Modifier.animateItem(),
-                                        language = model.language,
-                                    )
-                                }
-                                is SourceUiModel.Item -> SourceItem(
-                                    modifier = Modifier.animateItem(),
-                                    // AM (BROWSE) -->
-                                    extension = model.extension,
-                                    onClickSettings = { navigator.push(ExtensionDetailsScreen(it.pkgName)) },
-                                    // <-- AM (BROWSE)
+    val lazyListState = rememberLazyListState()
+    val searchState = rememberSourceSearchState(
+        initialQuery = state.searchQuery,
+        onQueryChange = onChangeSearchQuery,
+    )
+
+    BackHandler(enabled = searchState.text.isNotEmpty()) {
+        searchState.clearText()
+    }
+
+    when {
+        state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
+        state.searchQuery == null && state.isEmpty -> EmptyScreen(
+            stringRes = MR.strings.source_empty_screen,
+            modifier = Modifier.padding(contentPadding),
+        )
+        else -> Box(
+            modifier = Modifier.padding(contentPadding),
+        ) {
+            val density = LocalDensity.current
+            var searchBoxHeight by remember { mutableStateOf(SOURCE_SEARCH_BOX_HEIGHT) }
+
+            FastScrollLazyColumn(
+                state = lazyListState,
+                contentPadding = PaddingValues(top = searchBoxHeight),
+            ) {
+                state.items.forEach { model ->
+                    when (model) {
+                        is SourceUiModel.Header -> {
+                            stickyHeader(
+                                key = "$STICKY_HEADER_KEY_PREFIX-header-${model.hashCode()}",
+                                contentType = "header",
+                            ) {
+                                SourceHeader(
+                                    modifier = Modifier
+                                        .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .fillMaxWidth(),
+                                    language = model.language,
+                                    isCategory = model.isCategory,
+                                )
+                            }
+                        }
+                        is SourceUiModel.Item -> {
+                            item(
+                                key = "source-${model.source.key()}",
+                                contentType = "item",
+                            ) {
+                                SourceItem(
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                     source = model.source,
+                                    extension = model.extension,
+                                    // The source feed already has a Latest row.
+                                    showLatest = !state.useNewSourceNavigation,
                                     onClickItem = onClickItem,
                                     onLongClickItem = onLongClickItem,
                                     onClickPin = onClickPin,
@@ -166,6 +130,23 @@ fun SourcesScreen(
                     }
                 }
             }
+
+            AnimatedFloatingSearchBox(
+                listState = lazyListState,
+                state = searchState,
+                placeholderText = stringResource(AMMR.strings.am_action_search_for_source),
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(
+                        horizontal = MaterialTheme.padding.medium,
+                        vertical = MaterialTheme.padding.small,
+                    )
+                    .align(Alignment.TopCenter),
+                onGloballyPositioned = { layoutCoordinates ->
+                    searchBoxHeight = with(density) { layoutCoordinates.size.height.toDp() } +
+                        MaterialTheme.padding.small * 2
+                },
+            )
         }
     }
 }
@@ -173,11 +154,14 @@ fun SourcesScreen(
 @Composable
 private fun SourceHeader(
     language: String,
+    // AM (KOMIKKU_BROWSE)
+    isCategory: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     Text(
-        text = LocaleHelper.getSourceDisplayName(language, context),
+        // AM (KOMIKKU_BROWSE): a category header is the user's own name for it.
+        text = if (isCategory) language else LocaleHelper.getSourceDisplayName(language, context),
         modifier = modifier
             .padding(horizontal = MaterialTheme.padding.medium, vertical = MaterialTheme.padding.small),
         style = MaterialTheme.typography.header,
@@ -187,10 +171,9 @@ private fun SourceHeader(
 @Composable
 private fun SourceItem(
     source: Source,
-    // AM (BROWSE) -->
+    // AM (KOMIKKU_BROWSE)
     extension: Extension.Installed?,
-    onClickSettings: (Extension.Installed) -> Unit,
-    // <-- AM (BROWSE)
+    showLatest: Boolean,
     onClickItem: (Source, Listing) -> Unit,
     onLongClickItem: (Source) -> Unit,
     onClickPin: (Source) -> Unit,
@@ -199,16 +182,12 @@ private fun SourceItem(
     BaseSourceItem(
         modifier = modifier,
         source = source,
+        extension = extension,
         onClickItem = { onClickItem(source, Listing.Popular) },
         onLongClickItem = { onLongClickItem(source) },
         action = {
-            if (source.supportsLatest) {
-                TextButton(
-                    onClick = { onClickItem(source, Listing.Latest) },
-                    // AM (BROWSE) -->
-                    modifier = Modifier.takeIf { source.isLocal() }?.padding(end = 48.dp) ?: Modifier,
-                    // <-- AM (BROWSE)
-                ) {
+            if (source.supportsLatest && showLatest) {
+                TextButton(onClick = { onClickItem(source, Listing.Latest) }) {
                     Text(
                         text = stringResource(MR.strings.latest),
                         style = LocalTextStyle.current.copy(
@@ -217,13 +196,6 @@ private fun SourceItem(
                     )
                 }
             }
-            // AM (BROWSE) -->
-            if (!source.isLocal() && extension != null) {
-                SourceSettingsButton(onClickSettings = { onClickSettings(extension) })
-            }
-        },
-        pin = {
-            // <-- AM (BROWSE)
             SourcePinButton(
                 isPinned = Pin.Pinned in source.pin,
                 onClick = { onClickPin(source) },
@@ -250,38 +222,22 @@ private fun SourcePinButton(
         Icon(
             imageVector = icon,
             tint = tint,
-            // AM (BROWSE) -->
-            modifier = Modifier
-                .size(16.dp)
-                .rotate(-30f),
-            // <-- AM (BROWSE)
             contentDescription = stringResource(description),
         )
     }
 }
-
-// AM (BROWSE) -->
-@Composable
-private fun SourceSettingsButton(
-    onClickSettings: () -> Unit,
-) {
-    IconButton(onClick = onClickSettings) {
-        Icon(
-            imageVector = Icons.Outlined.Settings,
-            tint = MaterialTheme.colorScheme.primary,
-            contentDescription = stringResource(MR.strings.label_settings),
-        )
-    }
-}
-// <-- AM (BROWSE)
 
 @Composable
 fun SourceOptionsDialog(
     source: Source,
     onClickPin: () -> Unit,
     onClickDisable: () -> Unit,
+    // AM (KOMIKKU_BROWSE) -->
+    onClickSetCategories: (() -> Unit)?,
+    onClickExtensionInfo: (() -> Unit)?,
+    // <-- AM (KOMIKKU_BROWSE)
     // AM (BROWSE) -->
-    onClickUninstall: () -> Unit,
+    onClickUninstall: (() -> Unit)?,
     // <-- AM (BROWSE)
     onDismiss: () -> Unit,
 ) {
@@ -292,30 +248,22 @@ fun SourceOptionsDialog(
         text = {
             Column {
                 val textId = if (Pin.Pinned in source.pin) MR.strings.action_unpin else MR.strings.action_pin
-                Text(
-                    text = stringResource(textId),
-                    modifier = Modifier
-                        .clickable(onClick = onClickPin)
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                )
+                SourceOptionsDialogItem(stringResource(textId), onClickPin)
                 if (!source.isLocal()) {
-                    Text(
-                        text = stringResource(MR.strings.action_disable),
-                        modifier = Modifier
-                            .clickable(onClick = onClickDisable)
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp),
-                    )
+                    SourceOptionsDialogItem(stringResource(MR.strings.action_disable), onClickDisable)
                 }
+                // AM (KOMIKKU_BROWSE) -->
+                if (onClickSetCategories != null) {
+                    SourceOptionsDialogItem(stringResource(MR.strings.categories), onClickSetCategories)
+                }
+                if (onClickExtensionInfo != null) {
+                    SourceOptionsDialogItem(stringResource(MR.strings.label_extension_info), onClickExtensionInfo)
+                }
+                // <-- AM (KOMIKKU_BROWSE)
                 // AM (BROWSE) -->
-                Text(
-                    text = stringResource(resource = MR.strings.ext_uninstall),
-                    modifier = Modifier
-                        .clickable(onClick = onClickUninstall)
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                )
+                if (onClickUninstall != null) {
+                    SourceOptionsDialogItem(stringResource(MR.strings.ext_uninstall), onClickUninstall)
+                }
                 // <-- AM (BROWSE)
             }
         },
@@ -324,6 +272,59 @@ fun SourceOptionsDialog(
     )
 }
 
+@Composable
+private fun SourceOptionsDialogItem(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+    )
+}
+
+// AM (KOMIKKU_BROWSE) -->
+@Composable
+fun SourceCategoriesDialog(
+    source: Source,
+    categories: List<String>,
+    onClickCategories: (List<String>) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    val newCategories = remember(source) {
+        mutableStateListOf<String>().also { it += source.categories }
+    }
+    AlertDialog(
+        title = {
+            Text(text = source.visualName)
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                categories.forEach { category ->
+                    LabeledCheckbox(
+                        label = category,
+                        checked = category in newCategories,
+                        onCheckedChange = {
+                            if (it) {
+                                newCategories += category
+                            } else {
+                                newCategories -= category
+                            }
+                        },
+                    )
+                }
+            }
+        },
+        onDismissRequest = onDismissRequest,
+        confirmButton = {
+            TextButton(onClick = { onClickCategories(newCategories.toList()) }) {
+                Text(text = stringResource(MR.strings.action_ok))
+            }
+        },
+    )
+}
+// <-- AM (KOMIKKU_BROWSE)
+
 sealed interface SourceUiModel {
     data class Item(
         val source: Source,
@@ -331,5 +332,9 @@ sealed interface SourceUiModel {
         val extension: Extension.Installed?,
         // <-- AM (BROWSE)
     ) : SourceUiModel
-    data class Header(val language: String) : SourceUiModel
+    data class Header(
+        val language: String,
+        // AM (KOMIKKU_BROWSE)
+        val isCategory: Boolean,
+    ) : SourceUiModel
 }

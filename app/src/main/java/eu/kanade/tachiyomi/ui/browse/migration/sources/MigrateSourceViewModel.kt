@@ -11,8 +11,11 @@ import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import eu.kanade.domain.source.interactor.GetSourcesWithLibraryCount
 import eu.kanade.domain.source.interactor.SetMigrateSorting
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.ui.browse.source.sourceSearchMatches
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.WhileSubscribed
@@ -21,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import logcat.LogPriority
 import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.core.common.util.system.logcat
@@ -33,7 +37,12 @@ import kotlin.time.Duration.Companion.seconds
 class MigrateSourceViewModel(
     private val preferences: SourcePreferences,
     private val getSourcesWithLibraryCount: GetSourcesWithLibraryCount,
+    // AM (KOMIKKU_BROWSE)
+    private val extensionManager: ExtensionManager,
 ) : ViewModel() {
+
+    // AM (KOMIKKU_BROWSE)
+    private val searchQuery = MutableStateFlow<String?>(null)
 
     private val _channel = Channel<Event>(Int.MAX_VALUE)
     val channel = _channel.receiveAsFlow()
@@ -46,16 +55,34 @@ class MigrateSourceViewModel(
             },
         preferences.migrationSortingMode.changes(),
         preferences.migrationSortingDirection.changes(),
-    ) { sources, sortingMode, sortingDirection ->
+        // AM (KOMIKKU_BROWSE)
+        searchQuery,
+    ) { sources, sortingMode, sortingDirection, searchQuery ->
+        // AM (KOMIKKU_BROWSE) -->
+        val extensions = sources.associate { (source, _) ->
+            source.id to extensionManager.getInstalledExtension(source.id)
+        }
+        // <-- AM (KOMIKKU_BROWSE)
         State(
             isLoading = false,
-            items = sources,
+            // AM (KOMIKKU_BROWSE)
+            items = sources.filter { (source, _) -> sourceSearchMatches(searchQuery, source, extensions[source.id]) },
             sortingMode = sortingMode,
             sortingDirection = sortingDirection,
+            // AM (KOMIKKU_BROWSE) -->
+            searchQuery = searchQuery,
+            obsoleteSourceIds = extensions.filterValues { it?.isObsolete == true }.keys,
+            // <-- AM (KOMIKKU_BROWSE)
         )
     }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), State())
+
+    // AM (KOMIKKU_BROWSE) -->
+    fun search(query: String?) {
+        searchQuery.update { query?.takeIf { it.isNotEmpty() } }
+    }
+    // <-- AM (KOMIKKU_BROWSE)
 
     fun toggleSortingMode() {
         preferences.migrationSortingMode.getAndSet { mode ->
@@ -81,6 +108,10 @@ class MigrateSourceViewModel(
         val items: List<Pair<Source, Long>> = listOf(),
         val sortingMode: SetMigrateSorting.Mode = SetMigrateSorting.Mode.ALPHABETICAL,
         val sortingDirection: SetMigrateSorting.Direction = SetMigrateSorting.Direction.ASCENDING,
+        // AM (KOMIKKU_BROWSE) -->
+        val searchQuery: String? = null,
+        val obsoleteSourceIds: Set<Long> = emptySet(),
+        // <-- AM (KOMIKKU_BROWSE)
     ) {
         val isEmpty = items.isEmpty()
     }

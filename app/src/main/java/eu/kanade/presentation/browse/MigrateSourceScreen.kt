@@ -1,169 +1,202 @@
 package eu.kanade.presentation.browse
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Numbers
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import eu.kanade.domain.source.interactor.SetMigrateSorting
 import eu.kanade.presentation.browse.components.BaseSourceItem
 import eu.kanade.presentation.browse.components.SourceIcon
-import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.browse.components.sourceLanguageLabel
+import eu.kanade.presentation.components.AnimatedFloatingSearchBox
+import eu.kanade.presentation.components.SOURCE_SEARCH_BOX_HEIGHT
+import eu.kanade.presentation.components.rememberSourceSearchState
 import eu.kanade.tachiyomi.ui.browse.migration.sources.MigrateSourceViewModel
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import tachiyomi.domain.source.model.Source
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.components.Badge
 import tachiyomi.presentation.core.components.BadgeGroup
-import tachiyomi.presentation.core.components.ScrollbarLazyColumn
-import tachiyomi.presentation.core.components.Scroller.STICKY_HEADER_KEY_PREFIX
-import tachiyomi.presentation.core.components.material.Scaffold
+import tachiyomi.presentation.core.components.FastScrollLazyColumn
 import tachiyomi.presentation.core.components.material.padding
-import tachiyomi.presentation.core.components.material.topSmallPaddingValues
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.presentation.core.theme.header
-import tachiyomi.presentation.core.util.plus
 import tachiyomi.presentation.core.util.secondaryItemAlpha
 
+// AM (KOMIKKU_BROWSE): Komikku's Migrate tab. It is a tab of Browse now, so the app bar and its
+// help action belong to the tab row's toolbar.
 @Composable
 fun MigrateSourceScreen(
     state: MigrateSourceViewModel.State,
-    // AM (BROWSE) -->
-    navigateUp: () -> Unit,
-    // <-- AM (BROWSE)
+    contentPadding: PaddingValues,
     onClickItem: (Source) -> Unit,
     onToggleSortingDirection: () -> Unit,
     onToggleSortingMode: () -> Unit,
+    onChangeSearchQuery: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    // AM (BROWSE) -->
-    val uriHandler = LocalUriHandler.current
-    Scaffold(
-        topBar = { scrollBehavior ->
-            AppBar(
-                title = stringResource(MR.strings.label_migration),
-                actions = {
-                    IconButton(onClick = { uriHandler.openUri("https://aniyomi.org/help/guides/source-migration/") }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
-                            contentDescription = stringResource(MR.strings.migration_help_guide),
-                        )
-                    }
+    when {
+        state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
+        state.searchQuery == null && state.isEmpty -> EmptyScreen(
+            stringRes = MR.strings.information_empty_library,
+            modifier = Modifier.padding(contentPadding),
+        )
+        else ->
+            MigrateSourceList(
+                state = state,
+                contentPadding = contentPadding,
+                onClickItem = onClickItem,
+                onLongClickItem = { source ->
+                    val sourceId = source.id.toString()
+                    context.copyToClipboard(sourceId, sourceId)
                 },
-                scrollBehavior = scrollBehavior,
-                navigateUp = navigateUp,
+                onToggleSortingMode = onToggleSortingMode,
+                onToggleSortingDirection = onToggleSortingDirection,
+                onChangeSearchQuery = onChangeSearchQuery,
             )
-        },
-    ) { contentPadding ->
-        // <-- AM (BROWSE)
-        when {
-            state.isLoading -> LoadingScreen(Modifier.padding(contentPadding))
-            state.isEmpty -> EmptyScreen(
-                stringRes = MR.strings.information_empty_library,
-                modifier = Modifier.padding(contentPadding),
-            )
-            else ->
-                MigrateSourceList(
-                    list = state.items,
-                    contentPadding = contentPadding,
-                    onClickItem = onClickItem,
-                    onLongClickItem = { source ->
-                        val sourceId = source.id.toString()
-                        context.copyToClipboard(sourceId, sourceId)
-                    },
-                    sortingMode = state.sortingMode,
-                    onToggleSortingMode = onToggleSortingMode,
-                    sortingDirection = state.sortingDirection,
-                    onToggleSortingDirection = onToggleSortingDirection,
-                )
-        }
     }
 }
 
 @Composable
 private fun MigrateSourceList(
-    list: List<Pair<Source, Long>>,
+    state: MigrateSourceViewModel.State,
     contentPadding: PaddingValues,
     onClickItem: (Source) -> Unit,
     onLongClickItem: (Source) -> Unit,
-    sortingMode: SetMigrateSorting.Mode,
     onToggleSortingMode: () -> Unit,
-    sortingDirection: SetMigrateSorting.Direction,
     onToggleSortingDirection: () -> Unit,
+    onChangeSearchQuery: (String) -> Unit,
 ) {
-    ScrollbarLazyColumn(
-        contentPadding = contentPadding + topSmallPaddingValues,
-    ) {
-        stickyHeader(key = STICKY_HEADER_KEY_PREFIX) {
-            Row(
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(start = MaterialTheme.padding.medium),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(MR.strings.migration_selection_prompt),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.header,
-                )
+    val lazyListState = rememberLazyListState()
+    var filterObsoleteSource by rememberSaveable { mutableStateOf(false) }
+    val searchState = rememberSourceSearchState(
+        initialQuery = state.searchQuery,
+        onQueryChange = onChangeSearchQuery,
+    )
 
-                IconButton(onClick = onToggleSortingMode) {
-                    when (sortingMode) {
-                        SetMigrateSorting.Mode.ALPHABETICAL -> Icon(
-                            Icons.Outlined.SortByAlpha,
-                            contentDescription = stringResource(MR.strings.action_sort_alpha),
-                        )
-                        SetMigrateSorting.Mode.TOTAL -> Icon(
-                            Icons.Outlined.Numbers,
-                            contentDescription = stringResource(MR.strings.action_sort_count),
-                        )
-                    }
+    BackHandler(enabled = searchState.text.isNotEmpty()) {
+        searchState.clearText()
+    }
+
+    Column(
+        modifier = Modifier.padding(contentPadding),
+    ) {
+        Row(
+            modifier = Modifier
+                .background(MaterialTheme.colorScheme.background)
+                .padding(start = MaterialTheme.padding.medium),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(MR.strings.migration_selection_prompt),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.header,
+            )
+
+            IconButton(onClick = { filterObsoleteSource = !filterObsoleteSource }) {
+                Icon(
+                    Icons.Outlined.NewReleases,
+                    contentDescription = stringResource(MR.strings.ext_obsolete),
+                    tint = MaterialTheme.colorScheme.error
+                        .takeIf { filterObsoleteSource } ?: LocalContentColor.current,
+                )
+            }
+            IconButton(onClick = onToggleSortingMode) {
+                when (state.sortingMode) {
+                    SetMigrateSorting.Mode.ALPHABETICAL -> Icon(
+                        Icons.Outlined.SortByAlpha,
+                        contentDescription = stringResource(MR.strings.action_sort_alpha),
+                    )
+                    SetMigrateSorting.Mode.TOTAL -> Icon(
+                        Icons.Outlined.Numbers,
+                        contentDescription = stringResource(MR.strings.action_sort_count),
+                    )
                 }
-                IconButton(onClick = onToggleSortingDirection) {
-                    when (sortingDirection) {
-                        SetMigrateSorting.Direction.ASCENDING -> Icon(
-                            Icons.Outlined.ArrowUpward,
-                            contentDescription = stringResource(MR.strings.action_asc),
-                        )
-                        SetMigrateSorting.Direction.DESCENDING -> Icon(
-                            Icons.Outlined.ArrowDownward,
-                            contentDescription = stringResource(MR.strings.action_desc),
-                        )
-                    }
+            }
+            IconButton(onClick = onToggleSortingDirection) {
+                when (state.sortingDirection) {
+                    SetMigrateSorting.Direction.ASCENDING -> Icon(
+                        Icons.Outlined.ArrowUpward,
+                        contentDescription = stringResource(MR.strings.action_asc),
+                    )
+                    SetMigrateSorting.Direction.DESCENDING -> Icon(
+                        Icons.Outlined.ArrowDownward,
+                        contentDescription = stringResource(MR.strings.action_desc),
+                    )
                 }
             }
         }
 
-        items(
-            items = list,
-            key = { (source, _) -> "migrate-${source.id}" },
-        ) { (source, count) ->
-            MigrateSourceItem(
-                modifier = Modifier.animateItem(),
-                source = source,
-                count = count,
-                onClickItem = { onClickItem(source) },
-                onLongClickItem = { onLongClickItem(source) },
+        Box {
+            val density = LocalDensity.current
+            var searchBoxHeight by remember { mutableStateOf(SOURCE_SEARCH_BOX_HEIGHT) }
+
+            FastScrollLazyColumn(
+                state = lazyListState,
+                contentPadding = PaddingValues(top = searchBoxHeight),
+            ) {
+                items(
+                    items = state.items.filter { (source, _) ->
+                        !filterObsoleteSource || source.id in state.obsoleteSourceIds
+                    },
+                    key = { (source, _) -> "migrate-${source.id}" },
+                ) { (source, count) ->
+                    MigrateSourceItem(
+                        modifier = Modifier
+                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                            .padding(end = MaterialTheme.padding.small),
+                        source = source,
+                        count = count,
+                        isObsolete = source.id in state.obsoleteSourceIds,
+                        onClickItem = { onClickItem(source) },
+                        onLongClickItem = { onLongClickItem(source) },
+                    )
+                }
+            }
+
+            AnimatedFloatingSearchBox(
+                listState = lazyListState,
+                state = searchState,
+                placeholderText = stringResource(AMMR.strings.am_action_search_for_source),
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(horizontal = MaterialTheme.padding.medium)
+                    .align(Alignment.TopCenter),
+                onGloballyPositioned = { layoutCoordinates ->
+                    searchBoxHeight = with(density) { layoutCoordinates.size.height.toDp() }
+                },
             )
         }
     }
@@ -173,6 +206,8 @@ private fun MigrateSourceList(
 private fun MigrateSourceItem(
     source: Source,
     count: Long,
+    // AM (KOMIKKU_BROWSE)
+    isObsolete: Boolean,
     onClickItem: () -> Unit,
     onLongClickItem: () -> Unit,
     modifier: Modifier = Modifier,
@@ -208,7 +243,8 @@ private fun MigrateSourceItem(
                     if (sourceLangString != null) {
                         Text(
                             modifier = Modifier.secondaryItemAlpha(),
-                            text = sourceLangString,
+                            // AM (KOMIKKU_BROWSE)
+                            text = sourceLanguageLabel(source.lang, sourceLangString),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
@@ -223,6 +259,17 @@ private fun MigrateSourceItem(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                        // AM (KOMIKKU_BROWSE) -->
+                    } else if (isObsolete) {
+                        Text(
+                            modifier = Modifier.secondaryItemAlpha(),
+                            text = stringResource(MR.strings.ext_obsolete),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        // <-- AM (KOMIKKU_BROWSE)
                     }
                 }
             }

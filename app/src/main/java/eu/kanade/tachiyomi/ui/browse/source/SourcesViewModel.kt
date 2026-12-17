@@ -9,6 +9,8 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import eu.kanade.domain.source.interactor.GetEnabledSources
+import eu.kanade.domain.source.interactor.GetSourceCategories
+import eu.kanade.domain.source.interactor.SetSourceCategories
 import eu.kanade.domain.source.interactor.ToggleSource
 import eu.kanade.domain.source.interactor.ToggleSourcePin
 import eu.kanade.domain.source.service.SourcePreferences
@@ -24,7 +26,6 @@ import kotlinx.coroutines.flow.WhileSubscribed
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -47,6 +48,10 @@ class SourcesViewModel(
     private val extensionManager: ExtensionManager,
     internal val sourcePreferences: SourcePreferences,
     // <-- AM (BROWSE)
+    // AM (KOMIKKU_BROWSE) -->
+    getSourceCategories: GetSourceCategories,
+    private val setSourceCategories: SetSourceCategories,
+    // <-- AM (KOMIKKU_BROWSE)
 ) : ViewModel() {
 
     private val _events = Channel<Event>(Int.MAX_VALUE)
@@ -54,21 +59,54 @@ class SourcesViewModel(
 
     private val dialog = MutableStateFlow<Dialog?>(null)
 
+    // AM (KOMIKKU_BROWSE) -->
+    // Filtered in memory on every change, without a debounce: the list is the installed
+    // sources, small enough that recomputing per keystroke is cheaper than a delay that
+    // would also hold back the first emission.
+    private val searchQuery = MutableStateFlow<String?>(null)
+    private val nsfwOnly = MutableStateFlow(false)
+    // <-- AM (KOMIKKU_BROWSE)
+
     private val enabledSources = getEnabledSources.subscribe()
         .catch {
             logcat(LogPriority.ERROR, it)
             _events.send(Event.FailedFetchingSources)
         }
-        .map(::toSourceUiModels)
 
     val state: StateFlow<State> = combine(
         enabledSources,
+        // AM (KOMIKKU_BROWSE) -->
+        combine(searchQuery, nsfwOnly) { query, nsfw -> Filters(query, nsfw) },
+        getSourceCategories.subscribe(),
+        sourcePreferences.useNewSourceNavigation.changes(),
+        // <-- AM (KOMIKKU_BROWSE)
         dialog,
-    ) { items, dialog ->
-        State(dialog = dialog, isLoading = false, items = items)
+    ) { sources, filters, categories, useNewSourceNavigation, dialog ->
+        State(
+            dialog = dialog,
+            isLoading = false,
+            items = toSourceUiModels(sources.filter(filters.predicate())),
+            // AM (KOMIKKU_BROWSE) -->
+            categories = categories,
+            searchQuery = filters.query,
+            nsfwOnly = filters.nsfwOnly,
+            useNewSourceNavigation = useNewSourceNavigation,
+            // <-- AM (KOMIKKU_BROWSE)
+        )
     }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), State())
+
+    // AM (KOMIKKU_BROWSE) -->
+    private data class Filters(val query: String?, val nsfwOnly: Boolean)
+
+    /** The search terms, and NSFW-only keeping sources whose extension is NSFW. */
+    private fun Filters.predicate(): (Source) -> Boolean = predicate@{ source ->
+        val extension = extensionManager.getInstalledExtension(source.id)
+        if (nsfwOnly && extension?.isNsfw != true) return@predicate false
+        sourceSearchMatches(query, source, extension)
+    }
+    // <-- AM (KOMIKKU_BROWSE)
 
     private fun toSourceUiModels(sources: List<Source>): List<SourceUiModel> {
         val map = TreeMap<String, MutableList<Source>> { d1, d2 ->
@@ -78,6 +116,10 @@ class SourcesViewModel(
                 d2 == LAST_USED_KEY && d1 != LAST_USED_KEY -> 1
                 d1 == PINNED_KEY && d2 != PINNED_KEY -> -1
                 d2 == PINNED_KEY && d1 != PINNED_KEY -> 1
+                // AM (KOMIKKU_BROWSE) -->
+                d1.startsWith(CATEGORY_KEY_PREFIX) && !d2.startsWith(CATEGORY_KEY_PREFIX) -> -1
+                d2.startsWith(CATEGORY_KEY_PREFIX) && !d1.startsWith(CATEGORY_KEY_PREFIX) -> 1
+                // <-- AM (KOMIKKU_BROWSE)
                 d1 == "" && d2 != "" -> 1
                 d2 == "" && d1 != "" -> -1
                 else -> d1.compareTo(d2)
@@ -85,6 +127,8 @@ class SourcesViewModel(
         }
         val byLang = sources.groupByTo(map) {
             when {
+                // AM (KOMIKKU_BROWSE)
+                it.category != null -> "$CATEGORY_KEY_PREFIX${it.category}"
                 it.isUsedLast -> LAST_USED_KEY
                 Pin.Actual in it.pin -> PINNED_KEY
                 else -> it.lang
@@ -93,7 +137,11 @@ class SourcesViewModel(
 
         return byLang.flatMap {
             listOf(
-                SourceUiModel.Header(it.key),
+                // AM (KOMIKKU_BROWSE)
+                SourceUiModel.Header(
+                    language = it.key.removePrefix(CATEGORY_KEY_PREFIX),
+                    isCategory = it.key.startsWith(CATEGORY_KEY_PREFIX),
+                ),
                 *it.value.map { source ->
                     SourceUiModel.Item(
                         source,
@@ -116,7 +164,7 @@ class SourcesViewModel(
 
     fun showSourceDialog(source: Source) {
         dialog.update {
-            Dialog(
+            Dialog.SourceLongClick(
                 source,
                 // AM (BROWSE) -->
                 extensionManager.getInstalledExtension(source.id),
@@ -124,6 +172,24 @@ class SourcesViewModel(
             )
         }
     }
+
+    // AM (KOMIKKU_BROWSE) -->
+    fun showSourceCategoriesDialog(source: Source) {
+        dialog.update { Dialog.SourceCategories(source) }
+    }
+
+    fun setSourceCategories(source: Source, categories: List<String>) {
+        setSourceCategories.await(source, categories)
+    }
+
+    fun search(query: String?) {
+        searchQuery.update { query?.takeIf { it.isNotEmpty() } }
+    }
+
+    fun toggleNsfwOnly() {
+        nsfwOnly.update { !it }
+    }
+    // <-- AM (KOMIKKU_BROWSE)
 
     fun closeDialog() {
         dialog.update { null }
@@ -141,18 +207,31 @@ class SourcesViewModel(
         data object FailedFetchingSources : Event
     }
 
-    data class Dialog(
-        val source: Source,
-        // AM (BROWSE) -->
-        val extension: Extension.Installed?,
-        // <-- AM (BROWSE)
-    )
+    // AM (KOMIKKU_BROWSE): a sealed hierarchy now that the long-press menu can open a second dialog.
+    sealed interface Dialog {
+        val source: Source
+
+        data class SourceLongClick(
+            override val source: Source,
+            // AM (BROWSE) -->
+            val extension: Extension.Installed?,
+            // <-- AM (BROWSE)
+        ) : Dialog
+
+        data class SourceCategories(override val source: Source) : Dialog
+    }
 
     @Immutable
     data class State(
         val dialog: Dialog? = null,
         val isLoading: Boolean = true,
         val items: List<SourceUiModel> = listOf(),
+        // AM (KOMIKKU_BROWSE) -->
+        val categories: List<String> = listOf(),
+        val searchQuery: String? = null,
+        val nsfwOnly: Boolean = false,
+        val useNewSourceNavigation: Boolean = true,
+        // <-- AM (KOMIKKU_BROWSE)
     ) {
         val isEmpty = items.isEmpty()
     }
@@ -160,5 +239,9 @@ class SourcesViewModel(
     companion object {
         const val PINNED_KEY = "pinned"
         const val LAST_USED_KEY = "last_used"
+
+        // AM (KOMIKKU_BROWSE) -->
+        const val CATEGORY_KEY_PREFIX = "category-"
+        // <-- AM (KOMIKKU_BROWSE)
     }
 }

@@ -69,7 +69,12 @@ import tachiyomi.domain.episode.interactor.SetAnimeDefaultEpisodeFlags
 import tachiyomi.domain.history.interactor.GetViewedAnimeIds
 import tachiyomi.domain.history.model.ViewedAnimeIds
 import tachiyomi.domain.library.service.LibraryPreferences
+import tachiyomi.domain.source.interactor.DeleteSavedSearch
 import tachiyomi.domain.source.interactor.GetRemoteAnime
+import tachiyomi.domain.source.interactor.GetSavedSearches
+import tachiyomi.domain.source.interactor.InsertSavedSearch
+import tachiyomi.domain.source.model.SavedSearch
+import tachiyomi.domain.source.model.SavedSearchFilters
 import tachiyomi.domain.source.model.listingKeyOf
 import tachiyomi.domain.source.service.SourceManager
 import kotlin.time.Clock
@@ -84,6 +89,12 @@ private const val CARD_OBSERVER_KEEPALIVE_MS = 5_000L
 class BrowseSourceViewModel(
     @Assisted private val sourceId: Long,
     @Assisted listingQuery: String?,
+    // AM (KOMIKKU_BROWSE) -->
+    // How a source feed hands over a listing that is not a plain query: a saved search by id,
+    // or the feed's own filter sheet state as SavedSearchFilters encodes it.
+    @Assisted private val initialSavedSearchId: Long?,
+    @Assisted private val initialFiltersJson: String?,
+    // <-- AM (KOMIKKU_BROWSE)
     sourceManager: SourceManager,
     sourcePreferences: SourcePreferences,
     private val libraryPreferences: LibraryPreferences,
@@ -109,6 +120,11 @@ class BrowseSourceViewModel(
     private val getLibraryMergeChildIds: GetLibraryMergeChildIds,
     private val mergeAnimeEntries: MergeAnimeEntries,
     getIncognitoState: GetIncognitoState,
+    // AM (KOMIKKU_BROWSE) -->
+    getSavedSearches: GetSavedSearches,
+    private val insertSavedSearch: InsertSavedSearch,
+    private val deleteSavedSearch: DeleteSavedSearch,
+    // <-- AM (KOMIKKU_BROWSE)
 ) : ViewModel() {
 
     val state: StateFlow<BrowseSourceViewModel.State>
@@ -118,7 +134,14 @@ class BrowseSourceViewModel(
     @ManualViewModelAssistedFactoryKey
     @ContributesIntoMap(AppScope::class)
     interface Factory : ManualViewModelAssistedFactory {
-        fun create(sourceId: Long, listingQuery: String?): BrowseSourceViewModel
+        fun create(
+            sourceId: Long,
+            listingQuery: String?,
+            // AM (KOMIKKU_BROWSE) -->
+            initialSavedSearchId: Long?,
+            initialFiltersJson: String?,
+            // <-- AM (KOMIKKU_BROWSE)
+        ): BrowseSourceViewModel
     }
 
     val source = sourceManager.getOrStub(sourceId)
@@ -160,6 +183,14 @@ class BrowseSourceViewModel(
             // otherwise cache an empty list for the lifetime of this screen.
             if (source is JsProjectSource) source.warmUp()
             val filters = source.getFilterList()
+            // AM (KOMIKKU_BROWSE) -->
+            // A saved search, or a feed's filter state, is restored onto these same filters before
+            // the one state update below, so it replaces the placeholder listing in that update -
+            // the same single reload an initial query gets - rather than in a second one.
+            val savedSearch = initialSavedSearchId?.let { getSavedSearches.await(it) }
+            val handedFilters = savedSearch?.filtersJson ?: initialFiltersJson
+            handedFilters?.let { SavedSearchFilters.applyTo(filters, it) }
+            // <-- AM (KOMIKKU_BROWSE)
             state.update {
                 var query: String? = null
                 var listing = it.listing
@@ -181,6 +212,15 @@ class BrowseSourceViewModel(
                     }
                     // <-- AM (LOCAL_SOURCE_NO_DOUBLE_SCAN)
                 }
+
+                // AM (KOMIKKU_BROWSE) -->
+                if (savedSearch != null) {
+                    query = savedSearch.query
+                    listing = Listing.Search(query, filters, savedSearchId = savedSearch.id)
+                } else if (initialFiltersJson != null) {
+                    listing = Listing.Search(query, filters)
+                }
+                // <-- AM (KOMIKKU_BROWSE)
 
                 it.copy(
                     listing = listing,
@@ -206,6 +246,14 @@ class BrowseSourceViewModel(
             }
         }
         // <-- AM (MERGED_SOURCES)
+
+        // AM (KOMIKKU_BROWSE) -->
+        viewModelScope.launch {
+            getSavedSearches.subscribe(sourceId).collect { searches ->
+                state.update { it.copy(savedSearches = searches) }
+            }
+        }
+        // <-- AM (KOMIKKU_BROWSE)
     }
 
     /**
@@ -467,12 +515,64 @@ class BrowseSourceViewModel(
                     listing = input.copy(
                         query = query ?: input.query,
                         filters = filters ?: input.filters,
+                        // AM (KOMIKKU_BROWSE): a search made by hand is no longer the saved
+                        // one it may have started from, so its chip stops showing as selected.
+                        savedSearchId = null,
                     ),
                     toolbarQuery = query ?: input.query,
                 )
             }
         }
     }
+
+    // AM (KOMIKKU_BROWSE) -->
+    /**
+     * Opens [savedSearch]: its filters are restored onto a fresh copy of the source's filter list,
+     * so the sheet shows them, and its query and filters become the listing.
+     */
+    fun openSavedSearch(savedSearch: SavedSearch) {
+        viewModelScope.launchIO {
+            val filters = source.getFilterList()
+            savedSearch.filtersJson?.let { SavedSearchFilters.applyTo(filters, it) }
+            state.update {
+                it.copy(
+                    filters = filters,
+                    listing = Listing.Search(
+                        query = savedSearch.query,
+                        filters = filters,
+                        savedSearchId = savedSearch.id,
+                    ),
+                    toolbarQuery = savedSearch.query,
+                    dialog = null,
+                )
+            }
+        }
+    }
+
+    /** Saves the current query and the filter sheet's state under [name]. */
+    fun saveSearch(name: String) {
+        val current = state.value
+        val query = current.toolbarQuery ?: (current.listing as? Listing.Search)?.query
+        val filtersJson = SavedSearchFilters.encode(current.filters)
+        viewModelScope.launchIO {
+            insertSavedSearch.await(
+                SavedSearch(
+                    id = -1,
+                    source = source.id,
+                    name = name.trim(),
+                    query = query?.takeIf { it.isNotBlank() },
+                    filtersJson = filtersJson,
+                ),
+            )
+        }
+    }
+
+    fun deleteSavedSearch(savedSearchId: Long) {
+        viewModelScope.launchIO {
+            deleteSavedSearch.await(savedSearchId)
+        }
+    }
+    // <-- AM (KOMIKKU_BROWSE)
 
     // AM (LOCAL_SOURCE_FILTER_OFF_MAIN): see init - getFilterList() can scan
     // storage, so it is never called on the main thread.
@@ -940,6 +1040,8 @@ class BrowseSourceViewModel(
         data class Search(
             override val query: String?,
             override val filters: AnimeFilterList,
+            // AM (KOMIKKU_BROWSE): the saved search this listing was opened from, if any.
+            val savedSearchId: Long? = null,
         ) : Listing(query = query, filters = filters)
 
         companion object {
@@ -970,6 +1072,11 @@ class BrowseSourceViewModel(
             val mergeAfter: Boolean = false,
         ) : Dialog
         data class Migrate(val target: Anime, val current: Anime) : Dialog
+
+        // AM (KOMIKKU_BROWSE) -->
+        data object SaveSearch : Dialog
+        data class DeleteSavedSearch(val savedSearch: SavedSearch) : Dialog
+        // <-- AM (KOMIKKU_BROWSE)
     }
 
     @Immutable
@@ -982,6 +1089,8 @@ class BrowseSourceViewModel(
         val mergeChildIds: Set<Long> = emptySet(),
         // AM (BROWSE_SELECTION)
         val selection: Set<Long> = emptySet(),
+        // AM (KOMIKKU_BROWSE)
+        val savedSearches: List<SavedSearch> = emptyList(),
     ) {
         val isUserQuery get() = listing is Listing.Search && !listing.query.isNullOrEmpty()
 

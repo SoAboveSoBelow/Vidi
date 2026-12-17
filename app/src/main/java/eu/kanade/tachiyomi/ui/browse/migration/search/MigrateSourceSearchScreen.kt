@@ -63,7 +63,13 @@ data class MigrateSourceSearchScreen(
 
         val viewModel =
             assistedMetroViewModel<BrowseSourceViewModel, BrowseSourceViewModel.Factory> {
-                create(sourceId = sourceId, listingQuery = query)
+                create(
+                    sourceId = sourceId,
+                    listingQuery = query,
+                    // AM (KOMIKKU_BROWSE)
+                    initialSavedSearchId = null,
+                    initialFiltersJson = null,
+                )
             }
         val state by viewModel.state.collectAsState()
 

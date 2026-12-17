@@ -15,8 +15,10 @@ import eu.kanade.tachiyomi.data.backup.create.creators.CategoriesBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.CustomButtonBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.ExtensionStoresBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.ExtensionsBackupCreator
+import eu.kanade.tachiyomi.data.backup.create.creators.FeedBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.JsProjectsBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.PreferenceBackupCreator
+import eu.kanade.tachiyomi.data.backup.create.creators.SavedSearchBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.SourcesBackupCreator
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupAnime
@@ -24,9 +26,11 @@ import eu.kanade.tachiyomi.data.backup.models.BackupAnimeChunk
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupCustomButtons
 import eu.kanade.tachiyomi.data.backup.models.BackupExtension
+import eu.kanade.tachiyomi.data.backup.models.BackupFeed
 import eu.kanade.tachiyomi.data.backup.models.BackupJsProject
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
+import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -70,6 +74,10 @@ class BackupCreator(
     private val jsProjectsBackupCreator: JsProjectsBackupCreator,
     // <-- AM (JS_PROJECT_SOURCES)
     // <-- AY
+    // AM (KOMIKKU_BROWSE)
+    private val savedSearchBackupCreator: SavedSearchBackupCreator,
+    // AM (KOMIKKU_BROWSE)
+    private val feedBackupCreator: FeedBackupCreator,
 ) {
     @AssistedFactory
     fun interface Factory {
@@ -195,6 +203,10 @@ class BackupCreator(
                         // <-- AY
                         // AM (JS_PROJECT_SOURCES) -->
                         backupJsProjects = backupJsProjects(options),
+                        // AM (KOMIKKU_BROWSE)
+                        backupSavedSearches = backupSavedSearches(options),
+                        // AM (KOMIKKU_BROWSE)
+                        backupFeeds = backupFeeds(options),
                         // <-- AM (JS_PROJECT_SOURCES)
                     )
                     val metaBytes = parser.encodeToByteArray(Backup.serializer(), backup)
@@ -267,6 +279,21 @@ class BackupCreator(
 
         return preferenceBackupCreator.createSource(includePrivatePreferences = options.privateSettings)
     }
+
+    // AM (KOMIKKU_BROWSE) -->
+    // Saved searches are per-source settings, so they ride on that option rather than adding one.
+    private suspend fun backupSavedSearches(options: BackupOptions): List<BackupSavedSearch> {
+        if (!options.sourceSettings) return emptyList()
+
+        return savedSearchBackupCreator()
+    }
+
+    private suspend fun backupFeeds(options: BackupOptions): List<BackupFeed> {
+        if (!options.sourceSettings) return emptyList()
+
+        return feedBackupCreator()
+    }
+    // <-- AM (KOMIKKU_BROWSE)
 
     // AY -->
     private suspend fun backupCustomButtons(options: BackupOptions): List<BackupCustomButtons> {

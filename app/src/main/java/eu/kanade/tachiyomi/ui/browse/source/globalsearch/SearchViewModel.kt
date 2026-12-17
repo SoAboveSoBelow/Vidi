@@ -9,8 +9,8 @@ import aniyomi.domain.merge.interactor.GetLibraryMergeChildIds
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +29,6 @@ import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.interactor.NetworkToLocalAnime
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.source.service.SourceManager
-import java.util.concurrent.Executors
 
 abstract class SearchViewModel(
     initialState: State = State(),
@@ -52,7 +51,10 @@ abstract class SearchViewModel(
         state.update(function)
     }
 
-    private val coroutineDispatcher = Executors.newFixedThreadPool(5).asCoroutineDispatcher()
+    // Shares Dispatchers.IO's threads under a parallelism cap rather than owning a pool. A pool
+    // per instance had nothing closing it, so every search screen left its five threads alive for
+    // the rest of the process.
+    private val coroutineDispatcher = Dispatchers.IO.limitedParallelism(5)
     private var searchJob: Job? = null
 
     private val enabledLanguages = sourcePreferences.enabledLanguages.get()
@@ -82,6 +84,10 @@ abstract class SearchViewModel(
             { (map[it] as? SearchItemResult.Success)?.isEmpty ?: true },
             { "${it.id}" !in pinnedSources },
             { "${it.name.lowercase()} (${it.lang})" },
+            // The results are held in a sorted map, so any two sources the comparator calls equal
+            // collapse into one entry and the other disappears from the screen. Two distinct
+            // sources can share a name and a language, so the id has to end the comparison.
+            { it.id },
         )
     }
 
@@ -212,8 +218,15 @@ abstract class SearchViewModel(
         }
     }
 
+    // The merge happens inside update so the read and the write are one atomic step. Reading
+    // state.value first let two sources finishing together each build their map from the same
+    // earlier state, and whichever wrote second dropped the other's result, leaving that source
+    // on Loading for good.
     private fun updateItem(source: AnimeSource, result: SearchItemResult) {
-        updateItems(state.value.items + (source to result))
+        state.update { currentState ->
+            val newItems = currentState.items + (source to result)
+            currentState.copy(items = newItems.toSortedMap(sortComparator(newItems)))
+        }
     }
 
     fun setMigrateDialog(currentId: Long, target: Anime) {

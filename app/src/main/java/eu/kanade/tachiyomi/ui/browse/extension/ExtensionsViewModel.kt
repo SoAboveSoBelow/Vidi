@@ -60,6 +60,9 @@ class ExtensionsViewModel(
     private val searchQuery = MutableStateFlow<String?>(null)
     private val isRefreshing = MutableStateFlow(false)
 
+    // AM (KOMIKKU_BROWSE)
+    private val nsfwOnly = MutableStateFlow(false)
+
     private fun extensionMapper(map: Map<String, InstallStep>): (Extension) -> ExtensionUiModel.Item = {
         ExtensionUiModel.Item(it, map[it.pkgName] ?: InstallStep.Idle)
     }
@@ -69,21 +72,27 @@ class ExtensionsViewModel(
         searchQuery
             .debounce(0.25.seconds)
             .map { searchQueryPredicate(it ?: "") },
+        // AM (KOMIKKU_BROWSE)
+        nsfwOnly,
         currentDownloads,
         getExtensions.subscribe(),
-    ) { predicate, downloads, (_updates, _installed, _available, _untrusted) ->
+    ) { queryPredicate, nsfw, downloads, (_updates, _installed, _available, _untrusted) ->
+        // AM (KOMIKKU_BROWSE): NSFW-only keeps extensions marked NSFW, on top of the search.
+        val predicate: (Extension) -> Boolean = { (!nsfw || it.isNsfw) && queryPredicate(it) }
         buildMap {
             val updates = _updates.filter(predicate).map(extensionMapper(downloads))
             if (updates.isNotEmpty()) {
                 put(ExtensionUiModel.Header.Resource(MR.strings.ext_updates_pending), updates)
             }
 
+            // AM (KOMIKKU_BROWSE): installed extensions are listed here again, as Komikku does,
+            // now that source rows no longer carry a settings button into them. Untrusted ones
+            // sit in the same section.
+            val installed = _installed.filter(predicate).map(extensionMapper(downloads))
             val untrusted = _untrusted.filter(predicate).map(extensionMapper(downloads))
-            // AM (BROWSE) -->
-            if (untrusted.isNotEmpty()) {
-                put(ExtensionUiModel.Header.Resource(MR.strings.ext_untrusted), untrusted)
+            if (installed.isNotEmpty() || untrusted.isNotEmpty()) {
+                put(ExtensionUiModel.Header.Resource(MR.strings.ext_installed), installed + untrusted)
             }
-            // <-- AM (BROWSE)
 
             val languagesWithExtensions = _available
                 .filter(predicate)
@@ -117,6 +126,8 @@ class ExtensionsViewModel(
             searchQuery = searchQuery,
         )
     }
+        // AM (KOMIKKU_BROWSE)
+        .combine(nsfwOnly) { state, nsfw -> state.copy(nsfwOnly = nsfw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), State())
 
     init {
@@ -156,6 +167,12 @@ class ExtensionsViewModel(
     fun search(query: String?) {
         searchQuery.update { query }
     }
+
+    // AM (KOMIKKU_BROWSE) -->
+    fun toggleNsfwOnly() {
+        nsfwOnly.update { !it }
+    }
+    // <-- AM (KOMIKKU_BROWSE)
 
     fun updateAllExtensions() {
         viewModelScope.launchIO {
@@ -230,6 +247,8 @@ class ExtensionsViewModel(
         val updates: Int = 0,
         val installer: BasePreferences.ExtensionInstaller? = null,
         val searchQuery: String? = null,
+        // AM (KOMIKKU_BROWSE)
+        val nsfwOnly: Boolean = false,
     ) {
         val isEmpty = items.isEmpty()
     }

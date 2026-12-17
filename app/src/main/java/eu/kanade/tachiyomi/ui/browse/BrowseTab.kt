@@ -1,61 +1,42 @@
 package eu.kanade.tachiyomi.ui.browse
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.graphics.res.animatedVectorResource
 import androidx.compose.animation.graphics.res.rememberAnimatedVectorPainter
 import androidx.compose.animation.graphics.vector.AnimatedImageVector
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.Navigator
-import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import dev.zacsweers.metrox.viewmodel.metroViewModel
-import eu.kanade.presentation.browse.ExtensionScreen
-import eu.kanade.presentation.browse.SourceOptionsDialog
-import eu.kanade.presentation.browse.SourcesScreen
+import eu.kanade.presentation.components.TabbedScreen
 import eu.kanade.presentation.util.Tab
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.discord.DiscordScreen
-import eu.kanade.tachiyomi.extension.model.Extension
 import eu.kanade.tachiyomi.ui.browse.extension.ExtensionsViewModel
-import eu.kanade.tachiyomi.ui.browse.extension.details.ExtensionDetailsScreen
-import eu.kanade.tachiyomi.ui.browse.migration.sources.MigrateSourceScreen
-import eu.kanade.tachiyomi.ui.browse.source.SourcesViewModel
-import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
+import eu.kanade.tachiyomi.ui.browse.extension.extensionsTab
+import eu.kanade.tachiyomi.ui.browse.feed.feedTab
+import eu.kanade.tachiyomi.ui.browse.migration.sources.migrateSourceTab
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
-import eu.kanade.tachiyomi.ui.home.HomeScreen
+import eu.kanade.tachiyomi.ui.browse.source.sourcesTab
 import eu.kanade.tachiyomi.ui.main.MainActivity
-import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import tachiyomi.core.common.util.lang.launchIO
+import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
-import kotlin.math.abs
-
-// AM (BROWSE)  -->
-internal var goToExtensions = false
-// <-- AM (BROWSE)
 
 data object BrowseTab : Tab {
 
@@ -78,131 +59,76 @@ data object BrowseTab : Tab {
     }
 
     // AM (TAB_HOLD) -->
+    // AM (KOMIKKU_BROWSE): Migrate is a tab of Browse now, so holding Browse turns to it rather
+    // than pushing a second copy of it over the tab row.
     override suspend fun onReselectHold(navigator: Navigator) {
-        navigator.push(MigrateSourceScreen())
+        switchToTabChannel.trySend(BrowsePage.Migrate)
     }
     // <-- AM (TAB_HOLD)
 
-    private val switchToExtensionTabChannel = Channel<Unit>(1, BufferOverflow.DROP_OLDEST)
+    // AM (KOMIKKU_BROWSE) -->
+    /** The tabs of Browse. Which are shown, and in what order, is [pagesFor]'s. */
+    private enum class BrowsePage { Feed, Sources, Extensions, Migrate }
+
+    /** Komikku's order: Feed second, or first when moved to the front, or not at all when hidden. */
+    private fun pagesFor(hideFeed: Boolean, feedInFront: Boolean): List<BrowsePage> = when {
+        hideFeed -> listOf(BrowsePage.Sources, BrowsePage.Extensions, BrowsePage.Migrate)
+        feedInFront -> listOf(BrowsePage.Feed, BrowsePage.Sources, BrowsePage.Extensions, BrowsePage.Migrate)
+        else -> listOf(BrowsePage.Sources, BrowsePage.Feed, BrowsePage.Extensions, BrowsePage.Migrate)
+    }
+
+    private val switchToTabChannel = Channel<BrowsePage>(1, BufferOverflow.DROP_OLDEST)
 
     fun showExtension() {
-        switchToExtensionTabChannel.trySend(Unit)
+        switchToTabChannel.trySend(BrowsePage.Extensions)
     }
+    // <-- AM (KOMIKKU_BROWSE)
 
     @Composable
     override fun Content() {
         val context = LocalContext.current
 
-        // AM (BROWSE) -->
-        val navigator = LocalNavigator.currentOrThrow
-        val sourcesViewModel = metroViewModel<SourcesViewModel>()
-        val sourcesState by sourcesViewModel.state.collectAsStateWithLifecycle()
-        val updateCount by sourcesViewModel.sourcePreferences.extensionUpdatesCount.collectAsState()
+        // AM (KOMIKKU_BROWSE) -->
+        // Hoisted for the Extensions tab's search, which lives in the tab row's toolbar.
+        val extensionsViewModel = metroViewModel<ExtensionsViewModel>()
+        val extensionsState by extensionsViewModel.state.collectAsStateWithLifecycle()
 
-        val extensionViewModel = metroViewModel<ExtensionsViewModel>()
-        val extensionsState by extensionViewModel.state.collectAsStateWithLifecycle()
+        val uiPreferences = remember { context.appGraph.uiPreferences }
+        val hideFeed by uiPreferences.hideFeedTab.collectAsState()
+        val feedInFront by uiPreferences.feedTabInFront.collectAsState()
+        val pages = pagesFor(hideFeed, feedInFront)
+        val currentPages by rememberUpdatedState(pages)
 
-        var inExtensionsScreen by remember { mutableStateOf(goToExtensions) }
-        val animationDuration = 300
-        val animationEasing = FastOutSlowInEasing
+        // Built from the page list, so a page's position in the row and the index the channel
+        // below scrolls to come from the same list. Keyed by page, since the list changes with
+        // the Feed settings and each tab holds state of its own.
+        val tabs = pages.map { page ->
+            key(page) {
+                when (page) {
+                    BrowsePage.Feed -> feedTab()
+                    BrowsePage.Sources -> sourcesTab()
+                    BrowsePage.Extensions -> extensionsTab(extensionsViewModel)
+                    BrowsePage.Migrate -> migrateSourceTab()
+                }
+            }
+        }
+        val state = rememberPagerState { tabs.size }
 
-        BackHandler(enabled = inExtensionsScreen) { inExtensionsScreen = false }
-
-        val alpha by animateFloatAsState(
-            targetValue = if (!inExtensionsScreen) 1f else -1f,
-            animationSpec = tween(durationMillis = animationDuration),
+        TabbedScreen(
+            titleRes = MR.strings.browse,
+            tabs = tabs,
+            state = state,
+            searchQuery = extensionsState.searchQuery,
+            onChangeSearchQuery = extensionsViewModel::search,
         )
 
-        Box {
-            AnimatedVisibility(
-                visible = !inExtensionsScreen,
-                modifier = Modifier.fillMaxSize(),
-                enter = slideInHorizontally(
-                    initialOffsetX = { -200 },
-                    animationSpec = tween(durationMillis = animationDuration, easing = animationEasing),
-                ),
-                exit = slideOutHorizontally(
-                    targetOffsetX = { -200 },
-                    animationSpec = tween(durationMillis = animationDuration, easing = animationEasing),
-                ),
-            ) {
-                goToExtensions = false
-                SourcesScreen(
-                    state = sourcesState,
-                    onClickItem = { source, listing ->
-                        navigator.push(BrowseSourceScreen(source.id, listing.query))
-                    },
-                    onClickPin = sourcesViewModel::togglePin,
-                    onLongClickItem = sourcesViewModel::showSourceDialog,
-                    toExtensionsScreen = { inExtensionsScreen = true },
-                    updateCount = updateCount,
-                    modifier = Modifier.alpha(alpha.coerceAtLeast(0f)),
-                )
-            }
-
-            AnimatedVisibility(
-                visible = inExtensionsScreen,
-                modifier = Modifier.fillMaxSize(),
-                enter = slideInHorizontally(
-                    initialOffsetX = { 200 },
-                    animationSpec = tween(durationMillis = animationDuration, easing = animationEasing),
-                ),
-                exit = slideOutHorizontally(
-                    targetOffsetX = { 200 },
-                    animationSpec = tween(durationMillis = animationDuration, easing = animationEasing),
-                ),
-            ) {
-                goToExtensions = true
-                ExtensionScreen(
-                    state = extensionsState,
-                    searchQuery = extensionsState.searchQuery,
-
-                    onLongClickItem = { extension ->
-                        when (extension) {
-                            is Extension.Available -> extensionViewModel.installExtension(extension)
-                            else -> extensionViewModel.uninstallExtension(extension)
-                        }
-                    },
-                    onClickItemCancel = extensionViewModel::cancelInstallUpdateExtension,
-                    onClickUpdateAll = extensionViewModel::updateAllExtensions,
-                    onOpenWebView = { extension ->
-                        extension.sources.getOrNull(0)?.let {
-                            navigator.push(WebViewScreen(url = it.baseUrl, initialTitle = it.name, sourceId = it.id))
-                        }
-                    },
-                    onInstallExtension = extensionViewModel::installExtension,
-                    onOpenExtension = { navigator.push(ExtensionDetailsScreen(it.pkgName)) },
-                    onTrustExtension = extensionViewModel::trustExtension,
-                    onUninstallExtension = extensionViewModel::uninstallExtension,
-                    onUpdateExtension = extensionViewModel::updateExtension,
-                    onRefresh = extensionViewModel::findAvailableExtensions,
-                    toSourcesScreen = { inExtensionsScreen = false },
-                    onChangeSearchQuery = extensionViewModel::search,
-                    modifier = Modifier.alpha(abs(alpha.coerceAtMost(0f))),
-                )
-            }
+        LaunchedEffect(Unit) {
+            switchToTabChannel.receiveAsFlow()
+                .collectLatest { page ->
+                    currentPages.indexOf(page).takeIf { it >= 0 }?.let { state.scrollToPage(it) }
+                }
         }
-
-        sourcesState.dialog?.let { dialog ->
-            val source = dialog.source
-            SourceOptionsDialog(
-                source = source,
-                onClickPin = {
-                    sourcesViewModel.togglePin(source)
-                    sourcesViewModel.closeDialog()
-                },
-                onClickDisable = {
-                    sourcesViewModel.toggleSource(source)
-                    sourcesViewModel.closeDialog()
-                },
-                onClickUninstall = {
-                    val ext = dialog.extension ?: return@SourceOptionsDialog
-                    sourcesViewModel.uninstallExtension(ext)
-                    sourcesViewModel.closeDialog()
-                },
-                onDismiss = sourcesViewModel::closeDialog,
-            )
-        }
+        // <-- AM (KOMIKKU_BROWSE)
 
         LaunchedEffect(Unit) {
             // AM (DISCORD_RPC) -->
@@ -212,10 +138,5 @@ data object BrowseTab : Tab {
             // <-- AM (DISCORD_RPC)
             (context as? MainActivity)?.ready = true
         }
-
-        LaunchedEffect(inExtensionsScreen) {
-            HomeScreen.showBottomNav(!inExtensionsScreen)
-        }
-        // <-- AM (BROWSE)
     }
 }

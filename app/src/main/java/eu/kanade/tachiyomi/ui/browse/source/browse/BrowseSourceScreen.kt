@@ -46,6 +46,8 @@ import eu.kanade.presentation.browse.MissingSourceScreen
 import eu.kanade.presentation.browse.components.BrowseSourceSelectionBottomBar
 import eu.kanade.presentation.browse.components.BrowseSourceSelectionToolbar
 import eu.kanade.presentation.browse.components.BrowseSourceToolbar
+import eu.kanade.presentation.browse.components.SavedSearchCreateDialog
+import eu.kanade.presentation.browse.components.SavedSearchDeleteDialog
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
 import eu.kanade.presentation.queue.AddToQueueDialog
 import eu.kanade.presentation.util.AssistContentScreen
@@ -79,6 +81,9 @@ import tachiyomi.source.local.LocalSource
 data class BrowseSourceScreen(
     val sourceId: Long,
     private val listingQuery: String?,
+    // AM (KOMIKKU_BROWSE): what a source feed opens a listing with, beside a plain query.
+    private val savedSearch: Long? = null,
+    private val filtersJson: String? = null,
 ) : Screen(), AssistContentScreen {
 
     private var assistUrl: String? = null
@@ -93,7 +98,13 @@ data class BrowseSourceScreen(
         }
 
         val viewModel = assistedMetroViewModel<BrowseSourceViewModel, BrowseSourceViewModel.Factory> {
-            create(sourceId = sourceId, listingQuery = listingQuery)
+            create(
+                sourceId = sourceId,
+                listingQuery = listingQuery,
+                // AM (KOMIKKU_BROWSE)
+                initialSavedSearchId = savedSearch,
+                initialFiltersJson = filtersJson,
+            )
         }
         val state by viewModel.state.collectAsState()
 
@@ -228,7 +239,9 @@ data class BrowseSourceScreen(
                         }
                         if (state.filters.isNotEmpty()) {
                             FilterChip(
-                                selected = state.listing is Listing.Search,
+                                // AM (KOMIKKU_BROWSE): a listing opened from a saved search
+                                // selects that search's chip instead.
+                                selected = (state.listing as? Listing.Search)?.let { it.savedSearchId == null } == true,
                                 onClick = viewModel::openFilterSheet,
                                 leadingIcon = {
                                     Icon(
@@ -243,6 +256,17 @@ data class BrowseSourceScreen(
                                 },
                             )
                         }
+                        // AM (KOMIKKU_BROWSE) -->
+                        state.savedSearches.forEach { savedSearch ->
+                            FilterChip(
+                                selected = (state.listing as? Listing.Search)?.savedSearchId == savedSearch.id,
+                                onClick = { viewModel.openSavedSearch(savedSearch) },
+                                label = {
+                                    Text(text = savedSearch.name)
+                                },
+                            )
+                        }
+                        // <-- AM (KOMIKKU_BROWSE)
                     }
 
                     HorizontalDivider()
@@ -347,8 +371,32 @@ data class BrowseSourceScreen(
                     onReset = viewModel::resetFilters,
                     onFilter = { viewModel.search(filters = state.filters) },
                     onUpdate = viewModel::setFilters,
+                    // AM (KOMIKKU_BROWSE) -->
+                    savedSearches = state.savedSearches,
+                    onSave = { viewModel.setDialog(BrowseSourceViewModel.Dialog.SaveSearch) },
+                    onSavedSearch = viewModel::openSavedSearch,
+                    onSavedSearchLongClick = {
+                        viewModel.setDialog(BrowseSourceViewModel.Dialog.DeleteSavedSearch(it))
+                    },
+                    // <-- AM (KOMIKKU_BROWSE)
                 )
             }
+            // AM (KOMIKKU_BROWSE) -->
+            is BrowseSourceViewModel.Dialog.SaveSearch -> {
+                SavedSearchCreateDialog(
+                    onDismissRequest = onDismissRequest,
+                    currentSavedSearches = state.savedSearches.map { it.name },
+                    saveSearch = viewModel::saveSearch,
+                )
+            }
+            is BrowseSourceViewModel.Dialog.DeleteSavedSearch -> {
+                SavedSearchDeleteDialog(
+                    onDismissRequest = onDismissRequest,
+                    name = dialog.savedSearch.name,
+                    deleteSavedSearch = { viewModel.deleteSavedSearch(dialog.savedSearch.id) },
+                )
+            }
+            // <-- AM (KOMIKKU_BROWSE)
             // AM (QUEUE_WATCH_FILTER) -->
             is BrowseSourceViewModel.Dialog.AddToQueue -> {
                 // AM (QUEUE_RESOLVE_ONCE)

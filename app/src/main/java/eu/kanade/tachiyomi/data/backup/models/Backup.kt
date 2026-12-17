@@ -60,6 +60,10 @@ data class Backup(
     // AM (JS_PROJECT_SOURCES) -->
     @ProtoNumber(507) var backupJsProjects: List<BackupJsProject> = emptyList(),
     // <-- AM (JS_PROJECT_SOURCES)
+    // AM (KOMIKKU_BROWSE)
+    @ProtoNumber(508) var backupSavedSearches: List<BackupSavedSearch> = emptyList(),
+    // AM (KOMIKKU_BROWSE)
+    @ProtoNumber(509) var backupFeeds: List<BackupFeed> = emptyList(),
 )
 
 // AM (A_BACKUP_IS_WRITTEN_ONE_ENTRY_AT_A_TIME) -->

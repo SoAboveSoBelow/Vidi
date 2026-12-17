@@ -109,11 +109,6 @@ insert:
 INSERT INTO custom_buttons(name, isFavorite, sortIndex, content, doubleTapContent, longPressContent, onStartup, icon, isToggle)
 VALUES (:name, :isFavorite, :sortIndex, :content, :doubleTapContent, :longPressContent, :onStartup, :icon, :isToggle);
 
-insertReturningId:
-INSERT INTO custom_buttons(name, isFavorite, sortIndex, content, doubleTapContent, longPressContent, onStartup, icon, isToggle)
-VALUES (:name, :isFavorite, :sortIndex, :content, :doubleTapContent, :longPressContent, :onStartup, :icon, :isToggle)
-RETURNING _id;
-
 delete:
 DELETE FROM custom_buttons
 WHERE _id = :customButtonId;

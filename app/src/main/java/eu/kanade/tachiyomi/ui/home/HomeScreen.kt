@@ -216,9 +216,14 @@ object HomeScreen : Screen() {
                                 RecentsTab
                             }
                             // <-- AM (RECENTS)
-                            // AM (BROWSE) -->
-                            is Tab.Browse -> BrowseTab
-                            // <-- AM (BROWSE)
+                            // AM (KOMIKKU_BROWSE): Extensions is a tab of Browse again, so the
+                            // extensions shortcut can open on it.
+                            is Tab.Browse -> {
+                                if (it.toExtensions) {
+                                    BrowseTab.showExtension()
+                                }
+                                BrowseTab
+                            }
                             is Tab.More -> MoreTab
                         }
 
