@@ -139,5 +139,18 @@ class SourceRequestBudget {
 class SourceBudgetExceededException(
     val sourceId: Long,
     val retryIn: Duration,
-) : Exception("Browse request budget reached for source $sourceId; retry in $retryIn")
+) : Exception("Browse request budget reached for source $sourceId; retry in $retryIn") {
+
+    // AM (A_A_BUDGET_WAIT_COUNTS_ITSELF_DOWN)
+    /**
+     * [retryIn] as whole seconds, rounded up.
+     *
+     * Rounded up rather than truncated because this is the wait being
+     * announced: a 0.4 second remainder shown as "0 seconds" is a wait the
+     * notice says is already over. One place for the figure, so the notice and
+     * the wait that follows it cannot disagree by a rounding.
+     */
+    val retrySeconds: Int
+        get() = ((retryIn.inWholeMilliseconds + 999) / 1000).toInt()
+}
 // <-- AM (A_BROWSE_HAS_A_REQUEST_BUDGET)

@@ -228,6 +228,68 @@ object RenditionTimeline {
             .maxOrNull()
     }
 
+    // AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT) -->
+    /**
+     * The quality a rendition belongs to, spelled the way a source spells one,
+     * or null where there is nothing to read.
+     *
+     * The thing being named here is a RUNG, not a measurement. Sources publish
+     * on a ladder - 360p, 480p, 720p, 1080p - and a label is the rung, however
+     * the frame is actually cropped: a 1920x804 cinemascope master is 1080p to
+     * everyone who has ever picked a quality, and a 640x480 file is 480p even
+     * though no 16:9 rung has that shape. So anything derived from a frame is
+     * snapped onto the ladder before it is called a quality.
+     *
+     * Without this the labels collected from real files were pixel heights -
+     * 804p, 816p, 1072p - and a selector built from them listed a different
+     * entry per crop. That is what "every quality that could exist" looks like
+     * from the outside: not a ladder, a histogram.
+     *
+     * By pixel count rather than by height alone, and in log space, so a frame
+     * is compared to each rung by how far it is from that rung's own area
+     * rather than by a dimension the crop has already moved. [heightOf]'s
+     * answer is passed through the same snap, so a source label of "1080p" and
+     * a file measuring 1920x804 land on the same rung and the selector offers
+     * one entry for both.
+     */
+    fun qualityLabelOf(width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0) return null
+        val area = width.toLong() * height.toLong()
+        val rung = QUALITY_LADDER.minByOrNull { candidate ->
+            val candidateArea = candidate.toLong() * (candidate * 16L / 9L)
+            kotlin.math.abs(kotlin.math.ln(area.toDouble() / candidateArea.toDouble()))
+        } ?: return null
+        return "${rung}p"
+    }
+
+    /** [qualityLabelOf] for something that already states a height. */
+    fun qualityLabelOf(label: String, declared: Int?): String? {
+        val read = heightOf(label, declared) ?: return null
+        val rung = QUALITY_LADDER.minByOrNull { kotlin.math.abs(it - read) } ?: return null
+        return "${rung}p"
+    }
+
+    /**
+     * Whether [label] is already a rung and needs no snapping.
+     *
+     * The test a record uses to tell a quality it wrote from one written before
+     * this rule existed: a canonical label snaps to itself, and anything else -
+     * "804p" off a cropped frame, "1080p (hls)" off a source - does not. That is
+     * what lets a reindex correct what it recorded earlier without re-probing
+     * every file it has ever seen.
+     */
+    fun isQualityLabel(label: String): Boolean = qualityLabelOf(label, null) == label
+
+    /**
+     * The rungs sources actually publish on.
+     *
+     * 540 and 576 are left out deliberately: they exist, but they sit close
+     * enough to 480 and 720 that including them turns one rung into three for
+     * content that is neither, which is the problem this list exists to avoid.
+     */
+    private val QUALITY_LADDER = intArrayOf(144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+    // <-- AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT)
+
     private const val MIN_HEIGHT = 144
     private const val MAX_HEIGHT = 4320
 

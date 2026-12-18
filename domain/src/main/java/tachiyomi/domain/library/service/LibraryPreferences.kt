@@ -94,6 +94,27 @@ class LibraryPreferences(
         TriState.DISABLED,
     )
 
+    // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY) -->
+    /**
+     * Quality labels the library is narrowed to, empty being no narrowing.
+     *
+     * A set, because "show me what I have in 1080p or 720p" is one question and
+     * one filter, not two passes over the library. The labels themselves rather
+     * than heights or indices: what the selector offers is the rungs the
+     * download index actually holds - see
+     * AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT).
+     *
+     * Only read while [filterDownloaded] narrows to downloaded entries, since
+     * asking which quality an entry is downloaded at means nothing about an
+     * entry that is not downloaded. The selection survives the downloaded
+     * filter being turned off and comes back with it.
+     */
+    val filterDownloadedQualities: Preference<Set<String>> = preferenceStore.getStringSet(
+        "pref_filter_library_downloaded_qualities",
+        emptySet(),
+    )
+    // <-- AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
+
     val filterUnseen: Preference<TriState> = preferenceStore.getEnum("pref_filter_library_unseen_v2", TriState.DISABLED)
 
     val filterStarted: Preference<TriState> = preferenceStore.getEnum(

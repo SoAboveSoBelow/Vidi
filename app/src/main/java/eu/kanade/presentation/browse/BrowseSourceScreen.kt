@@ -24,7 +24,10 @@ import eu.kanade.presentation.browse.components.BrowseSourceScroller
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.network.SourceBudgetExceededException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.library.model.LibraryDisplayMode
@@ -101,8 +104,49 @@ fun BrowseSourceContent(
         with(context) { state.error.formattedMessage }
     }
 
+    // AM (A_A_BUDGET_WAIT_COUNTS_ITSELF_DOWN) -->
+    // A budget refusal is a wait, not a failure, and the two do not belong in
+    // the same piece of UI. The retry button it used to get was wrong twice
+    // over: it offered the user a job - press this again in some number of
+    // seconds you have to time yourself - for a permit that comes back on its
+    // own, and it sat there indefinitely, so a listing the user was mid-scroll
+    // through kept a bar across the bottom of it until they dismissed it.
+    //
+    // So the notice says how long and then fades, and the walk resumes itself
+    // when the window has passed. "Still on said extension" is this effect's
+    // own lifetime: leaving the screen disposes it and cancels the wait, which
+    // is the point - a retry fired at a source the user has walked away from is
+    // a request spent on nothing, which is what the budget is for.
+    val budgetError = (errorState as? LoadState.Error)?.error as? SourceBudgetExceededException
+
+    LaunchedEffect(budgetError) {
+        if (budgetError != null) {
+            // Shown and waited on at the same time, not one after the other: the
+            // notice's own fade is unrelated to the window, and awaiting it
+            // first would add its few seconds to a wait that is already over.
+            launch {
+                snackbarHostState.showSnackbar(
+                    message = with(context) { budgetError.formattedMessage },
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            delay(budgetError.retryIn)
+            // Not reset(): the window has genuinely passed, so the permit is
+            // there to be taken. reset() is for a continue the user asked for
+            // in spite of the budget, and using it here would hand the next
+            // walk a fresh allowance it has not waited for.
+            animeList.retry()
+        }
+    }
+    // <-- AM (A_A_BUDGET_WAIT_COUNTS_ITSELF_DOWN)
+
     LaunchedEffect(errorState) {
-        if (animeList.itemCount > 0 && errorState != null && errorState is LoadState.Error) {
+        // AM (A_A_BUDGET_WAIT_COUNTS_ITSELF_DOWN): the budget's own notice is
+        // above, and a second indefinite bar offering a retry would contradict
+        // it.
+        if (animeList.itemCount > 0 && errorState != null && errorState is LoadState.Error &&
+            budgetError == null
+        ) {
             val result = snackbarHostState.showSnackbar(
                 message = getErrorMessage(errorState),
                 actionLabel = context.stringResource(MR.strings.action_retry),
@@ -145,12 +189,17 @@ fun BrowseSourceContent(
                     ),
                 )
             } else {
-                listOf(
+                listOfNotNull(
+                    // AM (A_A_BUDGET_WAIT_COUNTS_ITSELF_DOWN): no retry button
+                    // while a window is being waited out - the effect above
+                    // takes that walk itself once it has passed, and a button
+                    // beside the countdown would only let the user spend a
+                    // request on another refusal.
                     EmptyScreenAction(
                         stringRes = MR.strings.action_retry,
                         icon = Icons.Outlined.Refresh,
                         onClick = animeList::refresh,
-                    ),
+                    ).takeIf { budgetError == null },
                     EmptyScreenAction(
                         stringRes = MR.strings.action_open_in_web_view,
                         icon = Icons.Outlined.Public,

@@ -1,6 +1,7 @@
 package eu.kanade.presentation.library
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.util.fastForEach
 import dev.icerock.moko.resources.StringResource
+// AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
+import eu.kanade.presentation.components.ExposedMultiSelectDropDownMenu
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.tachiyomi.ui.library.LibrarySettingsViewModel
@@ -115,6 +118,34 @@ private fun ColumnScope.FilterPage(
         enabled = !downloadedOnly,
         onClick = { viewModel.toggleFilter(LibraryPreferences::filterDownloaded) },
     )
+
+    // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY) -->
+    // Under the filter it depends on, and only while that filter is narrowing to
+    // downloaded entries - asking which quality an entry is downloaded at means
+    // nothing about an entry with no copy. Hidden rather than disabled, since a
+    // disabled row would be a permanent fixture of the sheet for anyone who
+    // never filters by downloaded.
+    //
+    // Also hidden when the index holds no labels at all, which is every library
+    // until a download completes or a reindex probes what is already there -
+    // an empty list of qualities is not a control, it is a dead row.
+    val recordedQualities by viewModel.recordedQualities.collectAsState()
+    val selectedQualities by viewModel.libraryPreferences.filterDownloadedQualities.collectAsState()
+    if ((downloadedOnly || filterDownloaded == TriState.ENABLED_IS) && recordedQualities.isNotEmpty()) {
+        Box(modifier = Modifier.padding(horizontal = TabbedDialogPaddings.Horizontal)) {
+            ExposedMultiSelectDropDownMenu(
+                options = recordedQualities,
+                selected = selectedQualities,
+                label = stringResource(AMMR.strings.am_filter_quality),
+                // Nothing ticked is the state that filters nothing, so the empty
+                // field says so rather than being an "Any" row to pick - a row
+                // that would have to be unpicked by picking something else.
+                emptyLabel = stringResource(AMMR.strings.am_filter_quality_any),
+                onToggle = viewModel::toggleQualityFilter,
+            )
+        }
+    }
+    // <-- AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
     val filterUnseen by viewModel.libraryPreferences.filterUnseen.collectAsState()
     TriStateItem(
         label = stringResource(AYMR.strings.action_filter_unseen),

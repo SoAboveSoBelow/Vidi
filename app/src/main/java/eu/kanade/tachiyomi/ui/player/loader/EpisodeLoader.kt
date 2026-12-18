@@ -36,8 +36,22 @@ class EpisodeLoader(
         episode: Episode,
         anime: Anime,
         source: AnimeSource,
+        // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE) -->
+        /**
+         * Ask the source even though the device already has a copy.
+         *
+         * A downloaded episode short-circuits to the file on disk, which is
+         * right for playing it and wrong for every caller whose whole purpose
+         * is to fetch another copy of it. Those callers got a one-hoster list
+         * holding the local file, titled `download: content://...` - so the
+         * sheet that offers a different quality listed the copy you already
+         * have and nothing else, and a replacement download that had to
+         * re-resolve its link resolved to the file it was replacing.
+         */
+        ignoreDownloaded: Boolean = false,
+        // <-- AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE)
     ): List<Hoster> {
-        val isDownloaded = isDownload(episode, anime)
+        val isDownloaded = !ignoreDownloaded && isDownload(episode, anime)
         return when {
             isDownloaded -> getHostersOnDownloaded(episode, anime, source)
             source is AnimeHttpSource -> getHostersOnHttp(episode, source)

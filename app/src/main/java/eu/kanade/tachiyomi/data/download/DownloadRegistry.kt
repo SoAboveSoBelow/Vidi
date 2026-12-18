@@ -246,7 +246,18 @@ class DownloadRegistry(
         val items = HashMap<Long, Item>()
     }
 
-    internal data class Item(val name: String, val animeKey: Long)
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+    /**
+     * [quality] is the rendition label the copy was fetched at, or empty where
+     * nothing recorded one - a copy from before this existed, or one the
+     * reconcile matched by name off a disk that says nothing about it.
+     *
+     * The record of what is downloaded is the place for it: the alternative was
+     * reading the file back to guess a height, which answers a different
+     * question (what the muxer wrote) and costs a probe per row to answer it.
+     * Empty is a real answer here and means "not known", not "no quality".
+     */
+    internal data class Item(val name: String, val animeKey: Long, val quality: String = "")
 
     /** One change to the record. Applied the same way to this copy and to the file's. */
     internal sealed interface Op {
@@ -261,6 +272,10 @@ class DownloadRegistry(
         val animeKey: Long,
         val episodeKey: Long,
         val name: String,
+        // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD): defaulted,
+        // because the ops that record a copy found rather than fetched - the
+        // reconcile and a restore out of the trash - have no label to give.
+        val quality: String = "",
     ) : Op {
         override fun applyTo(model: Model) {
             val source = model.sources.getOrPut(sourceId) { SourceNode(sourceDirName) }
@@ -272,7 +287,8 @@ class DownloadRegistry(
                     node.items.remove(episodeKey)
                 }
             }
-            source.folders.getOrPut(folderName) { FolderNode() }.items[episodeKey] = Item(name, animeKey)
+            source.folders.getOrPut(folderName) { FolderNode() }.items[episodeKey] =
+                Item(name, animeKey, quality)
             source.prune()
         }
     }
@@ -352,6 +368,9 @@ class DownloadRegistry(
         val name: String,
         val animeKey: Long,
         val episodeKey: Long,
+        // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+        /** The rendition label this copy was fetched at, or empty if unrecorded. */
+        val quality: String = "",
     ) {
         /** The `<source>/<folder>/<name>` spelling trash rows are keyed by. */
         val path: String get() = "$sourceDirName/$folderName/$name"
@@ -437,6 +456,8 @@ class DownloadRegistry(
                             name = item.name,
                             animeKey = item.animeKey,
                             episodeKey = episodeKey,
+                            // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+                            quality = item.quality,
                         )
                         // Two entries of one source with the same episode url
                         // hold the same video, so either copy answers for it.
@@ -463,7 +484,8 @@ class DownloadRegistry(
                     val folderNode = FolderNode()
                     folder.items.forEach { item ->
                         val animeKey = folder.animeKeys.getOrNull(item.anime) ?: return@forEach
-                        folderNode.items[item.episodeKey] = Item(item.name, animeKey)
+                        // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+                        folderNode.items[item.episodeKey] = Item(item.name, animeKey, item.quality)
                     }
                     if (folderNode.items.isNotEmpty()) node.folders[folder.dirName] = folderNode
                 }
@@ -486,7 +508,13 @@ class DownloadRegistry(
                             dirName = folderName,
                             animeKeys = animeKeys,
                             items = node.items.map { (episodeKey, item) ->
-                                ItemRecord(episodeKey, item.name, index.getValue(item.animeKey))
+                                // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+                                ItemRecord(
+                                    episodeKey,
+                                    item.name,
+                                    index.getValue(item.animeKey),
+                                    item.quality,
+                                )
                             },
                         )
                     },
@@ -529,5 +557,15 @@ internal class ItemRecord(
     @ProtoNumber(2) val name: String,
     /** Position of this item's entry in its folder's animeKeys. */
     @ProtoNumber(3) val anime: Int = 0,
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+    /**
+     * The rendition label this copy was fetched at, empty where unrecorded.
+     *
+     * A new number rather than a version bump, which is what the explicit
+     * numbering above is for: a build that predates this skips the field and
+     * reads the rest of the record exactly as it did, and this build reading an
+     * older record gets the empty string, which already means "not known".
+     */
+    @ProtoNumber(4) val quality: String = "",
 )
 // <-- AM (DOWNLOAD_REGISTRY)

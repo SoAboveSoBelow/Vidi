@@ -303,22 +303,11 @@ class DownloadManager(
         val episodeDir = provider.findEpisodeDir(episode.name, episode.scanlator, episode.url, anime.ogTitle, source)
         // <-- AM (CUSTOM_INFORMATION)
         // AY -->
-        // AM (EPISODE_FILE_DOWNLOADS): a download that is a bare video file is
-        // its own video - the lookup returns it as readily as a directory.
-        val file = if (episodeDir != null && !episodeDir.isDirectory) {
-            episodeDir
-        } else {
-            val files = episodeDir?.listFiles().orEmpty()
-            // AM (SEPARATE_AUDIO_DOWNLOAD) -->
-            // By name before by type. An entry stored as separate streams has
-            // its video written as the download's scratch file and renamed, and
-            // a SAF provider fixes a document's type when it is CREATED - so
-            // that file can keep application/octet-stream through the rename
-            // and never match a test for "video" in its type at all.
-            files.firstOrNull { it.name.orEmpty().endsWith(Downloader.VIDEO_SUFFIX) }
-                ?: files.firstOrNull { "video" in it.type.orEmpty() }
-            // <-- AM (SEPARATE_AUDIO_DOWNLOAD)
-        }
+        // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD): the pick that
+        // used to be written out here, now DownloadProvider.videoFileOf, because
+        // the download index reads these files too and the two must agree about
+        // which file is the download.
+        val file = episodeDir?.let { provider.videoFileOf(it) }
         // <-- AY
 
         if (file == null) {
@@ -353,6 +342,18 @@ class DownloadManager(
     ): Boolean {
         return cache.isEpisodeDownloaded(episodeName, episodeScanlator, episodeUrl, animeTitle, sourceId, skipCache)
     }
+
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD) -->
+    /** See [DownloadCache.downloadedQuality]. */
+    fun downloadedQuality(sourceId: Long, episodeUrl: String): String? =
+        cache.downloadedQuality(sourceId, episodeUrl)
+
+    /** See [DownloadCache.downloadedQualities]. */
+    fun getDownloadedQualities(anime: Anime): Set<String> = cache.downloadedQualities(anime)
+
+    /** See [DownloadCache.recordedQualities]. */
+    fun getRecordedQualities(): Set<String> = cache.recordedQualities()
+    // <-- AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
 
     // AM (A_TRASHED_LOCAL_FILE_IS_NOT_DOWNLOADED) -->
     /** See [DownloadCache.isLocalEpisodeDownloaded]. */

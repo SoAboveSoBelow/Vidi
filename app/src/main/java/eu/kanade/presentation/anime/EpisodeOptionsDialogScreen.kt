@@ -34,8 +34,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,6 +59,7 @@ import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactory
 import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
 import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
+import eu.kanade.presentation.anime.components.ConfirmQualitySwitchDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -88,6 +91,7 @@ import tachiyomi.domain.episode.interactor.GetEpisode
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
@@ -109,7 +113,13 @@ class EpisodeOptionsDialogScreen(
     @Composable
     override fun Content() {
         val vm = assistedMetroViewModel<EpisodeOptionsDialogViewModel, EpisodeOptionsDialogViewModel.Factory> {
-            create(episodeId = episodeId, animeId = animeId, sourceId = sourceId)
+            create(
+                episodeId = episodeId,
+                animeId = animeId,
+                sourceId = sourceId,
+                // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE)
+                replaceExisting = replaceExisting,
+            )
         }
 
         val episode by vm.episode.collectAsState()
@@ -149,6 +159,8 @@ class EpisodeOptionsDialogViewModel(
     @Assisted episodeId: Long,
     @Assisted animeId: Long,
     @Assisted sourceId: Long,
+    // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE)
+    @Assisted replaceExisting: Boolean,
     private val episodeLoader: EpisodeLoader,
     private val hosterLoader: HosterLoader,
     private val sourceManager: SourceManager,
@@ -160,7 +172,13 @@ class EpisodeOptionsDialogViewModel(
     @ManualViewModelAssistedFactoryKey
     @ContributesIntoMap(AppScope::class)
     interface Factory : ManualViewModelAssistedFactory {
-        fun create(episodeId: Long, animeId: Long, sourceId: Long): EpisodeOptionsDialogViewModel
+        fun create(
+            episodeId: Long,
+            animeId: Long,
+            sourceId: Long,
+            // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE)
+            replaceExisting: Boolean,
+        ): EpisodeOptionsDialogViewModel
     }
 
     private val _hosterState = MutableStateFlow<Result<List<HosterState>>?>(null)
@@ -200,7 +218,22 @@ class EpisodeOptionsDialogViewModel(
 
             val hosterListResult = withIOContext {
                 try {
-                    Result.success(episodeLoader.getHosters(episode, anime, source))
+                    Result.success(
+                        episodeLoader.getHosters(
+                            episode = episode,
+                            anime = anime,
+                            source = source,
+                            // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE): a hold on
+                            // something already downloaded got a one-row list
+                            // holding the file on disk - "download:
+                            // content://..." - instead of the source's
+                            // qualities, so the sheet that exists to offer
+                            // another quality offered the one in hand. It now
+                            // shows exactly what the same hold shows on an
+                            // episode that is not downloaded.
+                            ignoreDownloaded = replaceExisting,
+                        ),
+                    )
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
@@ -522,6 +555,19 @@ private fun VideoList(
     val scope = rememberCoroutineScope()
     val copiedString = stringResource(AYMR.strings.copied_video_link_to_clipboard)
 
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD): what this sheet is
+    // offering an alternative TO, read from the record of what is downloaded
+    // rather than from the file. Null for a copy recorded before the label was
+    // kept, and for every episode this sheet opens on that has no copy at all.
+    val downloadedQuality = remember(episode.id, replaceExisting) {
+        if (replaceExisting) downloadManager.downloadedQuality(anime.source, episode.url) else null
+    }
+
+    // AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE): the download method the
+    // pending yes would start with, so one dialog serves both rows. Null while
+    // nothing is being asked, which is every episode with no copy to replace.
+    var pendingSwitchExternal by remember { mutableStateOf<Boolean?>(null) }
+
     AnimatedVisibility(
         visible = !showAllQualities,
         enter = slideInHorizontally(),
@@ -536,6 +582,22 @@ private fun VideoList(
                     showDropdownArrow = true,
                 )
 
+                // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD): which
+                // quality the copy on disk is, so the list above is a list of
+                // alternatives rather than a list of qualities. One line, and
+                // only when there is a copy and a label was recorded for it.
+                if (downloadedQuality != null) {
+                    Text(
+                        text = stringResource(AMMR.strings.am_downloaded_quality, downloadedQuality),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(
+                            horizontal = TabbedDialogPaddings.Horizontal,
+                            vertical = MaterialTheme.padding.extraSmall,
+                        ),
+                    )
+                }
+
                 val downloadEpisode: (Boolean) -> Unit = {
                     downloadManager.downloadEpisodes(
                         anime,
@@ -549,11 +611,33 @@ private fun VideoList(
                         // one has finished.
                         replaceExisting = replaceExisting,
                     )
+                    // AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE): the sheet's
+                    // own dismissal, which these rows used to do for themselves
+                    // - see QualityOptions. Moved here because a replacement has
+                    // to keep the sheet up long enough to ask, and a dialog
+                    // composed inside a sheet that has already dismissed itself
+                    // is composed and disposed in the same frame.
+                    EpisodeOptionsDialogScreen.onDismissDialog()
+                }
+
+                // AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE): a replacement is
+                // asked about first; an ordinary download is not, because there
+                // is nothing to lose and nothing to compare it against.
+                val startDownload: (Boolean) -> Unit = { external ->
+                    if (replaceExisting) {
+                        pendingSwitchExternal = external
+                    } else {
+                        downloadEpisode(external)
+                    }
                 }
 
                 QualityOptions(
-                    onDownloadClicked = { downloadEpisode(useExternalDownloader) },
-                    onExtDownloadClicked = { downloadEpisode(!useExternalDownloader) },
+                    // AM (A_A_AN_EXTERNAL_DOWNLOAD_CANNOT_REPLACE_A_COPY): the
+                    // external row is not offered for a replacement - see
+                    // QualityOptions, which is where it is left out.
+                    showExternalDownload = !replaceExisting,
+                    onDownloadClicked = { startDownload(useExternalDownloader) },
+                    onExtDownloadClicked = { startDownload(!useExternalDownloader) },
                     onCopyClicked = {
                         clipboardManager.setText(AnnotatedString(currentVideo.videoUrl))
                         scope.launch {
@@ -631,10 +715,56 @@ private fun VideoList(
             }
         }
     }
+
+    // AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE) -->
+    // Outside both halves of the sheet so it survives the slide between them.
+    // The only thing a replacement adds to this sheet is this question - what
+    // the sheet itself shows and offers is what a hold on a not-downloaded
+    // episode shows and offers, which is the point of opening it.
+    pendingSwitchExternal?.let { external ->
+        ConfirmQualitySwitchDialog(
+            replacement = currentVideo.videoTitle,
+            current = downloadedQuality,
+            onConfirm = {
+                pendingSwitchExternal = null
+                downloadManager.downloadEpisodes(
+                    anime,
+                    listOf(episode),
+                    true,
+                    external,
+                    currentVideo,
+                    // AM (REDOWNLOAD): the queue is told to take an episode it
+                    // already has, and TrashManager.supersede gives the old copy
+                    // up only once this one has finished.
+                    replaceExisting = true,
+                )
+                EpisodeOptionsDialogScreen.onDismissDialog()
+            },
+            // Only the question goes away: the sheet stays where it was, which
+            // is where a user who said no is - still choosing.
+            onDismissRequest = { pendingSwitchExternal = null },
+        )
+    }
+    // <-- AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE)
 }
 
 @Composable
 private fun QualityOptions(
+    // AM (A_A_AN_EXTERNAL_DOWNLOAD_CANNOT_REPLACE_A_COPY) -->
+    /**
+     * Whether to offer the external downloader at all.
+     *
+     * False for a replacement. downloadVideoExternal creates an empty
+     * placeholder, hands the url to another app and returns, so the file lands
+     * wherever that app puts it and nothing in this one ever fills the
+     * placeholder. isDownloadSuccessful then sees a zero-length file, the
+     * download goes to ERROR, and the REDOWNLOAD block that supersedes the old
+     * copy never runs - correctly, since nothing arrived. The copy in hand is
+     * safe either way; what is not safe is the offer, which promises a switch
+     * that cannot happen and leaves a stray file somewhere else.
+     */
+    showExternalDownload: Boolean = true,
+    // <-- AM (A_A_AN_EXTERNAL_DOWNLOAD_CANNOT_REPLACE_A_COPY)
     onDownloadClicked: () -> Unit = {},
     onExtDownloadClicked: () -> Unit = {},
     onCopyClicked: () -> Unit = {},
@@ -650,23 +780,24 @@ private fun QualityOptions(
             onClick = { onCopyClicked() },
         )
 
+        // AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE): these two no longer
+        // close the sheet themselves - their handler does, once it knows
+        // whether it is starting a download or asking about one. Every other
+        // row here is untouched.
         ClickableRow(
             text = stringResource(AYMR.strings.action_start_download_internally),
             icon = Icons.Outlined.Download,
-            onClick = {
-                onDownloadClicked()
-                closeMenu()
-            },
+            onClick = { onDownloadClicked() },
         )
 
-        ClickableRow(
-            text = stringResource(AYMR.strings.action_start_download_externally),
-            icon = Icons.Outlined.SystemUpdateAlt,
-            onClick = {
-                onExtDownloadClicked()
-                closeMenu()
-            },
-        )
+        // AM (A_A_AN_EXTERNAL_DOWNLOAD_CANNOT_REPLACE_A_COPY)
+        if (showExternalDownload) {
+            ClickableRow(
+                text = stringResource(AYMR.strings.action_start_download_externally),
+                icon = Icons.Outlined.SystemUpdateAlt,
+                onClick = { onExtDownloadClicked() },
+            )
+        }
 
         ClickableRow(
             text = stringResource(AYMR.strings.action_play_externally),

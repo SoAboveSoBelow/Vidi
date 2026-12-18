@@ -166,7 +166,15 @@ class LibraryViewModel(
             prefs.filterIntervalCustom,
             *trackFilters.values.toTypedArray(),
         )
-            .any { it != TriState.DISABLED }
+            .any { it != TriState.DISABLED } ||
+            // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY): counted only
+            // where it is actually applied, so a selection left behind by a
+            // downloaded filter that has since been turned off does not light
+            // the toolbar up for a filter that is narrowing nothing.
+            (
+                prefs.filterDownloaded == TriState.ENABLED_IS &&
+                    prefs.filterDownloadedQualities.isNotEmpty()
+                )
     }
         .distinctUntilChanged()
 
@@ -283,6 +291,8 @@ class LibraryViewModel(
         val filterBookmarked = preferences.filterBookmarked
         val filterCompleted = preferences.filterCompleted
         val filterIntervalCustom = preferences.filterIntervalCustom
+        // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
+        val filterDownloadedQualities = preferences.filterDownloadedQualities
 
         val isNotLoggedInAnyTrack = trackingFilter.isEmpty()
 
@@ -301,6 +311,28 @@ class LibraryViewModel(
                 }
             }
         }
+
+        // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY) -->
+        // Only while the downloaded filter narrows to downloaded entries, which
+        // is also the only state the control is offered in: asking which quality
+        // an entry is downloaded at says nothing about an entry with no copy,
+        // and would quietly empty the library if it were read on its own.
+        //
+        // "Has one of them" rather than "is one of them throughout": an entry
+        // holds one quality per downloaded episode, so picking 1080p keeps an
+        // entry with a 1080p episode in it, and picking 1080p and 720p keeps an
+        // entry holding either. An entry with nothing recorded - every copy from
+        // before the label existed, until a reindex probes them - holds no
+        // quality and so matches no selection.
+        val filterFnDownloadedQuality: (LibraryItem) -> Boolean = {
+            if (filterDownloaded != TriState.ENABLED_IS || filterDownloadedQualities.isEmpty()) {
+                true
+            } else {
+                downloadManager.getDownloadedQualities(it.libraryAnime.anime)
+                    .any { quality -> quality in filterDownloadedQualities }
+            }
+        }
+        // <-- AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
 
         val filterFnUnseen: (LibraryItem) -> Boolean = {
             applyFilter(filterUnseen) { it.libraryAnime.unseenCount > 0 }
@@ -339,6 +371,10 @@ class LibraryViewModel(
 
         return fastFilter {
             filterFnDownloaded(it) &&
+                // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY): after the
+                // downloaded filter it depends on, so an entry that is already
+                // out is never asked about its qualities.
+                filterFnDownloadedQuality(it) &&
                 filterFnUnseen(it) &&
                 filterFnStarted(it) &&
                 filterFnBookmarked(it) &&
@@ -506,6 +542,8 @@ class LibraryViewModel(
             libraryPreferences.filterBookmarked.changes(),
             libraryPreferences.filterCompleted.changes(),
             libraryPreferences.filterIntervalCustom.changes(),
+            // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
+            libraryPreferences.filterDownloadedQualities.changes(),
         ) {
             ItemPreferences(
                 downloadBadge = it[0] as Boolean,
@@ -520,6 +558,12 @@ class LibraryViewModel(
                 filterBookmarked = it[9] as TriState,
                 filterCompleted = it[10] as TriState,
                 filterIntervalCustom = it[11] as TriState,
+                // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY): read through
+                // Set<*> like the restrictions set above it, which keeps this an
+                // expression with no unchecked cast to suppress - an annotation
+                // cannot sit on an argument here anyway.
+                filterDownloadedQualities = (it[12] as Set<*>)
+                    .mapNotNullTo(HashSet()) { value -> value as? String },
             )
         }
     }
@@ -1225,6 +1269,8 @@ class LibraryViewModel(
         val filterBookmarked: TriState,
         val filterCompleted: TriState,
         val filterIntervalCustom: TriState,
+        // AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY)
+        val filterDownloadedQualities: Set<String>,
     )
 
     @Immutable

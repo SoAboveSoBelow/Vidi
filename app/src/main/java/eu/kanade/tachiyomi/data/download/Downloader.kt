@@ -37,6 +37,7 @@ import eu.kanade.tachiyomi.data.trash.TrashManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateNotifier
 import eu.kanade.tachiyomi.data.media.MediaCache
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
+import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.torrent.service.TorrentServerService
@@ -537,7 +538,16 @@ class Downloader(
             // AY -->
             if (download.video == null) {
                 // Pull video from network and add them to download object
-                val hosters = episodeLoader.value.getHosters(download.episode, download.anime, download.source)
+                val hosters = episodeLoader.value.getHosters(
+                    episode = download.episode,
+                    anime = download.anime,
+                    source = download.source,
+                    // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE): the copy being
+                    // replaced is still on disk until this one finishes, so
+                    // without this a replacement resolves to the very file it
+                    // is replacing.
+                    ignoreDownloaded = download.replaceExisting,
+                )
                 if (hosters.isEmpty()) {
                     throw Exception(context.stringResource(AYMR.strings.video_list_empty_error))
                 }
@@ -620,6 +630,18 @@ class Downloader(
                     sourceDirName = folderNames.first,
                     folderName = animeDir.name ?: folderNames.second,
                     name = episodeDirname,
+                    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD):
+                    // the rendition that was actually fetched, not the one that
+                    // was asked for - those differ wherever resolveQueuedVideo
+                    // had to settle for the nearest height.
+                    // AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT): recorded as
+                    // the rung rather than as the source's own spelling, so
+                    // "1080p", "1080p (hls)" and "Server 2 - 1080p" are one
+                    // quality here instead of three. Empty where the label says
+                    // nothing about a height at all, which is what unknown means.
+                    quality = download.video
+                        ?.let { RenditionTimeline.qualityLabelOf(it.videoTitle, it.resolution) }
+                        .orEmpty(),
                 )
             } else {
                 flattenIntoLocalSource(animeDir, episodeDirname)
@@ -938,6 +960,22 @@ class Downloader(
         // <-- AM (SHARED_LINK_RESOLUTION)
 
         if (requestedQuality != null) {
+            // AM (A_A_ONE_RULE_FOR_WHICH_ONE) -->
+            // Which rendition is HosterLoader.pickRendition's answer, here as
+            // everywhere else. This walk used to decide it with
+            // `videoTitle == requestedQuality`, a string compare that is not a
+            // quality test: the same 1080p rendition is "1080p" on one source,
+            // "1080p (hls)" on the next and "Server 2 - 1080p" on a third, and
+            // none of those matched. The miss then fell through to
+            // best-available, so asking for 720p on a source that spells it
+            // with a suffix downloaded 4K.
+            //
+            // What is left here is the part that is genuinely a download's: WHICH
+            // HOSTER. Two passes over the same loaded lists - the asked-for
+            // quality from any hoster beats an approximation from the first one,
+            // and a list is only ever fetched once.
+            val loaded = mutableListOf<List<Video>>()
+
             for (hoster in hosters) {
                 // loadHosterVideos, not hoster.videoList: getHosters() returns
                 // hosters whose video lists are not populated yet (and for a lazy
@@ -946,21 +984,48 @@ class Downloader(
                 // best-available - quietly ignoring the user's choice.
                 val state = episodeLoader.value.loadHosterVideos(download.source, hoster)
                 val videos = (state as? HosterState.Ready)?.videoList ?: continue
-                val match = videos.firstOrNull { it.videoTitle == requestedQuality } ?: continue
-                // AM (ONE_QUALITY_RESOLUTION)
-                val resolved = hosterLoader.value.resolveRendition(
-                    source = download.source,
-                    video = match,
-                    sharedKey = ResolvedVideoCache.key(download.episode.id, requestedQuality),
-                )
+                loaded += videos
+                val pick = hosterLoader.value.pickRendition(videos, requestedQuality)
+                    ?.takeIf { it.exact }
+                    ?: continue
+                val resolved = resolveRequestedRendition(download, videos[pick.index])
                 if (resolved != null) return resolved
             }
+
             logcat(LogPriority.INFO) {
                 "RESOLVE_LINK_ON_TURN requested quality no longer available: $requestedQuality"
             }
+
+            // Nobody has it, so the nearest thing to it - the same pick, with
+            // the exactness it reported no longer being asked for. A source that
+            // has dropped 1080p but still offers 720p gets 720p, rather than the
+            // best thing on the page.
+            for (videos in loaded) {
+                val pick = hosterLoader.value.pickRendition(videos, requestedQuality) ?: continue
+                val resolved = resolveRequestedRendition(download, videos[pick.index])
+                if (resolved != null) return resolved
+            }
+            // <-- AM (A_A_ONE_RULE_FOR_WHICH_ONE)
         }
         return hosterLoader.value.getBestVideo(download.source, hosters)
     }
+
+    // AM (ONE_QUALITY_RESOLUTION)
+    /**
+     * Resolves [video] and shares the link under that video's OWN label.
+     *
+     * Not under the label that was asked for: the key is read by the player and
+     * the feed for the quality they are about to play, so filing a 720p link
+     * under "1080p" because 1080p is what the download asked for would hand the
+     * next reader the wrong rendition. The two labels are the same string
+     * wherever the match was an exact one, so this only differs where it has to.
+     */
+    private suspend fun resolveRequestedRendition(download: Download, video: Video): Video? =
+        hosterLoader.value.resolveRendition(
+            source = download.source,
+            video = video,
+            sharedKey = ResolvedVideoCache.key(download.episode.id, video.videoTitle),
+        )
     // <-- AM (RESOLVE_LINK_ON_TURN)
 
     // AM (RETRY_RESOLVES_FRESH_LINK) -->
@@ -972,7 +1037,15 @@ class Downloader(
      */
     private suspend fun refreshDownloadVideo(download: Download) {
         try {
-            val hosters = episodeLoader.value.getHosters(download.episode, download.anime, download.source)
+            val hosters = episodeLoader.value.getHosters(
+                episode = download.episode,
+                anime = download.anime,
+                source = download.source,
+                // AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE): as above - a retry of a
+                // replacement must not re-resolve onto the copy on disk, which
+                // would finish instantly and replace that copy with itself.
+                ignoreDownloaded = download.replaceExisting,
+            )
             if (hosters.isEmpty()) return
             // AM (RESOLVE_LINK_ON_TURN) -->
             // Through the same helper, so a retry keeps the chosen quality too.

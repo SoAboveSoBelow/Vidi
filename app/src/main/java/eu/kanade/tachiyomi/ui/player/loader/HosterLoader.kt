@@ -135,19 +135,79 @@ class HosterLoader(
         videoList: List<Pair<Video, Video.State>>,
         usable: (Pair<Video, Video.State>) -> Boolean,
     ): Int? {
-        val candidates = videoList.withIndex().filter { usable(it.value) }
+        // AM (A_A_ONE_RULE_FOR_WHICH_ONE): through pickRendition, asking for
+        // nothing in particular - which is what "the preference decides" is.
+        return pickRendition(
+            videos = videoList.map { it.first },
+            requestedQuality = null,
+            usable = { index -> usable(videoList[index]) },
+        )?.index
+    }
+
+    /**
+     * A chosen rendition's index, and whether it is the quality that was asked
+     * for rather than the nearest thing to it.
+     *
+     * [exact] is for a caller with somewhere else to look - a hoster walk that
+     * would rather have the asked-for quality from the third hoster than an
+     * approximation from the first. A caller with one list to choose from has
+     * no use for it: the pick is the answer either way.
+     */
+    class RenditionPick(val index: Int, val exact: Boolean)
+
+    /**
+     * The index in [videos] of the rendition to play or fetch, or null where
+     * nothing in it is usable.
+     *
+     * THE ONE PLACE THIS IS DECIDED. A download used to decide it for itself,
+     * by string equality on the label - so "1080p" asked for and "1080p (hls)"
+     * offered was a miss, and the miss fell through to best-available. That was
+     * a second answer to a question this already answers, which is the problem
+     * worth fixing rather than the string compare: two rules drift, and the one
+     * that drifts is the one nobody is looking at.
+     *
+     * [requestedQuality] is a label a caller has already settled on - the
+     * quality a download was queued at, read back to re-resolve a dead link.
+     * Null means nobody has chosen, and the viewer's preference decides, which
+     * is every playing surface. A label that carries no readable height falls
+     * back to the preference too, since there is nothing in it to match on.
+     *
+     * The label is matched first and literally, because a caller that names a
+     * rendition exactly as the source spells it means that one. Everything else
+     * is RenditionTimeline.pickForTarget - nearest at or below the target, the
+     * lowest on offer where a source has nothing that low - so the quality
+     * sheet, the HLS master narrowing, the feed, the player and a download all
+     * answer with the same rule.
+     */
+    fun pickRendition(
+        videos: List<Video>,
+        requestedQuality: String? = null,
+        usable: (Int) -> Boolean = { true },
+    ): RenditionPick? {
+        val candidates = videos.indices.filter(usable)
         if (candidates.isEmpty()) return null
 
-        // AM (A_A_ONE_RULE_FOR_WHICH_ONE): the rule is RenditionTimeline's, so
-        // the HLS master narrowing answers with the same one.
+        val target = requestedQuality?.let { RenditionTimeline.heightOf(it, null) } ?: qualityTarget()
+
+        if (requestedQuality != null) {
+            candidates.firstOrNull { videos[it].videoTitle == requestedQuality }
+                ?.let { return RenditionPick(index = it, exact = true) }
+        }
+
         val pick = RenditionTimeline.pickForTarget(
             items = candidates,
-            label = { it.value.first.videoTitle },
-            resolution = { it.value.first.resolution },
-            bitrate = { it.value.first.bitrate },
-            targetHeight = qualityTarget(),
+            label = { videos[it].videoTitle },
+            resolution = { videos[it].resolution },
+            bitrate = { videos[it].bitrate },
+            targetHeight = target,
         ) ?: return null
-        return candidates[pick].index
+
+        val chosen = candidates[pick]
+        // Exact because the height asked for is the height chosen - which is
+        // what pickForTarget returns whenever a source has it, so this is a
+        // reading of the answer rather than a second search for it.
+        val chosenHeight = RenditionTimeline.heightOf(videos[chosen].videoTitle, videos[chosen].resolution)
+        return RenditionPick(index = chosen, exact = target != null && chosenHeight == target)
     }
 
     /**

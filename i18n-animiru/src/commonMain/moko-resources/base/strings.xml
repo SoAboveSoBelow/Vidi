@@ -538,4 +538,13 @@
     <string name="am_pref_hide_feed">Hide Feed tab</string>
     <string name="am_pref_feed_position">Feed tab position</string>
     <string name="am_pref_feed_position_summary">Do you want the feed tab to be the first tab in browse? This will make it the default tab when opening browse, not recommended if you\'re on data or a metered network</string>
+    <!-- AM (A_A_SWITCHING_QUALITY_IS_CONFIRMED_ONCE) -->
+    <string name="am_confirm_quality_switch">Switch to %1$s?</string>
+    <string name="am_confirm_quality_switch_from">You have %1$s. It is kept until the new download finishes, then replaced.</string>
+    <string name="am_confirm_quality_switch_body">The copy you have is kept until the new download finishes, then replaced.</string>
+    <!-- AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD) -->
+    <string name="am_downloaded_quality">Downloaded: %1$s</string>
+    <!-- AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY) -->
+    <string name="am_filter_quality">Quality</string>
+    <string name="am_filter_quality_any">Any</string>
 </resources>

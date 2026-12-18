@@ -10,6 +10,8 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.data.download.DownloadRegistry.Companion.key
 import eu.kanade.tachiyomi.data.download.DownloadRegistry.Location
+// AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT)
+import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import eu.kanade.tachiyomi.util.storage.size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -166,6 +168,54 @@ class DownloadCache(
         // recorded - but a tagged copy is deleted as far as the rest of the app
         // is concerned, so the answer is no.
         return !isTrashed(location)
+    }
+
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+    /**
+     * The rendition label the copy of [episodeUrl] was fetched at, or null when
+     * there is no copy or nothing recorded a label for it.
+     *
+     * A trashed copy answers too: it is the quality the restore would bring
+     * back, and the sheet that offers a replacement opens on those as well.
+     */
+    fun downloadedQuality(sourceId: Long, episodeUrl: String): String? {
+        renewCache()
+        return registry.snapshot.locate(sourceId, episodeUrl)?.quality?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * The qualities [anime]'s downloads are recorded at, for the library's
+     * quality filter.
+     *
+     * The same walk [getDownloadCount] makes, reading the label instead of
+     * counting - an entry has one per downloaded episode, so what comes back is
+     * the set of qualities it holds rather than a quality. Unlabelled copies
+     * contribute nothing, so an entry whose downloads all predate the label and
+     * have not been reindexed answers with an empty set, not with a wrong one.
+     */
+    fun downloadedQualities(anime: Anime): Set<String> {
+        renewCache()
+        return registry.snapshot.ofAnime(anime.source, anime.url)
+            .asSequence()
+            .distinctBy { it.episodeKey }
+            // AM (TRASH): a tagged copy is not downloaded, so its quality is not
+            // one of this entry's.
+            .filterNot { isTrashed(it) }
+            .mapNotNullTo(HashSet()) { it.quality.takeIf { quality -> quality.isNotEmpty() } }
+    }
+
+    /**
+     * Every quality recorded across all downloads, for the filter's own menu.
+     *
+     * Read from the index rather than assembled from a fixed list of heights:
+     * the menu should offer what is actually on the device, and a source can
+     * label a rendition anything it likes.
+     */
+    fun recordedQualities(): Set<String> {
+        renewCache()
+        return registry.snapshot.all()
+            .filterNot { isTrashed(it) }
+            .mapNotNullTo(HashSet()) { it.quality.takeIf { quality -> quality.isNotEmpty() } }
     }
 
     /**
@@ -374,6 +424,9 @@ class DownloadCache(
         sourceDirName: String,
         folderName: String,
         name: String,
+        // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+        /** The rendition label it was fetched at; empty where there was none. */
+        quality: String = "",
     ) {
         registry.apply(
             listOf(
@@ -384,6 +437,8 @@ class DownloadCache(
                     animeKey = key(anime.url),
                     episodeKey = key(episode.url),
                     name = name,
+                    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+                    quality = quality,
                 ),
             ),
         )
@@ -539,6 +594,8 @@ class DownloadCache(
             val ops = ArrayList<DownloadRegistry.Op>()
             forgetMissing(snapshot, walked, ops)
             adoptUnrecorded(snapshot, walked, ops)
+            // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+            labelQualities(root, snapshot, ops)
             registry.apply(ops, ensureFile = true)
         } catch (e: CancellationException) {
             throw e
@@ -577,6 +634,86 @@ class DownloadCache(
                 .toMap()
         }
     }
+
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD) -->
+    /**
+     * Fills in the quality of every download that has no label recorded, by
+     * reading the file.
+     *
+     * Reindexing is the right moment for this and the only one there is. A
+     * download fetched since the label was kept carries the source's own, and
+     * everything else - every copy from before it existed, and everything the
+     * index adopts off the disk, which matches names and never opens a file -
+     * has nothing.
+     *
+     * AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT): a row whose label is not a
+     * rung is treated as unlabelled and probed again, so a reindex corrects what
+     * an earlier one got wrong rather than leaving it forever. Without that test
+     * the first labels ever written - pixel heights off cropped frames, "804p"
+     * for a file everyone calls 1080p - would outlive every later fix, since
+     * nothing else rewrites a row that already has something in it. A second
+     * reindex still costs nothing once the labels are rungs: those are skipped.
+     *
+     * Covers [adoptUnrecorded]'s own ops as well as what is already recorded,
+     * so a download adopted and a download labelled are the same pass rather
+     * than two places that probe.
+     *
+     * A row whose file cannot be resolved is left alone and never written -
+     * which is what keeps this from resurrecting a path [forgetMissing] has
+     * just removed, since the file it would be probing is the file that is
+     * gone.
+     *
+     * The cost is one container header read per unlabelled download, once.
+     * MediaMetadataRetriever reads dimensions out of that header without
+     * decoding a frame, and the pass runs inside the reconcile the user asked
+     * for, which already shows its own progress.
+     */
+    private fun labelQualities(
+        root: UniFile,
+        snapshot: DownloadRegistry.Snapshot,
+        ops: MutableList<DownloadRegistry.Op>,
+    ) {
+        val sourceDirs = HashMap<String, UniFile?>()
+        val folderDirs = HashMap<String, UniFile?>()
+
+        fun folderOf(sourceDirName: String, folderName: String): UniFile? =
+            folderDirs.getOrPut("$sourceDirName/$folderName") {
+                sourceDirs.getOrPut(sourceDirName) { root.findFile(sourceDirName) }
+                    ?.findFile(folderName)
+            }
+
+        fun probe(sourceDirName: String, folderName: String, name: String): String? {
+            val entry = folderOf(sourceDirName, folderName)?.findFile(name) ?: return null
+            val video = provider.videoFileOf(entry) ?: return null
+            return DownloadQualityProbe.label(context, video)
+        }
+
+        // The adopted ones first, in place: an adopted download is recorded by
+        // this same run, so labelling it afterwards would mean a second Put for
+        // a row that has not been written yet.
+        for (index in ops.indices) {
+            val put = ops[index] as? DownloadRegistry.Put ?: continue
+            if (RenditionTimeline.isQualityLabel(put.quality)) continue
+            val quality = probe(put.sourceDirName, put.folderName, put.name) ?: continue
+            ops[index] = put.copy(quality = quality)
+        }
+
+        snapshot.all().forEach { location ->
+            if (RenditionTimeline.isQualityLabel(location.quality)) return@forEach
+            val quality = probe(location.sourceDirName, location.folderName, location.name)
+                ?: return@forEach
+            ops += DownloadRegistry.Put(
+                sourceId = location.sourceId,
+                sourceDirName = location.sourceDirName,
+                folderName = location.folderName,
+                animeKey = location.animeKey,
+                episodeKey = location.episodeKey,
+                name = location.name,
+                quality = quality,
+            )
+        }
+    }
+    // <-- AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
 
     /** Forgets recorded downloads the disk positively shows are gone. */
     private fun forgetMissing(

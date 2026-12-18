@@ -338,6 +338,32 @@ class DownloadProvider(
         }
     }
 
+    // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD) -->
+    /**
+     * The video inside an episode download, or the download itself where it is
+     * a bare file.
+     *
+     * The pick DownloadManager.buildVideo made inline, moved here because the
+     * index now reads these files too - to probe what quality they are - and
+     * the two must agree about which file IS the download. A second copy of
+     * this would be a second answer to that.
+     *
+     * AM (SEPARATE_AUDIO_DOWNLOAD): by name before by type. An entry stored as
+     * separate streams has its video written as the download's scratch file and
+     * renamed, and a SAF provider fixes a document's type when it is CREATED -
+     * so that file can keep application/octet-stream through the rename and
+     * never match a test for "video" in its type at all.
+     */
+    fun videoFileOf(entry: UniFile): UniFile? {
+        // AM (EPISODE_FILE_DOWNLOADS): a download that is a bare video file is
+        // its own video - the lookup returns it as readily as a directory.
+        if (!entry.isDirectory) return entry
+        val files = entry.listFiles().orEmpty()
+        return files.firstOrNull { it.name.orEmpty().endsWith(Downloader.VIDEO_SUFFIX) }
+            ?: files.firstOrNull { "video" in it.type.orEmpty() }
+    }
+    // <-- AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
+
     /**
      * Renames an episode download to [indexName], keeping a bare file's
      * extension - without it the file would stop being a download at all.
