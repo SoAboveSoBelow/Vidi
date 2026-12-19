@@ -23,6 +23,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+// AM (MANUAL_QUALITY_PINS)
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +66,8 @@ import eu.kanade.tachiyomi.ui.player.controls.PlayerZoomGestures
 import eu.kanade.tachiyomi.ui.player.controls.playerDragGestures
 import eu.kanade.tachiyomi.ui.player.controls.playerWheelZoom
 // <-- AM (SHARED_PLAYER_GESTURES)
+// AM (MANUAL_QUALITY_PINS)
+import eu.kanade.tachiyomi.ui.player.components.AdaptiveChoice
 import eu.kanade.tachiyomi.ui.player.components.HosterState
 import eu.kanade.tachiyomi.ui.player.components.QualitySheet
 import eu.kanade.tachiyomi.ui.player.controls.TopRightPlayerControls
@@ -292,6 +296,21 @@ private fun ScrollerQualitySheet(
         )
     }
     var dismissing by remember(animeId) { mutableStateOf(false) }
+    // AM (MANUAL_QUALITY_PINS) -->
+    val pinnedFlow = remember(animeId) { playback.qualityPinned(animeId) }
+    val pinned = pinnedFlow?.collectAsState()?.value ?: false
+    val adaptive = if (playback.adaptsQuality()) {
+        AdaptiveChoice(
+            selected = !pinned,
+            onClick = {
+                playback.adaptQuality(animeId)
+                dismissing = true
+            },
+        )
+    } else {
+        null
+    }
+    // <-- AM (MANUAL_QUALITY_PINS)
 
     Popup(
         alignment = Alignment.BottomCenter,
@@ -305,7 +324,8 @@ private fun ScrollerQualitySheet(
             selectedVideoIndex = playback.selectedQuality(animeId),
             onClickHoster = { index -> expanded[index] = !expanded[index] },
             onClickVideo = { hosterIdx, videoIdx ->
-                playback.setQuality(animeId, hosterIdx, videoIdx)
+                // AM (MANUAL_QUALITY_PINS): the viewer's pick, not a switch.
+                playback.pickQuality(animeId, hosterIdx, videoIdx)
                 dismissing = true
             },
             displayHosters = Pair(false, false),
@@ -314,6 +334,8 @@ private fun ScrollerQualitySheet(
                 onDismiss()
             },
             dismissSheet = dismissing,
+            // AM (MANUAL_QUALITY_PINS)
+            adaptive = adaptive,
         )
     }
 }

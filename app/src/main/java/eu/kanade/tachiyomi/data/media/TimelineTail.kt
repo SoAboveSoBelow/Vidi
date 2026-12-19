@@ -43,15 +43,9 @@ class TimelineTail(
     private val positionSeconds: () -> Double?,
     private val scope: CoroutineScope,
     private val client: OkHttpClient,
-    /**
-     * Which par of the loaded EDL this replaces the tail of.
-     *
-     * The player pins its audio to a par of its own and switches the video par;
-     * a card has one par carrying both - see RenditionTimeline.onePartEdl. The
-     * mechanism is the same either way, which is why this is a number rather
-     * than two classes.
-     */
-    private val parIndex: Int = RenditionTimeline.VIDEO_PAR,
+    // AM (SCROLLER_PINNED_AUDIO): no par to choose any more. Both surfaces load
+    // RenditionTimeline.edlUrl, with the audio pinned to a par of its own, so
+    // the tail replaced is always the video par's.
 ) {
 
     /**
@@ -282,7 +276,7 @@ class TimelineTail(
             command(
                 listOf(
                     "timeline-replace-tail",
-                    parIndex.toString(),
+                    RenditionTimeline.VIDEO_PAR.toString(),
                     placed.toString(),
                     url,
                     duration.toString(),

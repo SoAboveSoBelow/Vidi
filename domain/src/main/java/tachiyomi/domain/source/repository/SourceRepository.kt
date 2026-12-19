@@ -48,6 +48,10 @@ interface SourceRepository {
         // already viewed when it loaded, reported outward so the trim can drop
         // them. Ignored by a caller that does not trim.
         noteViewedAtLoad: (Set<Long>) -> Unit = {},
+        // AM (BROWSE_PAGE_COUNTER): the entries each page put on screen, under
+        // the page number they were requested as, so browse can say which page
+        // the user is on. Ignored by a caller that shows no counter.
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
     ): SourcePagingSource
 
     fun getPopular(
@@ -65,6 +69,10 @@ interface SourceRepository {
         // already viewed when it loaded, reported outward so the trim can drop
         // them. Ignored by a caller that does not trim.
         noteViewedAtLoad: (Set<Long>) -> Unit = {},
+        // AM (BROWSE_PAGE_COUNTER): the entries each page put on screen, under
+        // the page number they were requested as, so browse can say which page
+        // the user is on. Ignored by a caller that shows no counter.
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
     ): SourcePagingSource
 
     fun getLatest(
@@ -82,5 +90,9 @@ interface SourceRepository {
         // already viewed when it loaded, reported outward so the trim can drop
         // them. Ignored by a caller that does not trim.
         noteViewedAtLoad: (Set<Long>) -> Unit = {},
+        // AM (BROWSE_PAGE_COUNTER): the entries each page put on screen, under
+        // the page number they were requested as, so browse can say which page
+        // the user is on. Ignored by a caller that shows no counter.
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
     ): SourcePagingSource
 }

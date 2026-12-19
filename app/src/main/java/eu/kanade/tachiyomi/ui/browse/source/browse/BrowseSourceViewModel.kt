@@ -47,7 +47,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
+// AM (BROWSE_PAGE_COUNTER)
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+// AM (BROWSE_PAGE_COUNTER)
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -305,6 +309,50 @@ class BrowseSourceViewModel(
     }
     // <-- AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
 
+    // AM (BROWSE_PAGE_COUNTER) -->
+    var showPageCounter by sourcePreferences.browsePageCounter.asState(viewModelScope)
+
+    /**
+     * Pages the user has asked the listing to start again at.
+     *
+     * Events rather than state, for two reasons. A request names a page, not a
+     * listing, so it must not outlive the listing it was made against - and the
+     * pager flow below subscribes to this afresh for each listing, which a
+     * replay-free SharedFlow makes the whole of the rule: nothing made before
+     * the subscription can reach it. And asking for the page already shown is
+     * still a request, to go back to that page's first entry, which a state
+     * holding the same value again would swallow.
+     */
+    private val pageJumps = MutableSharedFlow<Long>(extraBufferCapacity = 1)
+
+    /**
+     * The current walk's pages, replaced whenever a pager is built.
+     *
+     * One flow per walk rather than one flow reset per walk, so a paging source
+     * that is still finishing a load after its pager was replaced can only
+     * write into the walk it belongs to - never into the next one's map with
+     * page numbers from the old ordering.
+     */
+    private val walk = MutableStateFlow(MutableStateFlow(WalkPages(startPage = 1L)))
+
+    /**
+     * The page the settled entry was drawn from - the same entry coverage reads
+     * its position off - or the walk's first page while nothing from this walk
+     * has settled yet, which is the moment straight after a jump.
+     */
+    val currentPage: StateFlow<Long> = walk
+        .flatMapLatest { it }
+        .combine(reachedEntry) { pages, entry -> entry?.let { pages.pageOf[it] } ?: pages.startPage }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1L)
+
+    fun jumpToPage(page: Long) {
+        if (page < 1) return
+        pageJumps.tryEmit(page)
+        setDialog(null)
+    }
+    // <-- AM (BROWSE_PAGE_COUNTER)
+
     private val recordedTrim: Flow<ViewedAnimeIds?> = combine(
         state.map { it.listing }.distinctUntilChanged(),
         hideViewedPreference.changes().distinctUntilChanged(),
@@ -350,12 +398,28 @@ class BrowseSourceViewModel(
 
     val animePagerFlowFlow = state.map { it.listing }
         .distinctUntilChanged()
-        .map { listing ->
+        // AM (BROWSE_PAGE_COUNTER) -->
+        // A listing starts at page one and then at whatever page the user asks
+        // for, each of them a new pager over the same listing. The listing's
+        // own pager is rebuilt exactly as it was before; a jump is the same
+        // rebuild with a different first key. The paging source's keys are the
+        // source's own page numbers and nothing in it assumes a walk began at
+        // one, so a walk that begins at twelve is an ordinary walk.
+        .flatMapLatest { listing ->
+            pageJumps
+                .onStart { emit(1L) }
+                .map { startPage -> listing to startPage }
+        }
+        .map { (listing, startPage) ->
+            val pages = MutableStateFlow(WalkPages(startPage = startPage))
+            walk.value = pages
+            // <-- AM (BROWSE_PAGE_COUNTER)
             // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): a new ordering refetches
             // from page one, so the verdicts of the old one describe pages that
             // no longer exist.
             viewedAtLoad.value = emptySet()
-            val pager = Pager(PagingConfig(pageSize = 25)) {
+            // AM (BROWSE_PAGE_COUNTER): initialKey is the page the walk starts at.
+            val pager = Pager(PagingConfig(pageSize = 25), initialKey = startPage) {
                 // AM (A_COVERAGE_IS_OBSERVED_NOT_INFERRED): the ordering this
                 // listing's page observations belong to. Filters are part of it,
                 // so a filtered listing records separately and one listing's
@@ -382,6 +446,8 @@ class BrowseSourceViewModel(
                     // trim's second half, so the page is filtered by what the
                     // table said as it arrived.
                     noteViewedAtLoad = { viewed -> viewedAtLoad.update { it + viewed } },
+                    // AM (BROWSE_PAGE_COUNTER): into this walk's own pages.
+                    notePageLoaded = { page, ids -> pages.update { it.withPage(page, ids) } },
                 )
             }.flow.map { pagingData ->
                 // AM (A_CARD_OBSERVES_ONLY_WHILE_IT_IS_WATCHED) -->
@@ -1077,6 +1143,9 @@ class BrowseSourceViewModel(
         data object SaveSearch : Dialog
         data class DeleteSavedSearch(val savedSearch: SavedSearch) : Dialog
         // <-- AM (KOMIKKU_BROWSE)
+
+        // AM (BROWSE_PAGE_COUNTER)
+        data object GoToPage : Dialog
     }
 
     @Immutable
@@ -1121,6 +1190,29 @@ private class ViewedTrim(
     operator fun contains(id: Long): Boolean = id in recorded || id in atLoad
 }
 // <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
+
+// AM (BROWSE_PAGE_COUNTER) -->
+/**
+ * One walk's pages: the page it started at, and the page each entry it has put
+ * on screen was requested as.
+ *
+ * Keyed by entry rather than by rendered index, because the trim removes
+ * entries without the pages knowing - the id is the one thing the layout and
+ * the paging source agree on, which is the same reason coverage's position is
+ * an entry (see BaseSourcePagingSource.currentEntry).
+ */
+private data class WalkPages(
+    val startPage: Long,
+    val pageOf: Map<Long, Long> = emptyMap(),
+) {
+    /** First page wins: an entry is drawn where it first appeared. */
+    fun withPage(page: Long, ids: List<Long>): WalkPages {
+        val added = ids.filter { it !in pageOf }
+        if (added.isEmpty()) return this
+        return copy(pageOf = pageOf + added.associateWith { page })
+    }
+}
+// <-- AM (BROWSE_PAGE_COUNTER)
 
 // AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
 /**

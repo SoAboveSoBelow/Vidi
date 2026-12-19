@@ -380,6 +380,10 @@ class ClipVideoResolver(
             animeId: Long,
             playable: Result.Playable,
             owner: String,
+            // AM (ONE_ADAPTIVE_TIMELINE): true for a registration that exists
+            // only to read a rendition's tables, which must yield to what is
+            // playing - the same flag the player's index reads carry.
+            throttled: Boolean = false,
         ): String = proxied(
             context,
             retainMaxBytes,
@@ -388,6 +392,7 @@ class ClipVideoResolver(
             // AM (SCROLLER_QUALITY)
             cacheKey(animeId, playable.quality),
             owner,
+            throttled,
         )
 
         // AM (A_PAIRS_AUDIO_IS_CACHED_TOO) -->
@@ -451,6 +456,8 @@ class ClipVideoResolver(
             url: String,
             cacheKey: String,
             owner: String,
+            // AM (ONE_ADAPTIVE_TIMELINE)
+            throttled: Boolean = false,
         ): String {
             val httpSource = playable.httpSource ?: return url
             if (!url.startsWith("http")) return url
@@ -466,6 +473,8 @@ class ClipVideoResolver(
                 httpClient = httpSource.client,
                 cacheKey = cacheKey,
                 owner = owner,
+                // AM (ONE_ADAPTIVE_TIMELINE)
+                throttled = throttled,
             )?.second ?: url
         }
 

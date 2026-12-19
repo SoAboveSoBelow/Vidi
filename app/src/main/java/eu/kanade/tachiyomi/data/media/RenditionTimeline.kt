@@ -71,30 +71,26 @@ object RenditionTimeline {
     /** Index of the video par in the EDL above, for timeline-replace-tail. */
     const val VIDEO_PAR = 1
 
-    // AM (SCROLLER_TIMELINE) -->
-    /**
-     * The `edl://` URL for a timeline of one par, whose parts carry both
-     * streams.
-     *
-     * The two-par form above pins audio to a source of its own so a video
-     * rendition change never crosses the audio stream. That costs a second
-     * registration of the same upstream, and it costs the caller a track
-     * selection - both pars are muxed, so the video has to be pointed at the
-     * right one explicitly.
-     *
-     * A feed card pays neither. Its renditions are the same content in the same
-     * container, so one par switching both streams at the boundary is what a
-     * chaptered EDL already does, and the tracks it exports are the ones a
-     * single file exports - which is what every card is loaded as today.
-     */
-    fun onePartEdl(url: String): String? {
-        if (url.isBlank()) return null
-        return "edl://!no_chapters;" + part(Part(url = url))
-    }
+    // AM (SCROLLER_PINNED_AUDIO) -->
+    /** Index of the audio par in [edlUrl]. */
+    const val AUDIO_PAR = 0
 
-    /** The only par of [onePartEdl], for timeline-replace-tail. */
-    const val SINGLE_PAR = 0
-    // <-- AM (SCROLLER_TIMELINE)
+    /**
+     * The id mpv gives [par]'s track of a type in an [edlUrl] timeline.
+     *
+     * Each par is one muxed file with one stream of each type, and mpv numbers
+     * a type's tracks from one in the order the pars are declared - so par n
+     * holds video track n + 1 and audio track n + 1.
+     *
+     * The feed loads one of these too. It loaded a one-par timeline instead, on
+     * the grounds that its renditions are the same content in the same
+     * container and one par switching both streams at the boundary would do -
+     * but a boundary in one par crosses the audio stream as well, and an audio
+     * stream cut at a video keyframe is a gap in the sound at every switch.
+     * That gap is what the two pars exist to remove, on any surface.
+     */
+    fun trackIdOf(par: Int): Int = par + 1
+    // <-- AM (SCROLLER_PINNED_AUDIO)
 
     private fun part(part: Part): String = buildString {
         append(escape(part.url))

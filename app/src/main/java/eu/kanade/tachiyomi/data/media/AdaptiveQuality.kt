@@ -217,11 +217,22 @@ class AdaptiveQuality<T>(
         // Where the boundary has to go for this switch's own prefetch to be
         // there when the reader arrives. Only an up-switch has anything to
         // arrive: a down-switch appends after what is loaded and the bytes
-        // already on disk cover the wait, so it is placed at the minimum lead.
+        // already on disk cover the wait.
+        //
+        // AM (A_DOWN_SWITCH_RIDES_OUT_WHAT_IS_HELD): so it is placed at the end
+        // of those bytes, which is what that sentence always said and what the
+        // minimum lead it was given did not do. The reader here is mpv's cache
+        // end, and since the depth moved to disk that is a few seconds past the
+        // playhead rather than the end of what is held - so a boundary at the
+        // minimum lead past it cut the held stretch of the warm rendition off,
+        // stopped topping it up, and left the reader waiting at the boundary on
+        // the first bytes of one nothing had fetched yet. Placed past what is
+        // held, the warm rendition plays out what it already has and the
+        // incoming one has that long to arrive.
         val lead = if (wanted.rank < committed.rank) {
             leadFor(wanted, reader)
         } else {
-            TimelineTail.MIN_LEAD_SECONDS
+            maxOf(held, TimelineTail.MIN_LEAD_SECONDS)
         }
 
         // Why a wanted switch did not happen is the only thing worth saying

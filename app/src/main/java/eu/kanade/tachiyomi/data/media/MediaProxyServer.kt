@@ -1220,6 +1220,19 @@ object MediaProxyServer {
         aheadRuns.clear()
     }
 
+    // AM (ONE_ADAPTIVE_TIMELINE) -->
+    /**
+     * Stands down the ahead-fetch for [proxyUrl]'s content, for a timeline that
+     * is ending while others go on: the feed holds one per card, and stopping
+     * one must not cancel what the card being watched is fetching.
+     */
+    fun cancelFetchAhead(proxyUrl: String) {
+        val key = registrationKeyOf(proxyUrl) ?: return
+        val cacheKey = upstreams[key]?.cacheKey ?: return
+        aheadRuns.remove(cacheKey)
+    }
+    // <-- AM (ONE_ADAPTIVE_TIMELINE)
+
     // AM (ADAPTIVE_QUALITY) -->
     /**
      * Contiguous bytes of [proxyUrl]'s content already on local storage from

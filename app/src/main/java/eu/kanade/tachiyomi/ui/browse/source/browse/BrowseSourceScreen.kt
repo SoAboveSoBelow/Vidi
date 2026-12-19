@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -46,6 +47,10 @@ import eu.kanade.presentation.browse.MissingSourceScreen
 import eu.kanade.presentation.browse.components.BrowseSourceSelectionBottomBar
 import eu.kanade.presentation.browse.components.BrowseSourceSelectionToolbar
 import eu.kanade.presentation.browse.components.BrowseSourceToolbar
+// AM (BROWSE_PAGE_COUNTER) -->
+import eu.kanade.presentation.browse.components.BrowsePageCounter
+import eu.kanade.presentation.browse.components.GoToPageDialog
+// <-- AM (BROWSE_PAGE_COUNTER)
 import eu.kanade.presentation.browse.components.SavedSearchCreateDialog
 import eu.kanade.presentation.browse.components.SavedSearchDeleteDialog
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
@@ -186,6 +191,9 @@ data class BrowseSourceScreen(
                         // AM (BROWSE_HIDE_VIEWED)
                         hideViewed = viewModel.hideViewed,
                         onHideViewedChange = { viewModel.hideViewed = it },
+                        // AM (BROWSE_PAGE_COUNTER)
+                        showPageCounter = viewModel.showPageCounter,
+                        onShowPageCounterChange = { viewModel.showPageCounter = it },
                         navigateUp = navigateUp,
                         onWebViewClick = onWebViewClick,
                         onHelpClick = onHelpClick,
@@ -193,81 +201,99 @@ data class BrowseSourceScreen(
                         onSearch = viewModel::search,
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = MaterialTheme.padding.small),
-                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
-                    ) {
-                        FilterChip(
-                            selected = state.listing == Listing.Popular,
-                            onClick = {
-                                viewModel.resetFilters()
-                                viewModel.setListing(Listing.Popular)
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Favorite,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(FilterChipDefaults.IconSize),
-                                )
-                            },
-                            label = {
-                                Text(text = stringResource(MR.strings.popular))
-                            },
-                        )
-                        if (viewModel.source.supportsLatest) {
+                    // AM (BROWSE_PAGE_COUNTER) -->
+                    // The counter is pinned at the row's end, outside the
+                    // scroll, so a long run of saved searches scrolls under it
+                    // rather than pushing it off screen.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                // AM (BROWSE_PAGE_COUNTER)
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = MaterialTheme.padding.small),
+                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                        ) {
                             FilterChip(
-                                selected = state.listing == Listing.Latest,
+                                selected = state.listing == Listing.Popular,
                                 onClick = {
                                     viewModel.resetFilters()
-                                    viewModel.setListing(Listing.Latest)
+                                    viewModel.setListing(Listing.Popular)
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.NewReleases,
+                                        imageVector = Icons.Outlined.Favorite,
                                         contentDescription = null,
                                         modifier = Modifier
                                             .size(FilterChipDefaults.IconSize),
                                     )
                                 },
                                 label = {
-                                    Text(text = stringResource(MR.strings.latest))
+                                    Text(text = stringResource(MR.strings.popular))
                                 },
                             )
+                            if (viewModel.source.supportsLatest) {
+                                FilterChip(
+                                    selected = state.listing == Listing.Latest,
+                                    onClick = {
+                                        viewModel.resetFilters()
+                                        viewModel.setListing(Listing.Latest)
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.NewReleases,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(FilterChipDefaults.IconSize),
+                                        )
+                                    },
+                                    label = {
+                                        Text(text = stringResource(MR.strings.latest))
+                                    },
+                                )
+                            }
+                            if (state.filters.isNotEmpty()) {
+                                FilterChip(
+                                    // AM (KOMIKKU_BROWSE): a listing opened from a saved search
+                                    // selects that search's chip instead.
+                                    selected = (state.listing as? Listing.Search)
+                                        ?.let { it.savedSearchId == null } == true,
+                                    onClick = viewModel::openFilterSheet,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.FilterList,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(FilterChipDefaults.IconSize),
+                                        )
+                                    },
+                                    label = {
+                                        Text(text = stringResource(MR.strings.action_filter))
+                                    },
+                                )
+                            }
+                            // AM (KOMIKKU_BROWSE) -->
+                            state.savedSearches.forEach { savedSearch ->
+                                FilterChip(
+                                    selected = (state.listing as? Listing.Search)?.savedSearchId == savedSearch.id,
+                                    onClick = { viewModel.openSavedSearch(savedSearch) },
+                                    label = {
+                                        Text(text = savedSearch.name)
+                                    },
+                                )
+                            }
+                            // <-- AM (KOMIKKU_BROWSE)
                         }
-                        if (state.filters.isNotEmpty()) {
-                            FilterChip(
-                                // AM (KOMIKKU_BROWSE): a listing opened from a saved search
-                                // selects that search's chip instead.
-                                selected = (state.listing as? Listing.Search)?.let { it.savedSearchId == null } == true,
-                                onClick = viewModel::openFilterSheet,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.FilterList,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .size(FilterChipDefaults.IconSize),
-                                    )
-                                },
-                                label = {
-                                    Text(text = stringResource(MR.strings.action_filter))
-                                },
+                        if (viewModel.showPageCounter) {
+                            val currentPage by viewModel.currentPage.collectAsState()
+                            BrowsePageCounter(
+                                page = currentPage,
+                                onClick = { viewModel.setDialog(BrowseSourceViewModel.Dialog.GoToPage) },
+                                modifier = Modifier.padding(end = MaterialTheme.padding.small),
                             )
                         }
-                        // AM (KOMIKKU_BROWSE) -->
-                        state.savedSearches.forEach { savedSearch ->
-                            FilterChip(
-                                selected = (state.listing as? Listing.Search)?.savedSearchId == savedSearch.id,
-                                onClick = { viewModel.openSavedSearch(savedSearch) },
-                                label = {
-                                    Text(text = savedSearch.name)
-                                },
-                            )
-                        }
-                        // <-- AM (KOMIKKU_BROWSE)
                     }
+                    // <-- AM (BROWSE_PAGE_COUNTER)
 
                     HorizontalDivider()
                 }
@@ -397,6 +423,16 @@ data class BrowseSourceScreen(
                 )
             }
             // <-- AM (KOMIKKU_BROWSE)
+            // AM (BROWSE_PAGE_COUNTER) -->
+            is BrowseSourceViewModel.Dialog.GoToPage -> {
+                val currentPage by viewModel.currentPage.collectAsState()
+                GoToPageDialog(
+                    currentPage = currentPage,
+                    onDismissRequest = onDismissRequest,
+                    onGoToPage = viewModel::jumpToPage,
+                )
+            }
+            // <-- AM (BROWSE_PAGE_COUNTER)
             // AM (QUEUE_WATCH_FILTER) -->
             is BrowseSourceViewModel.Dialog.AddToQueue -> {
                 // AM (QUEUE_RESOLVE_ONCE)

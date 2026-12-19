@@ -49,6 +49,8 @@ import animiru.domain.player.model.Decoder.Companion.getDecoderFromValue
 import animiru.domain.player.model.SubtitleJustification
 import animiru.domain.player.model.SubtitlesBorderStyle
 import animiru.domain.player.model.VideoFilters
+// AM (MANUAL_QUALITY_PINS)
+import animiru.domain.player.model.VideoQuality
 import animiru.domain.player.service.SubtitleAssOverride
 import cafe.adriel.voyager.core.annotation.InternalVoyagerApi
 import eu.kanade.presentation.theme.playerRippleConfiguration
@@ -62,6 +64,8 @@ import eu.kanade.tachiyomi.ui.player.cast.components.CAST_PLAYBACK_MIN
 import eu.kanade.tachiyomi.ui.player.cast.components.CastDialogs
 import eu.kanade.tachiyomi.ui.player.cast.components.CastSheets
 import tachiyomi.cast.CastManagerEvent
+// AM (MANUAL_QUALITY_PINS)
+import eu.kanade.tachiyomi.ui.player.components.AdaptiveChoice
 import eu.kanade.tachiyomi.ui.player.components.BrightnessOverlay
 import eu.kanade.tachiyomi.ui.player.components.MpvSurface
 import eu.kanade.tachiyomi.ui.player.components.OrientationOverlay
@@ -179,6 +183,15 @@ fun PlayerScreen(
 
     // Common
     val showFailedHosters by playerPreferences.showFailedHosters.collectAsState()
+    // AM (MANUAL_QUALITY_PINS) -->
+    val videoQuality by playerPreferences.videoQuality.collectAsState()
+    val adaptiveQualityPinned by viewModel.adaptiveQualityPinned.collectAsState()
+    val adaptiveQuality = if (videoQuality == VideoQuality.ADAPTIVE) {
+        AdaptiveChoice(selected = !adaptiveQualityPinned, onClick = viewModel::onAdaptiveQualityClicked)
+    } else {
+        null
+    }
+    // <-- AM (MANUAL_QUALITY_PINS)
     val emptyHosters by playerPreferences.showEmptyHosters.collectAsState()
     val speedPresets by playerPreferences.speedPresets.collectAsState()
     // AM (SYSTEM_BARS_DERIVED_FROM_CONTROLS) -->
@@ -973,6 +986,8 @@ fun PlayerScreen(
                     onClickHoster = viewModel::onHosterClicked,
                     onClickVideo = viewModel::onVideoClicked,
                     displayHosters = Pair(showFailedHosters, emptyHosters),
+                    // AM (MANUAL_QUALITY_PINS)
+                    adaptiveQuality = adaptiveQuality,
                     chapter = stateData.currentChapter,
                     chapters = stateData.chapters,
                     onSeekToChapter = viewModel::selectChapter,

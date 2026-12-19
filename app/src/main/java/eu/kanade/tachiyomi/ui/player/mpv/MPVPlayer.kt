@@ -26,6 +26,8 @@ import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
+// AM (SCROLLER_ONE_DEPTH_HOLDER)
+import eu.kanade.tachiyomi.data.media.AdaptiveTimeline
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.player.controls.components.panels.toColorHexString
 import `is`.xyz.mpv.KeyMapping
@@ -234,7 +236,8 @@ class MPVPlayer(
     // AM (A_UNCHANGED_TIER_NEEDS_NO_ROUND_TRIP) -->
 
     /**
-     * The (tier, buffer seconds) this instance's options were last set to.
+     * The (tier, buffer seconds, whether the proxy holds the depth) this
+     * instance's options were last set to.
      *
      * Null until they have been set once. Per instance, so a freshly created
      * player starts with nothing applied; these are mpv CORE options rather
@@ -242,7 +245,7 @@ class MPVPlayer(
      * across the files one pooled instance plays.
      */
     @Volatile
-    private var appliedCacheTier: Pair<CacheTier, String>? = null
+    private var appliedCacheTier: Triple<CacheTier, String, Boolean>? = null
 
     // AM (A_THE_UI_THREAD_DOES_NOT_WAIT_ON_MPV) -->
 
@@ -330,7 +333,19 @@ class MPVPlayer(
      * working, and the way to lower it is fewer live instances, not a smaller
      * memory per instance.
      */
-    fun setScrollerCache(tier: CacheTier) {
+    fun setScrollerCache(
+        tier: CacheTier,
+        // AM (SCROLLER_ONE_DEPTH_HOLDER) -->
+        /**
+         * Whether the proxy is holding this instance's depth on disk, ahead of
+         * mpv's reader - a timeline card being watched, once its playing
+         * rendition's tables have been read (AdaptiveTimeline's
+         * holdDepthOnDisk). mpv then holds only enough to switch inside,
+         * exactly as the player's own timeline does.
+         */
+        proxyHoldsDepth: Boolean = false,
+        // <-- AM (SCROLLER_ONE_DEPTH_HOLDER)
+    ) {
         val bufferSecs = playerPreferences.networkBufferSeconds.get().toString()
         // AM (A_UNCHANGED_TIER_NEEDS_NO_ROUND_TRIP) -->
         // Nothing to do when the options already say this, and "nothing to do"
@@ -352,29 +367,48 @@ class MPVPlayer(
         //
         // Assigned only after every set below has run, so a throw part way
         // through does not record a state the options are not actually in.
-        val desired = tier to bufferSecs
+        val desired = Triple(tier, bufferSecs, proxyHoldsDepth)
         if (appliedCacheTier == desired) return
         // <-- AM (A_UNCHANGED_TIER_NEEDS_NO_ROUND_TRIP)
         // AM (A_THE_UI_THREAD_DOES_NOT_WAIT_ON_MPV): queued, not called. The
         // caller is ScrollerPlaybackState.applyPlayState on the main thread.
-        postCacheWrite { applyScrollerCache(tier, bufferSecs, desired) }
+        postCacheWrite { applyScrollerCache(tier, bufferSecs, proxyHoldsDepth, desired) }
     }
 
     // AM (A_THE_UI_THREAD_DOES_NOT_WAIT_ON_MPV): runs on the cache-write
     // thread, under nativeLock. [desired] is recorded here rather than by the
     // caller so a write that throws part way leaves the memo unset and the next
     // call retries, instead of recording a state the options are not in.
-    private fun applyScrollerCache(tier: CacheTier, bufferSecs: String, desired: Pair<CacheTier, String>) {
+    private fun applyScrollerCache(
+        tier: CacheTier,
+        bufferSecs: String,
+        // AM (SCROLLER_ONE_DEPTH_HOLDER)
+        proxyHoldsDepth: Boolean,
+        desired: Triple<CacheTier, String, Boolean>,
+    ) {
         setSafeOptionString("cache", "yes")
         setSafeOptionString("cache-pause", "yes")
         setSafeOptionString("cache-pause-initial", "yes")
         when (tier) {
-            CacheTier.Playing -> {
+            // AM (SCROLLER_ONE_DEPTH_HOLDER) -->
+            // With the depth on disk, mpv holds what the player's does - see
+            // AdaptiveTimeline.mpvHeldSeconds. Both durations, because with the cache
+            // on mpv reads ahead by the LARGER of cache-secs and
+            // demuxer-readahead-secs - shortening cache-secs under the twenty
+            // seconds of readahead below would change nothing.
+            CacheTier.Playing -> if (proxyHoldsDepth) {
+                val held = AdaptiveTimeline.mpvHeldSeconds(bufferSecs.toInt()).toString()
+                setSafeOptionString("cache-secs", held)
+                setSafeOptionString("demuxer-max-bytes", "64MiB")
+                setSafeOptionString("demuxer-max-back-bytes", "64MiB")
+                setSafeOptionString("demuxer-readahead-secs", held)
+            } else {
                 setSafeOptionString("cache-secs", bufferSecs)
                 setSafeOptionString("demuxer-max-bytes", "64MiB")
                 setSafeOptionString("demuxer-max-back-bytes", "64MiB")
                 setSafeOptionString("demuxer-readahead-secs", "20")
             }
+            // <-- AM (SCROLLER_ONE_DEPTH_HOLDER)
             // The same seconds the watched entry gets, against a quarter of the
             // bytes: a feed clip fits whole, an episode-length entry stops at
             // the ceiling, and neither needs a second number to be kept in step

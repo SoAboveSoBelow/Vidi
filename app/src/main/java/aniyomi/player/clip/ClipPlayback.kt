@@ -1,6 +1,8 @@
 package aniyomi.player.clip
 
 import aniyomi.ui.browse.scroller.ScrollerFeedMedia
+// AM (SCROLLER_PINNED_AUDIO)
+import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
 import eu.kanade.tachiyomi.ui.player.mpv.loadFileWithHwdecGuard
 import kotlinx.coroutines.CoroutineScope
@@ -166,6 +168,21 @@ class ClipPlayback(
      */
     private var pendingResume: Float? = null
     // <-- AM (CLIP_RESUME_FOLDS_ONTO_STREAMS)
+
+    // AM (SCROLLER_ONE_DEPTH_HOLDER) -->
+    /**
+     * Whether the proxy is holding this load's depth on disk, so the video
+     * instance holds only enough to switch inside - see
+     * MPVPlayer.setScrollerCache.
+     *
+     * Written by the card's AdaptiveTimeline and nothing else, which resets it
+     * as every load begins and sets it once the playing rendition's tables have
+     * been read - one writer deciding it, not one per path. Volatile because
+     * that second write comes from the pricing pass, on IO.
+     */
+    @Volatile
+    private var proxyHoldsDepth = false
+    // <-- AM (SCROLLER_ONE_DEPTH_HOLDER)
 
     /** True once a surface is attached, which is when loading can use hwdec. */
     private var surfaceReady = false
@@ -354,6 +371,10 @@ class ClipPlayback(
         httpHeaderFields: String?,
         resumeAt: Double? = null,
         reload: Boolean = false,
+        // AM (SCROLLER_PINNED_AUDIO): [url] is a RenditionTimeline.edlUrl
+        // timeline, whose audio comes from one par and whose video comes from
+        // another - so which track of each this load plays has to be stated.
+        pinnedAudioTimeline: Boolean = false,
     ) {
         if (!reload && loadedKey == key) return
         loadedKey = key
@@ -466,7 +487,20 @@ class ClipPlayback(
                 // would play on both.
                 // AM (A_EVERY_LOAD_STATES_ITS_OWN_TRACKS): both branches
                 // stated, so this instance's leftover aid cannot decide it.
-                if (audioUrl != null) add("aid=no") else add("aid=auto")
+                // AM (SCROLLER_PINNED_AUDIO) -->
+                // A pinned-audio timeline exports one audio and one video track
+                // per par, both pars being muxed files. Its audio is the audio
+                // par's and its picture the video par's: left to auto, the
+                // video would play off the par that never changes rendition,
+                // and a switch would change nothing on screen.
+                if (pinnedAudioTimeline) {
+                    add("aid=${RenditionTimeline.trackIdOf(RenditionTimeline.AUDIO_PAR)}")
+                    add("vid=${RenditionTimeline.trackIdOf(RenditionTimeline.VIDEO_PAR)}")
+                } else {
+                    if (audioUrl != null) add("aid=no") else add("aid=auto")
+                    add("vid=auto")
+                }
+                // <-- AM (SCROLLER_PINNED_AUDIO)
                 // <-- AM (A_SPLIT_LOAD_HAS_ONE_AUDIO_OWNER)
                 // AM (CLIP_RESUME_FOLDS_ONTO_STREAMS): a pair is put in place
                 // by the seek once both streams are open - see pendingResume.
@@ -1699,9 +1733,25 @@ class ClipPlayback(
     private fun applyPlaybackBuffer(preloading: Boolean) {
         // AM (SCROLLER_PRELOAD_TIERS)
         val tier = if (preloading) preloadTier else MPVPlayer.CacheTier.Playing
-        video.setScrollerCache(tier)
+        // AM (SCROLLER_ONE_DEPTH_HOLDER): the video instance only. A timeline
+        // is never a pair, so a companion never has a depth handed over.
+        video.setScrollerCache(tier, proxyHoldsDepth)
         audio?.setScrollerCache(tier)
     }
+
+    // AM (SCROLLER_ONE_DEPTH_HOLDER) -->
+    /**
+     * Hands this load's depth to the proxy, or takes it back - the feed's
+     * answer to AdaptiveTimeline's holdDepthOnDisk, as setting cache-secs is the
+     * player's. Through the tiers rather than a write of its own, because the
+     * tiers are what set this instance's cache and would overwrite it.
+     */
+    fun setProxyHoldsDepth(holds: Boolean) {
+        if (proxyHoldsDepth == holds) return
+        proxyHoldsDepth = holds
+        applyPlaybackBuffer(preloading = !shouldPlay)
+    }
+    // <-- AM (SCROLLER_ONE_DEPTH_HOLDER)
 
     companion object {
         private const val LOOP_FOREVER = "inf"

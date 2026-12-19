@@ -351,6 +351,8 @@
     <string name="pref_player_controls_scroller_summary">Arrange the controls on an expanded clip</string>
     <string name="player_pref_video_quality">Quality</string>
     <string name="player_pref_video_quality_adaptive">Adaptive</string>
+    <!-- AM (MANUAL_QUALITY_PINS): the quality sheet's Adaptive row, naming what it is playing -->
+    <string name="am_quality_adaptive_playing">%1$s (%2$s)</string>
     <string name="player_pref_retain_recent_episode_media_size">Episode cache limit</string>
     <string name="player_pref_retain_recent_episode_media_off">Don\'t keep</string>
 
@@ -445,6 +447,12 @@
 
     <!-- AM (BROWSE_HIDE_VIEWED) -->
     <string name="action_hide_viewed">Hide viewed</string>
+
+    <!-- AM (BROWSE_PAGE_COUNTER) -->
+    <string name="action_page_counter">Page counter</string>
+    <string name="am_page_counter_description">Page %1$s, tap to go to another page</string>
+    <string name="am_go_to_page">Go to page</string>
+    <string name="am_go_to_page_hint">Page number</string>
 
     <!-- AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS) -->
     <string name="am_pref_page_skip_threshold">Page skip threshold</string>

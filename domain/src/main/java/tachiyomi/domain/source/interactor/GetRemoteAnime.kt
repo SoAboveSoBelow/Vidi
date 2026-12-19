@@ -27,6 +27,8 @@ class GetRemoteAnime(
         currentEntry: () -> Long? = { null },
         // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS): likewise.
         noteViewedAtLoad: (Set<Long>) -> Unit = {},
+        // AM (BROWSE_PAGE_COUNTER): likewise.
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
     ): SourcePagingSource {
         return when (query) {
             QUERY_POPULAR -> repository.getPopular(
@@ -36,6 +38,8 @@ class GetRemoteAnime(
                 coveredFraction,
                 currentEntry,
                 noteViewedAtLoad,
+                // AM (BROWSE_PAGE_COUNTER)
+                notePageLoaded,
             )
             QUERY_LATEST -> repository.getLatest(
                 sourceId,
@@ -44,6 +48,8 @@ class GetRemoteAnime(
                 coveredFraction,
                 currentEntry,
                 noteViewedAtLoad,
+                // AM (BROWSE_PAGE_COUNTER)
+                notePageLoaded,
             )
             else -> repository.search(
                 sourceId,
@@ -54,6 +60,8 @@ class GetRemoteAnime(
                 coveredFraction,
                 currentEntry,
                 noteViewedAtLoad,
+                // AM (BROWSE_PAGE_COUNTER)
+                notePageLoaded,
             )
         }
     }
