@@ -12,6 +12,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.paging.LoadState
@@ -27,6 +32,7 @@ import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.network.SourceBudgetExceededException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.anime.model.Anime
@@ -39,6 +45,8 @@ import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.EmptyScreenAction
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.source.local.LocalSource
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 
 @Composable
 fun BrowseSourceContent(
@@ -94,6 +102,9 @@ fun BrowseSourceContent(
     // rather than merely loaded. Defaulted for the screens that pick a
     // migration target, whose walks record nothing.
     onEntryReached: (Long) -> Unit = {},
+    // AM (SCROLLER_CARD_ACTIONS_ROW): used only by the scroller, whose cards
+    // carry a WebView button. Null on the screens that pick a migration target.
+    onAnimeWebViewClick: ((Anime) -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -119,14 +130,41 @@ fun BrowseSourceContent(
     // a request spent on nothing, which is what the budget is for.
     val budgetError = (errorState as? LoadState.Error)?.error as? SourceBudgetExceededException
 
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED) -->
+    // Whether the layout is scrolled to the end of what is loaded - see
+    // ListingEndEffect. Per listing, so a new one starts out not there.
+    var atListingEnd by remember(animeList) { mutableStateOf(false) }
+    // <-- AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+
     LaunchedEffect(budgetError) {
         if (budgetError != null) {
+            // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED): from here rather
+            // than from when the notice shows, so a notice shown part way
+            // through the window names what is left of it.
+            val refusedAt = TimeSource.Monotonic.markNow()
             // Shown and waited on at the same time, not one after the other: the
             // notice's own fade is unrelated to the window, and awaiting it
             // first would add its few seconds to a wait that is already over.
             launch {
+                // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED) -->
+                // Only once the refusal is in the way of what the user is
+                // watching. An append is asked for well ahead of the end and,
+                // under hide-viewed, in chains, so most refusals land while
+                // there is still listing left to scroll and the retry below
+                // fills it in before the user gets there - a notice about
+                // those is a notice about nothing they can see. The listing
+                // itself refused (refresh), or the user arriving at the end
+                // while the window is still running, are the two cases where
+                // the wait is theirs. Cancelled with the effect, so a retry
+                // that lands first means no notice at all.
+                snapshotFlow { animeList.loadState.refresh is LoadState.Error || atListingEnd }
+                    .first { it }
+                val remaining = (budgetError.retryIn - refusedAt.elapsedNow()).coerceAtLeast(Duration.ZERO)
+                // <-- AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
                 snackbarHostState.showSnackbar(
-                    message = with(context) { budgetError.formattedMessage },
+                    message = with(context) {
+                        SourceBudgetExceededException(budgetError.sourceId, remaining).formattedMessage
+                    },
                     duration = SnackbarDuration.Short,
                 )
             }
@@ -242,6 +280,10 @@ fun BrowseSourceContent(
             onActiveIndexChange = onActiveIndexChange,
             // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
             onEntryReached = onEntryReached,
+            // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+            onEndReachedChange = { atListingEnd = it },
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onAnimeWebViewClick = onAnimeWebViewClick,
         )
         return
     }
@@ -262,6 +304,8 @@ fun BrowseSourceContent(
                 selection = selection,
                 // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
                 onEntryReached = onEntryReached,
+                // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+                onEndReachedChange = { atListingEnd = it },
             )
         }
         LibraryDisplayMode.List -> {
@@ -282,6 +326,8 @@ fun BrowseSourceContent(
                 selection = selection,
                 // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
                 onEntryReached = onEntryReached,
+                // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+                onEndReachedChange = { atListingEnd = it },
             )
         }
         LibraryDisplayMode.CompactGrid, LibraryDisplayMode.CoverOnlyGrid -> {
@@ -299,6 +345,8 @@ fun BrowseSourceContent(
                 selection = selection,
                 // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
                 onEntryReached = onEntryReached,
+                // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+                onEndReachedChange = { atListingEnd = it },
             )
         }
     }

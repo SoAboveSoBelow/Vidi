@@ -254,6 +254,16 @@ class TimelineTail(
             // What mpv is about to be told, so the thing holding the buffer
             // knows which rendition covers which seconds. The tail goes with
             // the parts it replaces.
+            // AM (SWITCH_STOPS_OUTGOING_FETCH): the outgoing rendition's
+            // ahead-fetch was asked for the whole depth past the reader, and
+            // nothing told it the rendition now stops at [placed]: it kept
+            // streaming that rendition for seconds that will never play - at 4K,
+            // the bandwidth the incoming rendition needed. Stopped here; the next
+            // hold asks it again only up to the boundary, and what is already
+            // held is kept.
+            parts.lastOrNull()?.second
+                ?.takeIf { it != url }
+                ?.let { MediaProxyServer.cancelFetchAhead(it) }
             parts = parts.filter { it.first < placed } + (placed to url)
 
             // The bytes the incoming rendition is about to be read from, pulled

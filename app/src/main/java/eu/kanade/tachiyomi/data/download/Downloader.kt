@@ -1026,6 +1026,10 @@ class Downloader(
             video = video,
             sharedKey = ResolvedVideoCache.key(download.episode.id, video.videoTitle),
         )
+            // AM (PLAYABLE_ON_THIS_DEVICE): a rendition whose tables say this
+            // device cannot play it is passed over like one that would not
+            // resolve, and the walk carries on to the next.
+            ?.takeIf { hosterLoader.value.playableHere(download.source, it) }
     // <-- AM (RESOLVE_LINK_ON_TURN)
 
     // AM (RETRY_RESOLVES_FRESH_LINK) -->

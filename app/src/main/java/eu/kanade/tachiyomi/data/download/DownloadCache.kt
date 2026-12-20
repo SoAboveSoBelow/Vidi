@@ -158,7 +158,19 @@ class DownloadCache(
     ): Boolean {
         if (skipCache) {
             val source = sourceManager.getOrStub(sourceId)
-            return provider.findEpisodeDir(episodeName, episodeScanlator, episodeUrl, animeTitle, source) != null
+            // AM (A_DOWNLOAD_IS_A_FILE_THAT_OPENS) -->
+            // The video file, not the directory. The directory outlives its
+            // video - deleted from a file manager, or left behind by a delete
+            // that did not finish - and the directory alone made the episode
+            // "downloaded": every player then went to the disk, opened nothing,
+            // and never asked the source, so an episode whose download had gone
+            // could not be played at all. Existence is asked of the file itself,
+            // since a listing can still name a file that is no longer there.
+            val entry = provider.findEpisodeDir(episodeName, episodeScanlator, episodeUrl, animeTitle, source)
+                ?: return false
+            val video = provider.videoFileOf(entry) ?: return false
+            return video.exists() && video.length() > 0L
+            // <-- AM (A_DOWNLOAD_IS_A_FILE_THAT_OPENS)
         }
 
         renewCache()

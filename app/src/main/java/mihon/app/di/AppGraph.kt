@@ -85,6 +85,7 @@ import tachiyomi.domain.anime.interactor.ResetViewerFlags
 import tachiyomi.domain.backup.service.BackupPreferences
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.ResetCategoryFlags
+import tachiyomi.domain.custombutton.interactor.GetCustomButtons
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.source.service.SourceManager
@@ -148,6 +149,10 @@ interface AppGraph : ViewModelGraph {
     val gesturePreferences: GesturePreferences
     // AM (CONTROL_BINDINGS)
     val controlBindingPreferences: ControlBindingPreferences
+
+    // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the control rows, for the feed's
+    // expanded view - see ScrollerFullscreenPlayer.
+    val getCustomButtons: GetCustomButtons
     val decoderPreferences: DecoderPreferences
     val subtitlePreferences: SubtitlePreferences
     val audioPreferences: AudioPreferences

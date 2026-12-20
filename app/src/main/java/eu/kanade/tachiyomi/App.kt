@@ -44,6 +44,8 @@ import eu.kanade.tachiyomi.data.coil.AnimeKeyer
 import eu.kanade.tachiyomi.data.coil.BufferedSourceFetcher
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.syncmiru.SyncDataJob
+import eu.kanade.tachiyomi.data.media.PlaybackPace
+import eu.kanade.tachiyomi.data.media.PlaybackViewport
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
@@ -143,6 +145,10 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         // AM (CUSTOM_INFORMATION) -->
         CustomAnimeInfoHolder.init(graph.getCustomAnimeInfo)
         // <-- AM (CUSTOM_INFORMATION)
+        // AM (USABLE_QUALITY) -->
+        PlaybackViewport.install(this)
+        PlaybackPace.install(this)
+        // <-- AM (USABLE_QUALITY)
         setupInjekt()
 
         GlobalExceptionHandler.initialize(applicationContext, CrashActivity::class.java)

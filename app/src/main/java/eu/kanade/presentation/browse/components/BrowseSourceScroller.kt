@@ -39,6 +39,8 @@ import aniyomi.source.js.JsProjectSource
 import aniyomi.ui.browse.scroller.ScrollerCard
 import aniyomi.ui.browse.scroller.ScrollerCardSpacing
 import aniyomi.ui.browse.scroller.ScrollerFullscreenPlayer
+// AM (SCROLLER_CARD_ACTIONS_ROW)
+import aniyomi.ui.browse.scroller.ScrollerListingDownloadButton
 import aniyomi.ui.browse.scroller.rememberScrollSpeedTracker
 import aniyomi.ui.browse.scroller.rememberScrollerPlayback
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -103,6 +105,11 @@ fun BrowseSourceScroller(
     onActiveIndexChange: (Int) -> Unit = {},
     // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
     onEntryReached: (Long) -> Unit = {},
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+    onEndReachedChange: (Boolean) -> Unit = {},
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a card's WebView button. Null on the
+    // screens that pick a migration target, which have nowhere to open it.
+    onAnimeWebViewClick: ((Anime) -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     // AM (ENTRY_SCROLLER): for the expanded view's previous/next step.
@@ -172,6 +179,13 @@ fun BrowseSourceScroller(
         scrollToItem = { index -> listState.scrollToItem(index) },
     )
     // <-- AM (A_THE_FEED_KEEPS_ITS_PLACE)
+
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED): the same end the active
+    // card rule below treats as the last card being chosen.
+    ListingEndEffect(
+        canScrollForward = { listState.canScrollForward },
+        onEndReachedChange = onEndReachedChange,
+    )
 
     // AM (SCROLLER_SPEED_GATE): how fast the feed is moving right now, which is
     // what decides whether anything new may be started - see the tracker.
@@ -320,6 +334,42 @@ fun BrowseSourceScroller(
         }
     }
 
+    // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES) -->
+    // Which cards hold an instance is the window's to say, and only the
+    // window's: the cards within WINDOW_BEHIND..WINDOW_AHEAD of the one being
+    // watched, whether or not the list has them composed at this moment.
+    //
+    // Each card used to give its instance back when it left composition, which
+    // is not the same thing. A rotation keeps the list's first visible item and
+    // re-measures every card at the new width, so the card being watched is
+    // pushed out of the viewport until the anchor puts it back - and leaving
+    // composition released it, which retains and PAUSES it: the sound stopped
+    // for the length of that frame-and-scroll and came back with the snap. A
+    // card scrolled out of the composed range inside the window is the same
+    // case, only rarer. Composition says what is drawn; the window says what is
+    // loaded.
+    //
+    // Read in composition so a page that replaces the cards in the window -
+    // hide-viewed, a new listing - changes the set even where the indices do
+    // not, which is also what releases a card that has left the feed.
+    val windowIds = if (playback != null && source != null && activeIndex >= 0) {
+        (activeIndex - WINDOW_BEHIND..activeIndex + WINDOW_AHEAD)
+            .filter { it in 0 until animeList.itemCount }
+            .mapNotNull { animeList.peek(it)?.value?.id }
+            .toSet()
+    } else {
+        emptySet()
+    }
+    LaunchedEffect(playback, windowIds) {
+        playback?.keepOnly(windowIds)
+    }
+    // The feed itself leaving - in-app navigation, a change of display mode -
+    // is what still gives everything back, as every card leaving did before.
+    DisposableEffect(playback) {
+        onDispose { playback?.keepOnly(emptySet()) }
+    }
+    // <-- AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES)
+
     // Draw immediately. Geometry probing continues above and refines each
     // card's ratio when it arrives; blocking the whole list on that optional
     // refinement made media loading freeze the user's ability to scroll.
@@ -340,10 +390,9 @@ fun BrowseSourceScroller(
             val anime by animeList[index]?.collectAsState() ?: return@items
 
             // A card holds a player only while it is near the one being looked
-            // at. The card owns that lifetime - it acquires when it comes into
-            // range and releases when it goes out of range or leaves
-            // composition - so a player can never be released from under a
-            // card that is still drawing it.
+            // at. The card asks for one when it is drawn inside the window;
+            // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES): giving it back is the
+            // window's alone - see keepOnly above.
             val distance = index - activeIndex
             val shouldLoad = source != null && activeIndex >= 0 &&
                 distance in -WINDOW_BEHIND..WINDOW_AHEAD
@@ -390,23 +439,18 @@ fun BrowseSourceScroller(
                 // the feed is doing - retention keeps its file open either way,
                 // and holding instances for cards nobody is near is how the
                 // pool runs out of slots for the ones they are.
+                // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES): that release is
+                // keepOnly's, above.
                 LaunchedEffect(playback, anime.id, shouldLoad, hasPlayer, tier, speed.isFast) {
-                    when {
-                        !shouldLoad -> playback.release(anime.id)
-                        // Nothing new is started mid-fling. This effect re-runs
-                        // when isFast turns over, which is what picks the card
-                        // up again once the feed has slowed down.
-                        speed.isFast -> Unit
-                        else -> playback.acquire(anime, source, tier)
-                    }
+                    // Nothing new is started mid-fling. This effect re-runs
+                    // when isFast turns over, which is what picks the card up
+                    // again once the feed has slowed down.
+                    if (shouldLoad && !speed.isFast) playback.acquire(anime, source, tier)
                 }
                 LaunchedEffect(playback, anime.id, shouldLoad, speed.isFast) {
                     // AM (SCROLLER_SPEED_GATE): a round trip per card passed is
                     // the same waste as a load per card passed.
                     if (shouldLoad && !speed.isFast) playback.fetchDetails(anime, source)
-                }
-                DisposableEffect(playback, anime.id) {
-                    onDispose { playback.release(anime.id) }
                 }
             }
 
@@ -460,6 +504,16 @@ fun BrowseSourceScroller(
                 onClipDoubleTap = playback?.let { state ->
                     { zone: ScrollerPlaybackState.TapZone -> state.onDoubleTap(anime.id, zone) }
                 },
+                // AM (SCROLLER_CARD_ACTIONS_ROW) -->
+                onWebViewClick = onAnimeWebViewClick?.let { handler -> { handler(anime) } },
+                // The episode the card plays - see ScrollerListingDownloadButton.
+                // Not offered mid-selection, where a tap on the card selects.
+                downloadButton = if (playback != null && source != null) {
+                    { ScrollerListingDownloadButton(playback, anime, source, enabled = !selectionMode) }
+                } else {
+                    null
+                },
+                // <-- AM (SCROLLER_CARD_ACTIONS_ROW)
             )
         }
 

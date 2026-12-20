@@ -1473,14 +1473,25 @@ object MediaProxyServer {
         // target is matched against. A master that declares none falls back to
         // the bandwidth order, and that is the same fallback the quality sheet
         // uses, not a rule of its own.
+        // AM (PLAYABLE_ON_THIS_DEVICE): judged from the master's own RESOLUTION,
+        // FRAME-RATE and CODECS, which say all a decoder needs to know - unless
+        // that would leave nothing, when the variants there are stay in.
+        val choosable = variantTags.filter { tag ->
+            val format = variantFormatOf(lines[tag]) ?: return@filter true
+            DecoderCapabilities.verdict(format) != DecoderCapabilities.Verdict.UNPLAYABLE
+        }.ifEmpty { variantTags }
         val pick = RenditionTimeline.pickForTarget(
-            items = variantTags,
+            items = choosable,
             label = { "" },
             resolution = { resolutionOf(lines[it]) },
             bitrate = { bandwidthOf(lines[it]).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() },
-            targetHeight = qualityTargetHeight,
+            // AM (USABLE_QUALITY): with no height asked for, the tallest
+            // variant worth choosing here, judged the way every other quality
+            // choice is - see PlayableRenditions.ceilingHeight.
+            targetHeight = qualityTargetHeight
+                ?: PlayableRenditions.ceilingHeightOfFormats(choosable.mapNotNull { variantFormatOf(lines[it]) }),
         ) ?: return null
-        val bestTag = variantTags[pick]
+        val bestTag = choosable[pick]
         val bestBandwidth = bandwidthOf(lines[bestTag])
         // <-- AM (A_A_ONE_RULE_FOR_WHICH_ONE)
         val bestUri = uriLineAfter(lines, bestTag)
@@ -1518,6 +1529,27 @@ object MediaProxyServer {
      */
     private fun resolutionOf(tag: String): Int? =
         RESOLUTION_ATTRIBUTE.find(tag)?.groupValues?.getOrNull(2)?.toIntOrNull()
+
+    // AM (PLAYABLE_ON_THIS_DEVICE) -->
+    /**
+     * A variant's format from its stream tag: `RESOLUTION`, `FRAME-RATE` and
+     * the video entry of `CODECS`. Null where it declares no resolution.
+     */
+    private fun variantFormatOf(tag: String): StreamFormat? {
+        val size = RESOLUTION_ATTRIBUTE.find(tag)?.groupValues ?: return null
+        val height = size.getOrNull(2)?.toIntOrNull() ?: return null
+        val codecs = CODECS_ATTRIBUTE.find(tag)?.groupValues?.getOrNull(1).orEmpty()
+        return StreamFormat(
+            mime = codecs.split(',').firstNotNullOfOrNull { StreamFormat.mimeOfFourcc(it.trim()) },
+            width = size.getOrNull(1)?.toIntOrNull(),
+            height = height,
+            frameRate = FRAME_RATE_ATTRIBUTE.find(tag)?.groupValues?.getOrNull(1)?.toDoubleOrNull(),
+        )
+    }
+
+    private val CODECS_ATTRIBUTE = Regex("CODECS\\s*=\\s*\"([^\"]*)\"")
+    private val FRAME_RATE_ATTRIBUTE = Regex("FRAME-RATE\\s*=\\s*([0-9.]+)")
+    // <-- AM (PLAYABLE_ON_THIS_DEVICE)
 
     /** The index of the uri line belonging to the stream tag at [tag], or -1. */
     private fun uriLineAfter(lines: List<String>, tag: Int): Int {

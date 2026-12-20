@@ -35,6 +35,8 @@ fun BrowseSourceComfortableGrid(
     selection: Set<Long> = emptySet(),
     // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
     onEntryReached: (Long) -> Unit = {},
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+    onEndReachedChange: (Boolean) -> Unit = {},
 ) {
     // AM (A_THE_FEED_KEEPS_ITS_PLACE) -->
     // Hoisted so the grid keeps its place when the entries beneath it change -
@@ -57,6 +59,11 @@ fun BrowseSourceComfortableGrid(
         scrollToItem = { index -> gridState.scrollToItem(index) },
     )
     // <-- AM (A_THE_FEED_KEEPS_ITS_PLACE)
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+    ListingEndEffect(
+        canScrollForward = { gridState.canScrollForward },
+        onEndReachedChange = onEndReachedChange,
+    )
 
     LazyVerticalGrid(
         state = gridState,

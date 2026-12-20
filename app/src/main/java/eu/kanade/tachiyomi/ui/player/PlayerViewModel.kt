@@ -93,7 +93,10 @@ import eu.kanade.tachiyomi.data.media.MediaCache
 import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 // AM (ONE_ADAPTIVE_TIMELINE)
 import eu.kanade.tachiyomi.data.media.AdaptiveTimeline
+import eu.kanade.tachiyomi.data.media.DecimationPlan
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
+import eu.kanade.tachiyomi.data.media.PlaybackPace
+import eu.kanade.tachiyomi.data.media.PlaybackViewport
 import eu.kanade.tachiyomi.data.media.TimelineTail
 // AM (ONE_ADAPTIVE_TIMELINE)
 import eu.kanade.tachiyomi.data.media.TimelineRendition
@@ -1389,6 +1392,119 @@ class PlayerViewModel(
                 }
             }
             // <-- AM (CLIP_TIMELINE)
+
+            // AM (RENDER_DIAGNOSTIC) --> TEMPORARY: remove once the slow-motion
+            // cause is known. mpv's own counters, once a second while playing,
+            // which separate where frames are lost: dropped by the decoder,
+            // dropped on arriving late at the renderer, or presented late by the
+            // renderer itself - the counters stats.lua reads for the same
+            // question. Read as strings because mpv answers every type that way.
+            launch(Dispatchers.IO) {
+                val names = listOf(
+                    "time-pos",
+                    "avsync",
+                    "decoder-frame-drop-count",
+                    "frame-drop-count",
+                    "vo-delayed-frame-count",
+                    "estimated-vf-fps",
+                    "container-fps",
+                    "display-fps",
+                    "estimated-display-fps",
+                    "width",
+                    "height",
+                    "hwdec-current",
+                    "demuxer-cache-duration",
+                    "paused-for-cache",
+                    "speed",
+                )
+                while (true) {
+                    delay(1.seconds)
+                    if (playbackData.value.paused) continue
+                    val values = names.joinToString(" ") { name ->
+                        "$name=${runCatching { mpv.getPropertyString(name) }.getOrNull()}"
+                    }
+                    logcat(LogPriority.INFO) { "RenderDiag: $values" }
+                    // Where the render thread's time went since the last read,
+                    // per stage - hwdec-map is the decoder-to-renderer handoff
+                    // (render the MediaCodec buffer, wait for the AImageReader
+                    // image), render is libplacebo's own work. mpv's stats
+                    // collector only runs once something reads this, and resets
+                    // when reads are more than 2s apart, so read every second.
+                    val perf = runCatching { mpv.getPropertyString("perf-info") }.getOrNull()
+                    logcat(LogPriority.INFO) { "RenderDiag perf: $perf" }
+                }
+            }
+            // <-- AM (RENDER_DIAGNOSTIC)
+
+            // AM (USABLE_QUALITY) -->
+            // The player's side of the usable-quality decision: the surface the
+            // video is drawn into, for PlaybackViewport, and mpv's own counters
+            // once a second, for PlaybackPace to measure what this device
+            // sustains. Both are let go when the player is, so a download or
+            // the feed is judged against the full display and nothing stale.
+            launch(Dispatchers.IO) {
+                fun string(name: String): String? = runCatching { mpv.getPropertyString(name) }.getOrNull()
+                fun number(name: String): Double? = string(name)?.toDoubleOrNull()
+                var loadedPath: String? = null
+                try {
+                    while (true) {
+                        delay(1.seconds)
+
+                        // AM (PLANNED_DECIMATION) -->
+                        // A new file has a new decoder, holding no schedule:
+                        // plan it afresh. Then the plan for what is loaded -
+                        // the timeline's parts, or the one video - once video
+                        // is up, so the command has a decoder to reach.
+                        val path = string("path")
+                        if (path != loadedPath) {
+                            loadedPath = path
+                            DecimationPlan.reset()
+                        }
+                        val position = number("time-pos")
+                        val video = stateData.value.currentVideo
+                        if (position != null && (number("width") ?: 0.0) > 0.0 && video != null) {
+                            DecimationPlan.refresh(
+                                parts = qualityTimeline.plannedParts() ?: listOf(0.0 to video),
+                                position = position,
+                                command = { mpvCommand(*it.toTypedArray()) },
+                            )
+                        }
+                        // <-- AM (PLANNED_DECIMATION)
+
+                        // The gap mpv measured the last decoder rebuild at a
+                        // switch leaving; DecimationPlan's recovery step is
+                        // sized from it.
+                        number("decoder-rebuild-time")?.let { PlaybackPace.recordRebuild(it) }
+
+                        val surfaceWidth = number("osd-width")?.toInt() ?: 0
+                        val surfaceHeight = number("osd-height")?.toInt() ?: 0
+                        PlaybackViewport.surface = (surfaceWidth to surfaceHeight)
+                            .takeIf { surfaceWidth > 0 && surfaceHeight > 0 }
+                        PlaybackPace.offer(
+                            PlaybackPace.Sample(
+                                wallNanos = System.nanoTime(),
+                                playing = !playbackData.value.paused && string("paused-for-cache") != "yes",
+                                position = number("time-pos"),
+                                containerFps = number("container-fps"),
+                                frameDrops = number("frame-drop-count")?.toLong(),
+                                decoderDrops = number("decoder-frame-drop-count")?.toLong(),
+                                avsync = number("avsync"),
+                                width = number("width")?.toInt(),
+                                height = number("height")?.toInt(),
+                                codec = string("current-tracks/video/codec"),
+                                url = stateData.value.currentVideo?.videoUrl,
+                                plannedFraction = DecimationPlan.currentFraction,
+                                hardware = string("hwdec-current").let { !it.isNullOrEmpty() && it != "no" },
+                            ),
+                        )
+                    }
+                } finally {
+                    PlaybackViewport.surface = null
+                    PlaybackPace.reset()
+                    DecimationPlan.reset()
+                }
+            }
+            // <-- AM (USABLE_QUALITY)
 
             // AM (PLAYING_IS_POSITION_ADVANCING) -->
             // Whether this session is playing is one question with one answer:
@@ -5497,6 +5613,30 @@ class PlayerViewModel(
             index = hosterIndex,
             state = selectedHosterState.getChangedAt(videoIndex, resolvedVideo, Video.State.READY),
         )
+
+        // AM (PLAYABLE_ON_THIS_DEVICE) -->
+        // Resolved, and its tables say this device cannot play it. Kept in the
+        // list as the resolved rendition it is, which is what lets the sheet and
+        // the selection know it from here on, and the selection is asked again:
+        // it leaves this one out, or answers with it when nothing else is left,
+        // in which case it plays. Where the answer is what is already playing,
+        // nothing is reloaded.
+        if (!hosterLoader.playableHere(source, resolvedVideo)) {
+            val next = hosterLoader.selectBestVideo(stateData.value.hosterState)
+            if (next.first != -1 && next != hosterIndex to videoIndex) {
+                if (previousVideo != null && next == oldSelectedIndex) {
+                    updateUiData {
+                        it.copy(isLoadingEpisode = false, selectedHosterVideoIndex = oldSelectedIndex)
+                    }
+                    return false
+                }
+                val nextVideo = (stateData.value.hosterState[next.first] as HosterState.Ready)
+                    .videoList[next.second]
+                return loadVideo(nextVideo, next.first, next.second, keepPosition)
+            }
+        }
+        // <-- AM (PLAYABLE_ON_THIS_DEVICE)
+
         updateStateData { it.copy(currentVideo = resolvedVideo) }
 
         if (stateData.value.hasLoadedTracks) {
@@ -7305,26 +7445,13 @@ class PlayerViewModel(
      */
     private fun separateStreamFiles(video: Video): Pair<String, String>? {
         if (stateData.value.isEpisodeOnline) return null
-        val uri = video.videoUrl
-        val name = runCatching { UniFile.fromUri(context, uri.toUri())?.name }.getOrNull()
-            ?: return null
-        if (!name.endsWith(Downloader.VIDEO_SUFFIX)) return null
-
-        val episode = stateData.value.currentEpisode ?: return null
+        val episode = stateData.value.currentEpisode?.toDomainEpisode() ?: return null
         val anime = stateData.value.currentEpisodeAnime ?: return null
         val source = stateData.value.currentEpisodeSource ?: return null
-        val folder = downloadProvider.findEpisodeDir(
-            episode.name,
-            episode.scanlator,
-            episode.url,
-            // AM (CUSTOM_INFORMATION)
-            anime.ogTitle,
-            source,
-        ) ?: return null
-
-        val audioName = name.removeSuffix(Downloader.VIDEO_SUFFIX) + Downloader.AUDIO_SUFFIX
-        val audio = folder.findFile(audioName)?.takeIf { it.length() > 0L } ?: return null
-        return uri to audio.uri.toString()
+        // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK): the lookup moved to
+        // DownloadManager, beside buildVideo, so the feed finds the same file.
+        val audio = downloadManager.buildSeparateAudio(source, anime, episode) ?: return null
+        return video.videoUrl to audio
     }
     // <-- AM (SEPARATE_AUDIO_PLAYBACK)
 

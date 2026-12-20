@@ -29,6 +29,14 @@ class AdaptiveQuality<T>(
     private val isEnabled: () -> Boolean,
     /** The surface's own seamless handover, at the lead the boundary was placed at. */
     private val apply: suspend (Candidate<T>, Double) -> Unit,
+    /**
+     * AM (USABLE_QUALITY): the tallest rendition worth playing on this device
+     * right now, or null where nothing limits it - PlayableRenditions
+     * .ceilingHeight. Asked on every poll, because what it depends on moves:
+     * the surface (picture-in-picture), the device's measured pace, and its
+     * thermal state.
+     */
+    private val ceilingHeight: () -> Int? = { null },
 ) {
 
     /**
@@ -90,7 +98,10 @@ class AdaptiveQuality<T>(
      * viewer was looking at.
      */
     fun supported(from: Double): Candidate<T>? {
-        val priceable = candidates
+        // AM (USABLE_QUALITY): nothing above what is worth playing here, which
+        // the connection may well be able to carry and the device not.
+        val ceiling = ceilingHeight()
+        val priceable = candidates.filter { ceiling == null || it.height <= ceiling }
         if (priceable.isEmpty()) return null
 
         // The rate of the registration that is actually being served, which is
@@ -214,6 +225,14 @@ class AdaptiveQuality<T>(
         val held = tail.heldAheadSeconds(reader) ?: return null
         val depth = bufferDepthSeconds()
 
+        // AM (USABLE_QUALITY): what is committed is above what this device can
+        // play right now. That is not a connection getting slower, where the
+        // bytes already held are worth riding out: every second of them is a
+        // second played behind the audio. So it goes at the first boundary
+        // there is, whatever the buffer holds.
+        val ceiling = ceilingHeight()
+        val overCeiling = ceiling != null && committed.height > ceiling
+
         // Where the boundary has to go for this switch's own prefetch to be
         // there when the reader arrives. Only an up-switch has anything to
         // arrive: a down-switch appends after what is loaded and the bytes
@@ -231,6 +250,8 @@ class AdaptiveQuality<T>(
         // incoming one has that long to arrive.
         val lead = if (wanted.rank < committed.rank) {
             leadFor(wanted, reader)
+        } else if (overCeiling) {
+            TimelineTail.MIN_LEAD_SECONDS
         } else {
             maxOf(held, TimelineTail.MIN_LEAD_SECONDS)
         }
@@ -257,7 +278,7 @@ class AdaptiveQuality<T>(
             // over when they run out.
             wanted.rank > committed.rank ->
                 "buffer is %.1fs, deep enough to ride it out".format(held)
-                    .takeIf { held >= depth * DOWN_BUFFER_FRACTION }
+                    .takeIf { held >= depth * DOWN_BUFFER_FRACTION && !overCeiling }
             // Unreachable: distinct renditions hold distinct places. Kept so
             // the when stays exhaustive over a comparison rather than over the
             // two cases that happen to matter.

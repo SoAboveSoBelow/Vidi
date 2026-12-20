@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.media
 
 import logcat.LogPriority
+import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import tachiyomi.core.common.util.system.logcat
@@ -52,6 +53,9 @@ object Mp4Index {
         val keyframeOffsets: LongArray,
         val endOffset: Long,
         val durationSeconds: Double,
+        // AM (PLAYABLE_ON_THIS_DEVICE): the track's codec, frame size and
+        // average frame rate, read from the same moov - see PlayableRenditions.
+        val format: StreamFormat? = null,
     ) {
 
         /**
@@ -200,11 +204,18 @@ object Mp4Index {
      * back to the URL, which is correct but caches nothing useful across
      * registrations.
      */
-    fun index(url: String, client: OkHttpClient, contentKey: String?): Index? {
+    fun index(
+        url: String,
+        client: OkHttpClient,
+        contentKey: String?,
+        // AM (PLAYABLE_ON_THIS_DEVICE): for an upstream url read directly
+        // rather than through the proxy, which adds a registration's own.
+        headers: Headers? = null,
+    ): Index? {
         val key = contentKey ?: url
         cache[key]?.let { return it }
         return try {
-            val moov = findMoov(url, client) ?: return null
+            val moov = findMoov(url, client, headers) ?: return null
             val index = parseMoov(moov) ?: return null
             if (index.keyframeTimes.isEmpty()) return null
             cache[key] = index
@@ -222,10 +233,10 @@ object Mp4Index {
     }
 
     /** Walks the top level boxes and returns the moov's bytes. */
-    private fun findMoov(url: String, client: OkHttpClient): ByteArray? {
+    private fun findMoov(url: String, client: OkHttpClient, headers: Headers?): ByteArray? {
         var offset = 0L
         while (true) {
-            val header = fetch(url, offset, offset + HEADER_BYTES - 1, client) ?: return null
+            val header = fetch(url, offset, offset + HEADER_BYTES - 1, client, headers) ?: return null
             if (header.size < 8) return null
             var size = readU32(header, 0)
             var headerSize = 8L
@@ -239,7 +250,7 @@ object Mp4Index {
             if (type == "moov") {
                 val body = size - headerSize
                 if (body <= 0 || body > MAX_MOOV_BYTES) return null
-                return fetch(url, offset + headerSize, offset + size - 1, client)
+                return fetch(url, offset + headerSize, offset + size - 1, client, headers)
             }
             offset += size
         }
@@ -282,14 +293,16 @@ object Mp4Index {
             // duration, because a span is measured against this rendition's own
             // table and the two can disagree by a frame at the tail.
             val durationSeconds = trackSeconds(moov, stts, timescale)
+            // AM (PLAYABLE_ON_THIS_DEVICE)
+            val format = formatOf(moov, stbl, stts, durationSeconds)
 
             // No stss means every sample is a sync sample, so the first one is
             // the only honest answer to "where may I cut" - which is to say the
             // caller should not move the boundary at all.
             val stss = children(moov, stbl.first, stbl.second, "stss").firstOrNull()
-                ?: return Index(DoubleArray(0), LongArray(0), endOffset, durationSeconds)
+                ?: return Index(DoubleArray(0), LongArray(0), endOffset, durationSeconds, format)
 
-            return keyframes(moov, stts, stss, timescale, offsets, endOffset, durationSeconds)
+            return keyframes(moov, stts, stss, timescale, offsets, endOffset, durationSeconds, format)
         }
         return null
     }
@@ -309,9 +322,10 @@ object Mp4Index {
         offsets: LongArray,
         endOffset: Long,
         durationSeconds: Double,
+        format: StreamFormat?,
     ): Index {
         val syncCount = readU32(moov, stss.first + 4).toInt()
-        if (syncCount <= 0) return Index(DoubleArray(0), LongArray(0), endOffset, durationSeconds)
+        if (syncCount <= 0) return Index(DoubleArray(0), LongArray(0), endOffset, durationSeconds, format)
 
         val entryCount = readU32(moov, stts.first + 4).toInt()
         val times = DoubleArray(syncCount)
@@ -343,8 +357,59 @@ object Mp4Index {
             bytes[kept] = offset
             kept++
         }
-        return Index(times.copyOf(kept), bytes.copyOf(kept), endOffset, durationSeconds)
+        return Index(times.copyOf(kept), bytes.copyOf(kept), endOffset, durationSeconds, format)
     }
+
+    // AM (PLAYABLE_ON_THIS_DEVICE) -->
+    /**
+     * The video track's codec, frame size and average frame rate.
+     *
+     * The codec is the first `stsd` sample entry's type and the frame size is
+     * that visual sample entry's own width and height - the coded frame the
+     * decoder is configured for, not `tkhd`'s display size, which a pixel
+     * aspect or a rotation can make differ from it. The rate is the sample
+     * count over the track's length, from the same `stts` the keyframe times
+     * are read from: an average, which for the variable-rate file is below its
+     * peak, but the decoder's limits are stated as sustained rates too.
+     */
+    private fun formatOf(
+        moov: ByteArray,
+        stbl: Pair<Int, Int>,
+        stts: Pair<Int, Int>,
+        durationSeconds: Double,
+    ): StreamFormat? {
+        val stsd = children(moov, stbl.first, stbl.second, "stsd").firstOrNull() ?: return null
+        // version/flags and entry_count, then the first entry's size and type,
+        // then the visual sample entry's 24 bytes of reserved and predefined
+        // fields before width and height.
+        val entry = stsd.first + 8
+        if (entry + 36 > stsd.second) return null
+        val fourcc = String(moov, entry + 4, 4, Charsets.US_ASCII)
+        val width = readU16(moov, entry + 32)
+        val height = readU16(moov, entry + 34)
+        if (height <= 0) return null
+
+        val entryCount = readU32(moov, stts.first + 4).toInt()
+        val rate = if (entryCount > 0 && stts.first + 8L + entryCount.toLong() * 8 <= stts.second &&
+            durationSeconds > 0.0
+        ) {
+            var samples = 0L
+            for (n in 0 until entryCount) samples += readU32(moov, stts.first + 8 + n * 8)
+            samples / durationSeconds
+        } else {
+            null
+        }
+        return StreamFormat(
+            mime = StreamFormat.mimeOfFourcc(fourcc),
+            width = width.takeIf { it > 0 },
+            height = height,
+            frameRate = rate,
+        )
+    }
+
+    private fun readU16(buf: ByteArray, at: Int): Int =
+        ((buf[at].toInt() and 0xFF) shl 8) or (buf[at + 1].toInt() and 0xFF)
+    // <-- AM (PLAYABLE_ON_THIS_DEVICE)
 
     // AM (ADAPTIVE_TIMELINE_COST) -->
     /**
@@ -498,9 +563,10 @@ object Mp4Index {
         return found
     }
 
-    private fun fetch(url: String, from: Long, to: Long, client: OkHttpClient): ByteArray? {
-        val request = Request.Builder()
-            .url(url)
+    private fun fetch(url: String, from: Long, to: Long, client: OkHttpClient, headers: Headers?): ByteArray? {
+        val builder = Request.Builder().url(url)
+        if (headers != null) builder.headers(headers)
+        val request = builder
             .header("Range", "bytes=$from-$to")
             .build()
         return client.newCall(request).execute().use { response ->

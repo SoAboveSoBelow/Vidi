@@ -63,7 +63,10 @@ fun BrowsePageCounter(
     ) {
         Text(
             text = page.toString(),
-            color = MaterialTheme.colorScheme.onSurface,
+            // The off-white the row's own chip labels use - everything that
+            // is not a title is drawn in it, and onSurface made the number
+            // read as one.
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             textAlign = TextAlign.Center,
         )

@@ -323,6 +323,24 @@ class DownloadManager(
         // <-- AY
     }
 
+    // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK) -->
+    /**
+     * The audio file of [episode]'s download where it was stored as two
+     * streams (see Downloader's SEPARATE_AUDIO_DOWNLOAD), or null for a single
+     * file. [buildVideo]'s sibling: one lookup for every player of a download,
+     * so the session player and the feed cannot find different files.
+     */
+    fun buildSeparateAudio(source: AnimeSource, anime: Anime, episode: Episode): String? {
+        // AM (CUSTOM_INFORMATION)
+        val episodeDir = provider.findEpisodeDir(episode.name, episode.scanlator, episode.url, anime.ogTitle, source)
+            ?: return null
+        val name = provider.videoFileOf(episodeDir)?.name ?: return null
+        if (!name.endsWith(Downloader.VIDEO_SUFFIX)) return null
+        val audioName = name.removeSuffix(Downloader.VIDEO_SUFFIX) + Downloader.AUDIO_SUFFIX
+        return episodeDir.findFile(audioName)?.takeIf { it.length() > 0L }?.uri?.toString()
+    }
+    // <-- AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
+
     /**
      * Returns true if the episode is downloaded.
      *

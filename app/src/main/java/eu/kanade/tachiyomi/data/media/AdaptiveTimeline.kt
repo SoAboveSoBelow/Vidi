@@ -91,6 +91,8 @@ class AdaptiveTimeline(
         // AM (MANUAL_QUALITY_PINS): and not while the viewer has picked one.
         isEnabled = { playerPreferences.videoQuality.get() == VideoQuality.ADAPTIVE && !_pinned.value },
         apply = { candidate, lead -> switchTo(candidate.payload, lead) },
+        // AM (USABLE_QUALITY)
+        ceilingHeight = { PlayableRenditions.ceilingHeight(renditions) },
     )
 
     val isActive: Boolean get() = tail.isActive
@@ -98,6 +100,22 @@ class AdaptiveTimeline(
     /** What is playing and what it could switch to, as of [begin]. */
     private var playing: TimelineRendition? = null
     private var renditions: List<Video> = emptyList()
+
+    // AM (PLANNED_DECIMATION): the rendition behind each url the tail has put
+    // in the timeline, which are proxy registrations rather than the videos'
+    // own urls.
+    private val videoOfUrl = java.util.concurrent.ConcurrentHashMap<String, Video>()
+
+    /**
+     * The timeline's parts as the renditions that play them - start and
+     * video, ascending - or null while this is not a timeline. What
+     * DecimationPlan schedules by.
+     */
+    fun plannedParts(): List<Pair<Double, Video>>? {
+        if (!tail.isActive) return null
+        return tail.parts.mapNotNull { (from, url) -> videoOfUrl[url]?.let { from to it } }
+            .takeIf { it.isNotEmpty() }
+    }
 
     // AM (MANUAL_QUALITY_PINS) -->
     /**
@@ -206,6 +224,9 @@ class AdaptiveTimeline(
         val heights = renditions
             .filterIndexed { index, _ -> index != playing.videoIndex }
             .filter { it.videoUrl.startsWith("http") }
+            // AM (PLAYABLE_ON_THIS_DEVICE): nothing this device cannot play is
+            // somewhere the timeline may go, so the decoder is not sized for it.
+            .filterNot { PlayableRenditions.isUnplayable(it) }
             .mapNotNull { RenditionTimeline.heightOf(it.videoTitle, it.resolution) }
         if (heights.isEmpty()) {
             logcat(LogPriority.INFO) {
@@ -247,6 +268,8 @@ class AdaptiveTimeline(
         }
 
         tail.begin(videoUrl)
+        videoOfUrl.clear()
+        videoOfUrl[videoUrl] = playing.video
         this.playing = playing
         this.renditions = renditions
 
@@ -358,6 +381,7 @@ class AdaptiveTimeline(
             return true
         }
         logcat(LogPriority.INFO) { "AdaptiveTimeline: switching to ${rendition.video.videoTitle}" }
+        videoOfUrl[url] = rendition.video
         return tail.replace(url, leadSeconds)
     }
 
@@ -429,6 +453,10 @@ class AdaptiveTimeline(
             }
             return
         }
+        // AM (PLAYABLE_ON_THIS_DEVICE): what its tables say, for everything
+        // else that asks. Published whatever they say: it is playing, which it
+        // only is when nothing playable was left to choose.
+        PlayableRenditions.record(playing.video.videoUrl, playingIndexed.format)
         publish(playing, playingKey)
 
         // AM (A_NO_DEPTH_GIVEN_UP_BEFORE_IT_IS_REPLACED): the handover, at the
@@ -446,11 +474,23 @@ class AdaptiveTimeline(
         for ((videoIndex, video) in renditions.withIndex()) {
             if (videoIndex == playing.videoIndex) continue
             if (!video.videoUrl.startsWith("http")) continue
+            // AM (PLAYABLE_ON_THIS_DEVICE): not worth a fetch when the label
+            // already says this device cannot play it.
+            if (PlayableRenditions.isUnplayable(video)) continue
             if (!tail.isActive) return
             val rendition = TimelineRendition(video, playing.hosterIndex, videoIndex)
             val url = register(rendition, true) ?: continue
             val contentKey = MediaProxyServer.contentKeyOf(url) ?: continue
-            Mp4Index.index(url = url, client = client, contentKey = contentKey) ?: continue
+            val index = Mp4Index.index(url = url, client = client, contentKey = contentKey) ?: continue
+            // AM (PLAYABLE_ON_THIS_DEVICE): and not a candidate when its tables
+            // say so - adaptive never goes where this device cannot follow.
+            PlayableRenditions.record(video.videoUrl, index.format)
+            if (PlayableRenditions.isUnplayable(video)) {
+                logcat(LogPriority.INFO) {
+                    "AdaptiveQuality: ${video.videoTitle} left out, ${index.format} is beyond this device's decoders"
+                }
+                continue
+            }
             publish(rendition, contentKey)
         }
         indexDone = true

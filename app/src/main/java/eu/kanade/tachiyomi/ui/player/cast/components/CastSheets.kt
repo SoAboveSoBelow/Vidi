@@ -67,6 +67,8 @@ fun CastSheets(
                 displayHosters = displayHosters,
                 onDismissRequest = onDismissRequest,
                 dismissSheet = dismissSheet,
+                // AM (PLAYABLE_ON_THIS_DEVICE): the cast device plays it, not this one.
+                hideUnplayable = false,
             )
         }
         CastSheet.Audio -> {

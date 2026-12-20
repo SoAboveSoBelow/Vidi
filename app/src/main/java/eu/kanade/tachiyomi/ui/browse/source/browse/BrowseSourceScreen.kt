@@ -57,6 +57,8 @@ import eu.kanade.presentation.category.components.ChangeCategoryDialog
 import eu.kanade.presentation.queue.AddToQueueDialog
 import eu.kanade.presentation.util.AssistContentScreen
 import eu.kanade.presentation.util.Screen
+// AM (SCROLLER_CARD_ACTIONS_ROW)
+import eu.kanade.domain.anime.model.toSAnime
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.queue.QueueFillJob
 import eu.kanade.tachiyomi.util.system.toast
@@ -385,6 +387,19 @@ data class BrowseSourceScreen(
                 mergeChildIds = state.mergeChildIds,
                 // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
                 onEntryReached = viewModel::noteEntryReached,
+                // AM (SCROLLER_CARD_ACTIONS_ROW): the entry's page, the one the
+                // entry screen's own WebView button opens.
+                onAnimeWebViewClick = f@{ anime ->
+                    val source = viewModel.source as? AnimeHttpSource ?: return@f
+                    val url = runCatching { source.getAnimeUrl(anime.toSAnime()) }.getOrNull() ?: return@f
+                    navigator.push(
+                        WebViewScreen(
+                            url = url,
+                            initialTitle = anime.title,
+                            sourceId = source.id,
+                        ),
+                    )
+                },
             )
         }
 

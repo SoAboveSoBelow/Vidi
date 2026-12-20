@@ -7,8 +7,10 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
+import eu.kanade.tachiyomi.data.media.PlayableRenditions
 import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
+import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.player.components.HosterState
 import eu.kanade.tachiyomi.ui.player.components.getChangedAt
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,9 @@ class HosterLoader(
     // AM (ADAPTIVE_QUALITY): the quality preference is read here because this
     // is the one selection every surface goes through - see selectBestVideo.
     private val playerPreferences: PlayerPreferences,
+    // AM (PLAYABLE_ON_THIS_DEVICE): the client a rendition's tables are read
+    // with when its source has none of its own.
+    private val networkHelper: NetworkHelper,
 ) {
     /**
      * Check for the best video from the current hosterState.
@@ -50,21 +55,40 @@ class HosterLoader(
      * take is the flag's, including the right to cut the walk short. Which
      * rendition of it to play is the preference's, always.
      *
+     * AM (PLAYABLE_ON_THIS_DEVICE): every rendition this device is known not
+     * to be able to play is left out, so Adaptive's "best there is" is the best
+     * this device can show - for a download as much as for playback, since
+     * what is downloaded here is watched here. Unless that leaves nothing:
+     * then the renditions there are stay in, the lesser wrong being to have
+     * what there is.
+     *
      * @return the indices of the hoster & video
      */
     fun selectBestVideo(hosterState: List<HosterState>): Pair<Int, Int> {
         val availableHosters = hosterState.withIndex()
             .filter { (_, state) -> state is HosterState.Ready }
 
-        // Check for first preferred
-        val isPreferred: (Pair<Video, Video.State>) -> Boolean = { (v, s) ->
-            v.preferred && (s == Video.State.READY || s == Video.State.QUEUE)
-        }
         // Declared here rather than beside its own tier: the preferred-hoster
         // branch needs it too, to find the rendition closest to the preference
         // among everything that hoster offers and not just among flagged ones.
-        val firstValid: (Pair<Video, Video.State>) -> Boolean = { (v, s) ->
+        val anyValid: (Pair<Video, Video.State>) -> Boolean = { (v, s) ->
             (v.videoUrl.isNotEmpty() && s == Video.State.READY) || s == Video.State.QUEUE
+        }
+        // AM (PLAYABLE_ON_THIS_DEVICE) -->
+        val excludeUnplayable = availableHosters.any { (_, state) ->
+            val hoster = state as HosterState.Ready
+            (hoster.videoList zip hoster.videoState).any { anyValid(it) && !PlayableRenditions.isUnplayable(it.first) }
+        }
+        val firstValid: (Pair<Video, Video.State>) -> Boolean = {
+            anyValid(it) && !(excludeUnplayable && PlayableRenditions.isUnplayable(it.first))
+        }
+        // <-- AM (PLAYABLE_ON_THIS_DEVICE)
+
+        // Check for first preferred
+        val isPreferred: (Pair<Video, Video.State>) -> Boolean = { (v, s) ->
+            v.preferred && (s == Video.State.READY || s == Video.State.QUEUE) &&
+                // AM (PLAYABLE_ON_THIS_DEVICE)
+                !(excludeUnplayable && PlayableRenditions.isUnplayable(v))
         }
         val prefHosterIdx = availableHosters.indexOfFirst {
             (it.value as HosterState.Ready).let { hoster ->
@@ -184,10 +208,18 @@ class HosterLoader(
         requestedQuality: String? = null,
         usable: (Int) -> Boolean = { true },
     ): RenditionPick? {
-        val candidates = videos.indices.filter(usable)
-        if (candidates.isEmpty()) return null
+        val usableIndices = videos.indices.filter(usable)
+        if (usableIndices.isEmpty()) return null
+        // AM (PLAYABLE_ON_THIS_DEVICE): see selectBestVideo - the renditions
+        // this device can play, unless there are none.
+        val candidates = usableIndices.filterNot { PlayableRenditions.isUnplayable(videos[it]) }
+            .ifEmpty { usableIndices }
 
-        val target = requestedQuality?.let { RenditionTimeline.heightOf(it, null) } ?: qualityTarget()
+        val asked = requestedQuality?.let { RenditionTimeline.heightOf(it, null) } ?: qualityTarget()
+        // AM (USABLE_QUALITY): nobody asked for a height, so aim at the
+        // tallest rendition worth choosing on this device - see
+        // PlayableRenditions.ceilingHeight.
+        val target = asked ?: PlayableRenditions.ceilingHeight(candidates.map { videos[it] })
 
         if (requestedQuality != null) {
             candidates.firstOrNull { videos[it].videoTitle == requestedQuality }
@@ -207,7 +239,7 @@ class HosterLoader(
         // what pickForTarget returns whenever a source has it, so this is a
         // reading of the answer rather than a second search for it.
         val chosenHeight = RenditionTimeline.heightOf(videos[chosen].videoTitle, videos[chosen].resolution)
-        return RenditionPick(index = chosen, exact = target != null && chosenHeight == target)
+        return RenditionPick(index = chosen, exact = asked != null && chosenHeight == asked)
     }
 
     /**
@@ -299,9 +331,15 @@ class HosterLoader(
                                 // this path is about - so an unresolved
                                 // rendition counts as usable.
                                 usable = { (v, st) ->
-                                    (v.videoUrl.isNotEmpty() && st == Video.State.READY) ||
-                                        st == Video.State.QUEUE ||
-                                        !v.initialized
+                                    (
+                                        (v.videoUrl.isNotEmpty() && st == Video.State.READY) ||
+                                            st == Video.State.QUEUE ||
+                                            !v.initialized
+                                        ) &&
+                                        // AM (PLAYABLE_ON_THIS_DEVICE): by its
+                                        // label, the one thing known before
+                                        // it is resolved.
+                                        !PlayableRenditions.isUnplayable(v)
                                 },
                             )
                             val prefIndex = if (flagged == -1) -1 else wanted ?: flagged
@@ -316,6 +354,23 @@ class HosterLoader(
                                     )
 
                                 val resolvedVideo = getResolvedVideo(source, video)
+                                // AM (PLAYABLE_ON_THIS_DEVICE) -->
+                                // Resolved but not playable here: kept, as the
+                                // resolved rendition it is, and left to the walk
+                                // below - which leaves it out, or plays it when
+                                // nothing else can be.
+                                if (resolvedVideo?.videoUrl?.isNotEmpty() == true &&
+                                    !playableHere(source, resolvedVideo)
+                                ) {
+                                    hosterStates[hosterIdx] =
+                                        (hosterStates[hosterIdx] as HosterState.Ready).getChangedAt(
+                                            prefIndex,
+                                            resolvedVideo,
+                                            Video.State.READY,
+                                        )
+                                    return@async
+                                }
+                                // <-- AM (PLAYABLE_ON_THIS_DEVICE)
                                 if (resolvedVideo?.videoUrl?.isNotEmpty() == true) {
                                     // AM (SCROLLER_QUALITY): the rendition this
                                     // walk settled on, marked resolved before it
@@ -367,6 +422,20 @@ class HosterLoader(
                                 resolvedVideo,
                                 Video.State.READY,
                             )
+                        // AM (PLAYABLE_ON_THIS_DEVICE) -->
+                        // Its tables say this device cannot play it: asked
+                        // again, the selection now knows that and leaves it
+                        // out - unless nothing else is left, when it comes
+                        // back as the answer and is played.
+                        if (!playableHere(source, resolvedVideo)) {
+                            val next = selectBestVideo(hosterStates)
+                            if (next != hosterIdx to videoIdx) {
+                                hosterIdx = next.first
+                                videoIdx = next.second
+                                continue
+                            }
+                        }
+                        // <-- AM (PLAYABLE_ON_THIS_DEVICE)
                         coroutineContext.cancelChildren()
                         // AM (SCROLLER_QUALITY)
                         return@withContext Selection(
@@ -431,6 +500,21 @@ class HosterLoader(
         return resolved
     }
     // <-- AM (ONE_QUALITY_RESOLUTION)
+
+    // AM (PLAYABLE_ON_THIS_DEVICE) -->
+    /**
+     * Whether this device can play [video], which has been resolved - reading
+     * its tables only where its label cannot say. See PlayableRenditions.probe.
+     */
+    suspend fun playableHere(source: AnimeSource?, video: Video): Boolean = withContext(Dispatchers.IO) {
+        val httpSource = source as? AnimeHttpSource
+        PlayableRenditions.probe(
+            video = video,
+            headers = video.headers ?: httpSource?.headers,
+            client = httpSource?.client ?: networkHelper.client,
+        )
+    }
+    // <-- AM (PLAYABLE_ON_THIS_DEVICE)
 
     suspend fun getResolvedVideo(source: AnimeSource?, video: Video): Video? {
         val resolvedVideo = if (source is AnimeHttpSource && !video.initialized) {

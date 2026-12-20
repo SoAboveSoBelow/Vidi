@@ -370,6 +370,28 @@ class EpisodeOptionsDialogViewModel(
             hosterIndex,
             selectedHosterState.getChangedAt(videoIndex, resolvedVideo, Video.State.READY),
         )
+
+        // AM (PLAYABLE_ON_THIS_DEVICE) -->
+        // The player's rule, for the same reason: what is downloaded here is
+        // watched here. Kept in the list resolved, so the sheet and the
+        // selection know it from here on, and the selection is asked again -
+        // it leaves this one out, or answers with it when nothing else is left.
+        if (!hosterLoader.playableHere(source, resolvedVideo)) {
+            val hosterStateList = hosterState.value?.getOrNull()
+            if (hosterStateList != null) {
+                val next = hosterLoader.selectBestVideo(hosterStateList)
+                if (next.first != -1 && next != hosterIndex to videoIndex) {
+                    if (currentVideo.value != null && next == oldSelectedIndex) {
+                        _selectedHosterVideoIndex.update { _ -> oldSelectedIndex }
+                        return false
+                    }
+                    val nextVideo = (hosterStateList[next.first] as HosterState.Ready).videoList[next.second]
+                    return loadVideo(source, nextVideo, next.first, next.second)
+                }
+            }
+        }
+        // <-- AM (PLAYABLE_ON_THIS_DEVICE)
+
         _currentVideo.update { _ -> resolvedVideo }
 
         return true

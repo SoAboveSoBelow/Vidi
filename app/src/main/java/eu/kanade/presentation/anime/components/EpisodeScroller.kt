@@ -324,6 +324,27 @@ fun EpisodeScrollerActiveCardEffect(
             }
     }
 
+    // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES) -->
+    // The window decides which cards hold an instance, not which of them the
+    // grid has composed - see BrowseSourceScroller, whose rotation case this
+    // feed has the same way.
+    val windowPlayback = state.playback
+    val centre = state.windowCentreIndex(items)
+    val windowIds = if (windowPlayback != null && centre >= 0) {
+        (centre - WINDOW_BEHIND..centre + WINDOW_AHEAD)
+            .mapNotNull { items.getOrNull(it)?.episode?.id }
+            .toSet()
+    } else {
+        emptySet()
+    }
+    LaunchedEffect(windowPlayback, windowIds) {
+        windowPlayback?.keepOnly(windowIds)
+    }
+    DisposableEffect(windowPlayback) {
+        onDispose { windowPlayback?.keepOnly(emptySet()) }
+    }
+    // <-- AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES)
+
     // Geometry well ahead of the viewport, for the reason the browse feed runs
     // the same pass: the grid composes only what is about to be visible, so a
     // card measured on composition is a card that resizes under the user.
@@ -435,6 +456,9 @@ fun LazyGridScope.episodeScrollerItems(
     onDownloadEpisode: ((List<EpisodeList.Item>, EpisodeDownloadAction) -> Unit)?,
     onEpisodeRenameRequest: (EpisodeList.Item) -> Unit,
     onSubmitEpisodeSearch: () -> Unit,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): the entry screen's own WebView action,
+    // or null where it has none.
+    onWebViewClick: (() -> Unit)?,
     isDialogOpen: Boolean,
     /**
      * The horizontal content padding the hosting grid applies to every item,
@@ -453,9 +477,10 @@ fun LazyGridScope.episodeScrollerItems(
         val card = remember(item) { state.cardRef(item) }
         val source = remember(card) { state.sourceFor(card) }
 
-        // A card holds a player only while it is near the one being looked at,
-        // and owns that lifetime itself - see BrowseSourceScroller for why the
-        // card rather than the feed decides it.
+        // A card holds a player only while it is near the one being looked at.
+        // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES): the card asks for one while it
+        // is drawn inside the window; giving it back is the window's alone -
+        // see EpisodeScrollerActiveCardEffect, and BrowseSourceScroller for why.
         val activeIndex = state.windowCentreIndex(items)
         val distance = index - activeIndex
         val shouldLoad = activeIndex >= 0 && distance in -WINDOW_BEHIND..WINDOW_AHEAD
@@ -470,14 +495,7 @@ fun LazyGridScope.episodeScrollerItems(
                 playback.prepareGeometry(card, source)
             }
             LaunchedEffect(playback, card.id, shouldLoad, hasPlayer, tier, state.speed.isFast) {
-                when {
-                    !shouldLoad -> playback.release(card.id)
-                    state.speed.isFast -> Unit
-                    else -> playback.acquire(card, source, tier)
-                }
-            }
-            DisposableEffect(playback, card.id) {
-                onDispose { playback.release(card.id) }
+                if (shouldLoad && !state.speed.isFast) playback.acquire(card, source, tier)
             }
         }
 
@@ -496,6 +514,8 @@ fun LazyGridScope.episodeScrollerItems(
             onDownloadEpisode = onDownloadEpisode,
             onEpisodeRenameRequest = onEpisodeRenameRequest,
             horizontalInset = horizontalInset,
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onWebViewClick = onWebViewClick,
         )
     }
 }
@@ -530,6 +550,8 @@ private fun EpisodeScrollerCard(
     onDownloadEpisode: ((List<EpisodeList.Item>, EpisodeDownloadAction) -> Unit)?,
     onEpisodeRenameRequest: (EpisodeList.Item) -> Unit,
     horizontalInset: Dp,
+    // AM (SCROLLER_CARD_ACTIONS_ROW)
+    onWebViewClick: (() -> Unit)?,
 ) {
     val haptic = LocalHapticFeedback.current
     val title = if (anime.displayMode == Anime.EPISODE_DISPLAY_NUMBER) {
@@ -567,6 +589,13 @@ private fun EpisodeScrollerCard(
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
+            // AM (SCROLLER_CARD_ACTIONS_ROW): the download indicator moved to
+            // the card's action row - see downloadButton below - so it is in
+            // the same place on every scroller card, listing or episode.
+        },
+        // AM (SCROLLER_CARD_ACTIONS_ROW) -->
+        onWebViewClick = onWebViewClick,
+        downloadButton = {
             EpisodeDownloadIndicator(
                 // AM (TRASH): live for a local entry too - see the episode
                 // list's own indicator.
@@ -575,7 +604,7 @@ private fun EpisodeScrollerCard(
                 downloadProgressProvider = { item.downloadProgress },
                 onClick = { onDownloadEpisode?.invoke(listOf(item), it) },
                 // AM (FILE_SIZE): the indicator draws a size line only when it
-                // is given one, and the card header has no room for it.
+                // is given one, and the action row has no room for it.
                 fileSize = null,
                 // AM (TRASH): the card's copy can be in the trash as much as
                 // the list row's, and the same indicator says so.
@@ -584,6 +613,7 @@ private fun EpisodeScrollerCard(
                 canRedownload = !card.anime.isLocal(),
             )
         },
+        // <-- AM (SCROLLER_CARD_ACTIONS_ROW)
         modifier = Modifier
             // The grid's own item inset undone, and the gap the feed puts
             // between its cards put back: the grid stacks items flush.

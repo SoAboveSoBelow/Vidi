@@ -113,7 +113,8 @@ fun ScrollerCard(
     /**
      * Buttons for the header's action end, beside the favourite button. What
      * belongs there is the feed's business: a listing card has nothing to add,
-     * an episode card its rename and download actions.
+     * an episode card its bookmark mark. AM (SCROLLER_CARD_ACTIONS_ROW): its
+     * download moved to the action row, beside a listing card's own.
      */
     headerActions: @Composable () -> Unit = {},
     /**
@@ -131,6 +132,16 @@ fun ScrollerCard(
     contentDescription: String? = title ?: anime.title,
     modifier: Modifier = Modifier,
     // <-- AM (ENTRY_SCROLLER)
+    // AM (SCROLLER_CARD_ACTIONS_ROW) -->
+    /** Opens this card's page in WebView. Null leaves the button out. */
+    onWebViewClick: (() -> Unit)? = null,
+    /**
+     * This card's download button. What a download IS is the feed's business -
+     * an episode row in an entry's feed, the episode a listing card plays in
+     * a source's - so the feed draws it and the row only places it.
+     */
+    downloadButton: (@Composable () -> Unit)? = null,
+    // <-- AM (SCROLLER_CARD_ACTIONS_ROW)
 ) {
     // AM (ENTRY_SCROLLER): [modifier] outside fillMaxWidth, so a host that has
     // to widen the card past its own item width can.
@@ -177,6 +188,9 @@ fun ScrollerCard(
             // AM (BROWSE_SCROLLER_CARD_ACTIONS)
             onTagSearch = onTagSearch,
             onTagGlobalSearch = onTagGlobalSearch,
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onWebViewClick = onWebViewClick,
+            downloadButton = downloadButton,
         )
     }
 }
@@ -324,6 +338,9 @@ private fun ScrollerCardFooter(
     // AM (BROWSE_SCROLLER_CARD_ACTIONS)
     onTagSearch: ((String) -> Unit)?,
     onTagGlobalSearch: ((String) -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW)
+    onWebViewClick: (() -> Unit)?,
+    downloadButton: (@Composable () -> Unit)?,
 ) {
     val actions = remember(anime.memo) { ScrollerFeedAction.from(anime) }
     val like = actions.firstOrNull { it.icon == "favorite" }
@@ -383,25 +400,36 @@ private fun ScrollerCardFooter(
         }
         // <-- AM (BROWSE_SCROLLER_CARD_ACTIONS)
 
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(ScrollerTagsRowHeight)
-                .padding(horizontal = ScrollerCardPadding),
-        ) {
-            Box {
-                if (like != null && feedActionSource != null) {
-                    ScrollerFeedActionButton(anime, like, feedActionSource)
-                }
-            }
-            Box {
-                if (bookmark != null && feedActionSource != null) {
-                    ScrollerFeedActionButton(anime, bookmark, feedActionSource)
-                }
+        // AM (SCROLLER_CARD_ACTIONS_ROW) -->
+        // The source's buttons and the app's through one row, so one layout
+        // places all of them and decides what happens when they do not fit -
+        // see ScrollerCardActionRow. The source's keep the edges they have
+        // always had, the like at the left and the bookmark at the right, and
+        // the app's sit inside them: WebView beside the like, download beside
+        // the bookmark.
+        val sourceAction = { action: ScrollerFeedAction?, source: JsProjectSource? ->
+            if (action != null && source != null) {
+                ScrollerCardAction(key = "feed-${action.id}") { ScrollerFeedActionButton(anime, action, source) }
+            } else {
+                null
             }
         }
+        ScrollerCardActionRow(
+            start = listOfNotNull(
+                sourceAction(like, feedActionSource),
+                onWebViewClick?.let { onClick ->
+                    ScrollerCardAction(key = "webview") { ScrollerWebViewButton(onClick) }
+                },
+            ),
+            end = listOfNotNull(
+                sourceAction(bookmark, feedActionSource),
+                downloadButton?.let { button -> ScrollerCardAction(key = "download", content = button) },
+            ),
+            modifier = Modifier
+                .height(ScrollerTagsRowHeight)
+                .padding(horizontal = ScrollerCardPadding),
+        )
+        // <-- AM (SCROLLER_CARD_ACTIONS_ROW)
     }
 }
 

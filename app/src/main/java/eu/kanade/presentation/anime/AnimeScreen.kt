@@ -1163,6 +1163,8 @@ private fun AnimeScreenSmallImpl(
                                     onSubmitEpisodeSearch = {
                                         PlaylistSearchScope.submit(state.anime.id, episodeSearchQuery)
                                     },
+                                    // AM (SCROLLER_CARD_ACTIONS_ROW)
+                                    onWebViewClick = onWebViewClicked,
                                     isDialogOpen = state.dialog != null,
                                     horizontalInset = GRID_PADDING,
                                 )
@@ -1879,6 +1881,8 @@ fun AnimeScreenLargeImpl(
                                             onSubmitEpisodeSearch = {
                                                 PlaylistSearchScope.submit(state.anime.id, episodeSearchQuery)
                                             },
+                                            // AM (SCROLLER_CARD_ACTIONS_ROW)
+                                            onWebViewClick = onWebViewClicked,
                                             isDialogOpen = state.dialog != null,
                                             horizontalInset = GRID_PADDING,
                                         )

@@ -36,6 +36,8 @@ fun BrowseSourceList(
     selection: Set<Long> = emptySet(),
     // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
     onEntryReached: (Long) -> Unit = {},
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+    onEndReachedChange: (Boolean) -> Unit = {},
 ) {
     // AY -->
     val sourceListState = rememberLazyListState()
@@ -58,6 +60,11 @@ fun BrowseSourceList(
         scrollToItem = { index -> sourceListState.scrollToItem(index) },
     )
     // <-- AM (A_THE_FEED_KEEPS_ITS_PLACE)
+    // AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)
+    ListingEndEffect(
+        canScrollForward = { sourceListState.canScrollForward },
+        onEndReachedChange = onEndReachedChange,
+    )
     BoxWithConstraints {
         val density = LocalDensity.current
         val containerHeightPx = with(density) { this@BoxWithConstraints.maxHeight.roundToPx() }

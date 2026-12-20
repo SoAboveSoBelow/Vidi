@@ -61,6 +61,19 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+// AM (SCROLLER_CARD_DOWNLOAD) -->
+import eu.kanade.presentation.anime.components.EpisodeDownloadAction
+import eu.kanade.tachiyomi.data.download.model.Download
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import tachiyomi.source.local.isLocal
+// <-- AM (SCROLLER_CARD_DOWNLOAD)
 // AM (MANUAL_QUALITY_PINS)
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -311,6 +324,8 @@ class ScrollerPlaybackState internal constructor(
         // AM (BROWSE_SCROLLER_CONTROLS): the controls belong to the card they
         // were opened on, and that card is no longer the one being looked at.
         if (controlsForAnimeId != animeId) hideControls()
+        // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): so does a sheet.
+        if (openSheet?.first != animeId) closeSheet()
         applyPlayState()
     }
 
@@ -575,7 +590,14 @@ class ScrollerPlaybackState internal constructor(
             return
         }
 
-        val playable = resolver.resolve(card, source) as? ClipVideoResolver.Result.Playable
+        // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK): with the card's episode row,
+        // so a downloaded one plays from disk - a listing card's is the entry's
+        // stored one, which the resolver cannot read itself.
+        val playable = resolver.resolve(
+            card = card,
+            source = source,
+            storedEpisode = card.episode ?: storedEpisode(card.anime.id),
+        ) as? ClipVideoResolver.Result.Playable
             ?: return
 
         // The card may have been disposed while that resolved, in which case
@@ -840,17 +862,9 @@ class ScrollerPlaybackState internal constructor(
         val (card, source) = watchedCards[cardId] ?: return
         val anime = card.anime
         sessionKeyJobs[cardId] = scope.launch {
-            // AM (ENTRY_SCROLLER): an entry card's episode is the row the
-            // screen is already showing - nothing to look up or fetch.
-            // AM (A_KNOWN_EPISODE_NEEDS_NO_REQUEST)
-            val episode = card.episode ?: storedEpisode(anime.id) ?: run {
-                updateAnimeFromRemote.awaitEpisodesUpdate(
-                    source = source,
-                    anime = anime,
-                    fetchEpisodes = true,
-                )
-                storedEpisode(anime.id)
-            } ?: return@launch
+            // AM (SCROLLER_CARD_DOWNLOAD): the lookup is episodeFor's now,
+            // shared with the card's download button.
+            val episode = episodeFor(card, source) ?: return@launch
             resolvedCards += cardId
             val key = SessionKey.Library(animeId = anime.id, episodeId = episode.id)
             // The instance may have been reassigned while the lookup above
@@ -862,6 +876,125 @@ class ScrollerPlaybackState internal constructor(
             if (mayPersist(episode)) progressStoreFor(cardId, key, episode)
         }
     }
+
+    // AM (SCROLLER_CARD_DOWNLOAD) -->
+    /**
+     * The episode [card] plays, fetched from the source and written where it
+     * is not in the database yet.
+     *
+     * One lookup for everything that needs a card's episode row: its session
+     * key once watched, and its download button. A browse result has no rows
+     * until something asks, and the rows this writes are the ones a download
+     * then queues.
+     */
+    private suspend fun episodeFor(card: ScrollerCardRef, source: AnimeSource): Episode? {
+        // AM (ENTRY_SCROLLER): an entry card's episode is the row the screen
+        // is already showing - nothing to look up or fetch.
+        // AM (A_KNOWN_EPISODE_NEEDS_NO_REQUEST)
+        card.episode?.let { return it }
+        storedEpisode(card.anime.id)?.let { return it }
+        updateAnimeFromRemote.awaitEpisodesUpdate(
+            source = source,
+            anime = card.anime,
+            fetchEpisodes = true,
+        )
+        return storedEpisode(card.anime.id)
+    }
+
+    private val downloadManager by lazy { context.appGraph.downloadManager }
+    private val downloadCache by lazy { context.appGraph.downloadCache }
+
+    /** A listing card's download, for the indicator the entry screen's rows draw. */
+    data class CardDownload(val state: Download.State, val progress: Int) {
+        companion object {
+            val None = CardDownload(Download.State.NOT_DOWNLOADED, 0)
+        }
+    }
+
+    /**
+     * The download state of the episode a listing card plays.
+     *
+     * Read the way the entry screen reads a row's: a queued download's own
+     * status and progress while it is in the queue, the download cache once it
+     * is not. The cache's change signal is what turns a finished download or a
+     * deletion into a new answer, as it does for the entry screen. Nothing is
+     * fetched to answer this - an entry without rows has nothing downloaded.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun downloadState(anime: Anime): Flow<CardDownload> = getEpisodesByAnimeId.subscribe(anime.id)
+        .map { episodes -> episodes.minByOrNull { it.sourceOrder } }
+        .distinctUntilChanged()
+        .flatMapLatest { episode ->
+            if (episode == null) return@flatMapLatest flowOf(CardDownload.None)
+            combine(downloadManager.queueState, downloadCache.changes) { queue, _ ->
+                queue.firstOrNull { it.episode.id == episode.id }
+            }
+                .distinctUntilChanged()
+                .flatMapLatest { queued ->
+                    if (queued != null) {
+                        combine(queued.statusFlow, queued.progressFlow) { status, progress ->
+                            CardDownload(status, progress)
+                        }
+                    } else {
+                        flowOf(
+                            CardDownload(
+                                state = if (isDownloaded(anime, episode)) {
+                                    Download.State.DOWNLOADED
+                                } else {
+                                    Download.State.NOT_DOWNLOADED
+                                },
+                                progress = 0,
+                            ),
+                        )
+                    }
+                }
+        }
+        .flowOn(Dispatchers.IO)
+
+    /** The entry screen's own test - see AnimeViewModel's row states. */
+    private fun isDownloaded(anime: Anime, episode: Episode): Boolean = if (anime.isLocal()) {
+        downloadManager.isLocalEpisodeDownloaded(episode.url)
+    } else {
+        downloadManager.isEpisodeDownloaded(
+            episode.name,
+            episode.scanlator,
+            episode.url,
+            anime.ogTitle,
+            anime.source,
+        )
+    }
+
+    /**
+     * Runs the indicator's [action] on the episode a listing card plays.
+     *
+     * On the feed's scope rather than the card's: starting one can mean
+     * fetching the entry's episodes first, and a card scrolled away mid-fetch
+     * must not take the download it asked for with it. What the indicator
+     * offers here is what DownloadManager does by itself - start, start now,
+     * cancel, delete. Picking a quality and the trash are dialogs the entry
+     * screen hosts, so the button is drawn without them.
+     */
+    fun runDownloadAction(anime: Anime, source: AnimeSource, action: EpisodeDownloadAction) {
+        scope.launch {
+            val episode = episodeFor(ScrollerCardRef.ofEntry(anime), source) ?: return@launch
+            when (action) {
+                EpisodeDownloadAction.START -> {
+                    val failed = downloadManager.getQueuedDownloadOrNull(episode.id)
+                        ?.status == Download.State.ERROR
+                    downloadManager.downloadEpisodes(anime, listOf(episode))
+                    // The entry screen's retry: an errored download is still
+                    // queued, so queueing it again is not what restarts it.
+                    if (failed) downloadManager.startDownloads()
+                }
+                EpisodeDownloadAction.START_NOW -> downloadManager.startDownloadNow(episode.id)
+                EpisodeDownloadAction.CANCEL -> downloadManager.getQueuedDownloadOrNull(episode.id)
+                    ?.let { downloadManager.cancelQueuedDownloads(listOf(it)) }
+                EpisodeDownloadAction.DELETE -> downloadManager.deleteEpisodes(listOf(episode), anime, source)
+                else -> Unit
+            }
+        }
+    }
+    // <-- AM (SCROLLER_CARD_DOWNLOAD)
 
     /** In-flight key resolutions, so a tick a second does not stack them up. */
     private val sessionKeyJobs = mutableMapOf<Long, Job>()
@@ -1040,6 +1173,10 @@ class ScrollerPlaybackState internal constructor(
         poolRevision++
         if (animeId == activeAnimeId) progressJob?.cancel()
         if (animeId == controlsForAnimeId) hideControls()
+        // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): a card without an instance draws
+        // no controls to host its sheet, and one left open would come back up
+        // on its own the moment the card is given an instance again.
+        if (openSheet?.first == animeId) closeSheet()
 
         retainJobs[animeId] = scope.launch {
             delay(RETAIN_MS)
@@ -1047,6 +1184,21 @@ class ScrollerPlaybackState internal constructor(
             hardRelease(animeId)
         }
     }
+
+    // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES) -->
+    /**
+     * Releases every card holding an instance that is not in [window].
+     *
+     * The one way a card in the feed gives its instance back: the feed's
+     * window says which cards are near the one being watched, and a card
+     * leaving composition says nothing about that - see BrowseSourceScroller.
+     * [release] still refuses the expanded card, so an empty window is how a
+     * feed leaving gives back everything but what is being watched outright.
+     */
+    fun keepOnly(window: Set<Long>) {
+        pool.ids().filterNot { it in window }.forEach(::release)
+    }
+    // <-- AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES)
 
     /** The pool took a retained card's slot for someone else. */
     private fun onSlotEvicted(animeId: Long) {
@@ -1399,6 +1551,9 @@ class ScrollerPlaybackState internal constructor(
             applyPlayState()
         }
         controlsForAnimeId = null
+        // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the card's sheet was hosted by
+        // the card, which stops drawing its controls while expanded.
+        closeSheet()
         startControlsPoll(animeId)
     }
 
@@ -1422,6 +1577,8 @@ class ScrollerPlaybackState internal constructor(
         activeAnimeId = cardId
         applyPlayState()
         controlsForAnimeId = null
+        // AM (A_A_ONE_DISPATCHER_FOR_A_CARD)
+        closeSheet()
         startControlsPoll(cardId)
     }
     // <-- AM (ENTRY_SCROLLER)
@@ -1430,6 +1587,9 @@ class ScrollerPlaybackState internal constructor(
         if (fullscreenAnimeId == null) return
         fullscreenAnimeId = null
         isSeeking = false
+        // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): a sheet opened in the expanded
+        // view belongs to it, and the card underneath did not open one.
+        closeSheet()
         // AM (SHARED_PLAYER_GESTURES)
         resetExpandedViewState()
         if (controlsForAnimeId == null) stopControlsPoll()
@@ -1485,24 +1645,92 @@ class ScrollerPlaybackState internal constructor(
      * feed's business (an entry's episodes, or the cards in view). Null where
      * there is nothing to step, as on a card's own gesture.
      */
+    //
+    // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): and now everything a card's controls
+    // can do, on both surfaces. This answered five actions, and the expanded
+    // view's seeded buttons - which is every button it has, since a resolved
+    // row reaches a host as its custom button - came here for all of them: loop,
+    // rotation, quality and the overflow did nothing there. The events the
+    // controls raise for an unresolved slot are routed here as well, so the
+    // card, the expanded view and the gestures cannot answer one action three
+    // ways again.
     fun dispatchControl(cardId: Long, action: ControlAction, onStep: ((Boolean) -> Unit)? = null) {
-        val player = pool.get(cardId) ?: return
         when (ControlAction.identity(action)) {
-            ControlAction.SeekBackward -> player.seekBy(-gesturePreferences.skipLengthPreference.get())
-            ControlAction.SeekForward -> player.seekBy(gesturePreferences.skipLengthPreference.get())
-            ControlAction.PlayPause -> player.togglePaused()
+            ControlAction.SeekBackward ->
+                pool.get(cardId)?.seekBy(-gesturePreferences.skipLengthPreference.get())
+            ControlAction.SeekForward ->
+                pool.get(cardId)?.seekBy(gesturePreferences.skipLengthPreference.get())
+            // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the controls' own toggle,
+            // which also keeps their play state in step; this flipped the
+            // instance alone and left the button showing the old state.
+            ControlAction.PlayPause -> togglePlayPause(cardId)
+            // Not gated on the card holding an instance: a step is how the
+            // expanded view reaches a card that does not have one yet.
             ControlAction.PreviousEpisode -> onStep?.invoke(false)
             ControlAction.NextEpisode -> onStep?.invoke(true)
             // AM (SCROLLER_MUTE): the feed's own mute, which is audio focus for
             // this card rather than an mpv property - see toggleMuted.
             ControlAction.Mute -> toggleMuted(cardId)
-            // Custom keys, screenshots, sheets, panels, pip, casting and None:
-            // a feed instance has no session for any of them, and a screenshot
-            // of a card is not worth doing.
+            // AM (A_A_ONE_DISPATCHER_FOR_A_CARD) -->
+            ControlAction.ToggleLoop -> toggleLoop(cardId)
+            // Only the expanded view applies an orientation (its overlay), so a
+            // card in the feed has nothing to rotate.
+            ControlAction.CycleRotation -> if (cardId == fullscreenAnimeId) cycleRotation()
+            // Both sheets act on the card's instance, so a card still waiting
+            // for one - the expanded view's spinner - has nothing to show.
+            ControlAction.VideoQuality -> if (pool.get(cardId) != null) showSheet(cardId, CardSheet.Quality)
+            ControlAction.Overflow -> if (pool.get(cardId) != null) showSheet(cardId, CardSheet.More)
+            // <-- AM (A_A_ONE_DISPATCHER_FOR_A_CARD)
+            // Custom keys, screenshots, panels, pip, casting and None: a feed
+            // instance has no session for any of them, and a screenshot of a
+            // card is not worth doing.
             else -> Unit
         }
     }
     // <-- AM (ENTRY_SCROLLER)
+
+    // AM (A_A_ONE_DISPATCHER_FOR_A_CARD) -->
+    /** The sheets a card's controls open, on either surface. */
+    enum class CardSheet { Quality, More }
+
+    /**
+     * The sheet open on a card, if any.
+     *
+     * Held here rather than by whichever surface opened it: the card and the
+     * expanded view each kept their own flag, so the same action opened a
+     * different sheet depending on where it was pressed - the card's overflow
+     * opened its quality sheet - and the expanded view's was lost with its
+     * Dialog on a rotation. Either surface draws it for the card it is
+     * showing; the card stops drawing its controls while expanded, so the two
+     * never draw it at once.
+     */
+    var openSheet by mutableStateOf<Pair<Long, CardSheet>?>(null)
+        private set
+
+    fun isSheetOpen(cardId: Long, sheet: CardSheet): Boolean = openSheet == (cardId to sheet)
+
+    private fun showSheet(cardId: Long, sheet: CardSheet) {
+        openSheet = cardId to sheet
+    }
+
+    fun closeSheet() {
+        openSheet = null
+    }
+
+    /**
+     * What a card's toggle rows show, keyed the way the controls read toggles
+     * (see TopRightPlayerControls.switchChecked): by the seeded row's id.
+     *
+     * The session player learns these from its Lua, which observes mpv; a card
+     * runs no Lua, so its controls had nothing to say whether it loops or makes
+     * sound and drew both buttons in one fixed state. The feed owns both
+     * answers, so it gives them.
+     */
+    fun controlToggleStates(cardId: Long): Map<Long, Boolean> = buildMap {
+        ControlAction.nativeButtonId(ControlAction.ToggleLoop)?.let { put(it, isLooping(cardId)) }
+        ControlAction.nativeButtonId(ControlAction.Mute)?.let { put(it, isMuted) }
+    }
+    // <-- AM (A_A_ONE_DISPATCHER_FOR_A_CARD)
 
     enum class TapZone { Left, Center, Right }
 
@@ -1573,12 +1801,23 @@ class ScrollerPlaybackState internal constructor(
         orientation = RotationCycle.next(orientation)
     }
 
+    // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the instance's own flag is not
+    // snapshot state, so nothing drawing it heard a toggle. Bumped by the
+    // toggle and read alongside the pool's revision, which covers an instance
+    // changing hands.
+    private var loopRevision by mutableIntStateOf(0)
+
     /** Whether [cardId] is looping, which every card does until asked not to. */
-    fun isLooping(cardId: Long): Boolean = pool.get(cardId)?.isLooping ?: true
+    fun isLooping(cardId: Long): Boolean {
+        @Suppress("UNUSED_EXPRESSION")
+        loopRevision
+        return playerFor(cardId)?.isLooping ?: true
+    }
 
     fun toggleLoop(cardId: Long) {
         val player = pool.get(cardId) ?: return
         player.setLoopEnabled(!player.isLooping)
+        loopRevision++
     }
     // <-- AM (SCROLLER_CONTROLS_SURFACE)
 
@@ -1977,6 +2216,8 @@ fun rememberScrollerPlayback(
                     resolver = ClipVideoResolver(
                         episodeLoader = graph.episodeLoader,
                         hosterLoader = graph.hosterLoader,
+                        // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
+                        downloadManager = graph.downloadManager,
                         // AM (A_SPECULATIVE_RESOLVES_YIELD_TO_REAL_ONES)
                         requestBudget = graph.sourceRequestBudget,
                     ),

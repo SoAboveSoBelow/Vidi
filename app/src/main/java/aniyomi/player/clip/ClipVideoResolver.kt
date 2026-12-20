@@ -3,6 +3,7 @@ package aniyomi.player.clip
 import android.content.Context
 import aniyomi.ui.browse.scroller.ScrollerCardRef
 import aniyomi.ui.browse.scroller.ScrollerFeedMedia
+import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.media.MediaCache
 import eu.kanade.tachiyomi.data.media.MediaProxyServer
 import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
@@ -54,6 +55,8 @@ import tachiyomi.domain.episode.model.Episode
 class ClipVideoResolver(
     private val episodeLoader: EpisodeLoader,
     private val hosterLoader: HosterLoader,
+    // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
+    private val downloadManager: DownloadManager,
     // AM (A_SPECULATIVE_RESOLVES_YIELD_TO_REAL_ONES): null leaves every resolve
     // unmetered, which is what a caller with no budget to spend passes.
     private val requestBudget: SourceRequestBudget? = null,
@@ -140,8 +143,29 @@ class ClipVideoResolver(
     suspend fun resolve(anime: Anime, source: AnimeSource, speculative: Boolean = false): Result =
         resolve(ScrollerCardRef.ofEntry(anime), source, speculative)
 
-    suspend fun resolve(card: ScrollerCardRef, source: AnimeSource, speculative: Boolean = false): Result {
+    suspend fun resolve(
+        card: ScrollerCardRef,
+        source: AnimeSource,
+        speculative: Boolean = false,
+        // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK): the episode row this card
+        // plays, where one exists - the card's own, or for a listing card the
+        // entry's stored one, which only the caller can read.
+        storedEpisode: Episode? = card.episode,
+    ): Result {
         val anime = card.anime
+
+        // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK) -->
+        // A downloaded episode plays its files, before anything else is asked.
+        // The listing's stated urls came first, so a downloaded clip was played
+        // from the network like any other and only survived losing it while
+        // the feed's cached copy of those bytes did - the player has never
+        // done that (see PlayerViewModel.statedStreamsFor). Checked ahead of
+        // the cache too, and not cached itself: a card resolved remotely
+        // before its download finished must still find the file.
+        storedEpisode?.takeIf { episodeLoader.isDownload(it, anime) }
+            ?.let { episode -> downloadedPlayable(anime, episode, source) }
+            ?.let { return it }
+        // <-- AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
         // AM (CLIP_RESOLVE_ONLY_CACHES_SUCCESS) -->
         // Successes only. A failure used to be cached here for the life of
         // the feed, which is the whole reason a card could sit black while
@@ -241,6 +265,26 @@ class ClipVideoResolver(
         return result
     }
 
+    // AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK) -->
+    /**
+     * [episode]'s download as a playable: its video file, and its audio file
+     * where it was stored as two streams. Local files, so no http source and
+     * no proxy; one rendition, so no quality to switch.
+     */
+    private fun downloadedPlayable(anime: Anime, episode: Episode, source: AnimeSource): Result.Playable? =
+        runCatching {
+            Result.Playable(
+                url = downloadManager.buildVideo(source, anime, episode).videoUrl,
+                audioUrl = downloadManager.buildSeparateAudio(source, anime, episode),
+                httpHeaderFields = null,
+                httpSource = null,
+                headers = null,
+                cardAnimeId = anime.id,
+                cardEpisodeId = episode.id,
+            )
+        }.getOrNull()
+    // <-- AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
+
     // AM (ONE_QUALITY_RESOLUTION) -->
     /**
      * What a card knows a rendition by, for the shared link cache.
@@ -290,6 +334,9 @@ class ClipVideoResolver(
             video = video,
             sharedKey = sharedKey(playable, hosterIndex, videoIndex),
         ) ?: return null
+        // AM (PLAYABLE_ON_THIS_DEVICE): a rendition this device cannot play is
+        // one that cannot be played, which is what null already means here.
+        if (!hosterLoader.playableHere(source, resolved)) return null
         val url = resolved.videoUrl.takeIf { it != "null" } ?: return null
         val httpSource = playable.httpSource
         return playable.copy(
