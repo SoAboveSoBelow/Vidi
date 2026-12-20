@@ -397,7 +397,7 @@ private fun ScrollerMoreSheet(
                 decoder = playback.decoderFor(animeId)
             },
             remainingTime = 0,
-            onStatisticsPageChange = { playback.applyStatisticsPage(animeId, statisticsPage, it) },
+            onStatisticsPageChange = { playback.applyStatisticsPage(it) },
             onAudioChannelsChange = { playback.applyAudioChannels(animeId, it) },
             onDismissRequest = onDismiss,
         )

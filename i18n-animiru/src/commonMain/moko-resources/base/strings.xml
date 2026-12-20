@@ -418,6 +418,9 @@
     <string name="tab_download_hold">On hold</string>
     <string name="action_download_all_for_series">Download all for series</string>
     <string name="action_remove_from_hold">Remove from hold</string>
+    <string name="action_move_to_hold">Move to hold</string>
+    <string name="action_move_all_for_series_to_hold">Move all for series to hold</string>
+    <string name="action_move_all_to_hold">Move all to hold</string>
     <string name="action_remove_all_for_series_from_hold">Remove all for series from hold</string>
     <string name="information_no_held_downloads">Nothing on hold</string>
 

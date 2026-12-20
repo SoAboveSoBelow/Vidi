@@ -27,22 +27,13 @@ object MoreSheetSettings {
     /**
      * The statistics overlay's page.
      *
-     * Toggling the overlay and choosing a page are separate bindings in mpv's
-     * stats script, so moving between off and any page has to toggle, and
-     * landing on a page has to select it. Doing one without the other leaves the
-     * overlay showing the previous page or showing nothing on a page that is
-     * meant to be visible.
+     * AM (ONE_STATS_PAGE): the preference alone. Every mpv instance follows it
+     * and toggles against what it is itself showing (MPVPlayer.statisticsPage),
+     * so the overlay is the same on the player and on every card in a feed.
+     * This used to send the toggle to one instance, judged by the preference's
+     * previous value - which other instances did not necessarily share.
      */
-    fun applyStatisticsPage(
-        command: (Array<String>) -> Unit,
-        preferences: AdvancedPlayerPreferences,
-        current: Int,
-        page: Int,
-    ) {
-        if ((page == 0) xor (current == 0)) {
-            command(arrayOf("script-binding", "stats/display-stats-toggle"))
-        }
-        if (page != 0) command(arrayOf("script-binding", "stats/display-page-$page"))
+    fun applyStatisticsPage(preferences: AdvancedPlayerPreferences, page: Int) {
         preferences.playerStatisticsPage.set(page)
     }
 

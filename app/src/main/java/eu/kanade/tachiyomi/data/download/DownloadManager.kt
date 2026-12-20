@@ -117,21 +117,25 @@ class DownloadManager(
 
     /**
      * Empties the download queue.
+     *
+     * AM (PLANNED_DOWNLOADS): a plain cancel - nothing is held. Parking the queue
+     * is [holdQueue], a separate action.
      */
     fun clearQueue() {
-        // AM (PLANNED_DOWNLOADS): emptying the queue holds its contents for the same
-        // reason cancelling one does - the action stops work, it does not mean you
-        // stopped wanting the episodes. Captured before the queue is cleared.
-        val queued = downloader.queueState.value
-        if (queued.isNotEmpty()) {
-            val held = queued.map { it.anime.id to it.episode.id }
-            launchIO {
-                plannedDownloadRepository.addAll(held, PlannedDownloadOrigin.Held)
-            }
-        }
         downloader.clearQueue()
         downloader.stop()
     }
+
+    // AM (PLANNED_DOWNLOADS) -->
+    /**
+     * Moves the whole queue to the hold list and stops: the work stops, the intent
+     * to download stays. Captured before the queue is cleared.
+     */
+    fun holdQueue() {
+        hold(downloader.queueState.value)
+        clearQueue()
+    }
+    // <-- AM (PLANNED_DOWNLOADS)
 
     /**
      * Returns the download from queue if the episode is queued for download
@@ -469,29 +473,36 @@ class DownloadManager(
 
     // AM (PLANNED_DOWNLOADS) -->
     /**
-     * Takes [downloads] out of the queue and holds them instead of discarding them.
+     * Takes [downloads] out of the queue - a plain cancel, nothing is kept.
      *
-     * Cancelling is the ordinary way to stop a download, and losing the intent with
-     * it is what made the queue unable to park anything - pausing is global, so the
-     * only way to stop one episode was to forget you wanted it. Holding keeps the
-     * intent while the rest of the queue carries on; removing it from the hold list
-     * is the separate, deliberate step.
-     *
-     * Hooked here rather than in [removeFromDownloadQueue], which [deleteEpisodes]
-     * also calls - deleting downloaded files must not create intent to download them
-     * again.
+     * This used to hold them as well, which made every cancel in the app (the
+     * queue's, an episode row's indicator, the player's, a feed card's) quietly
+     * add to the hold list. Holding is [holdQueuedDownloads], asked for by name.
      */
     fun cancelQueuedDownloads(downloads: List<Download>) {
-        holdAndRemoveFromQueue(downloads)
+        removeFromDownloadQueue(downloads.map { it.episode })
     }
 
-    private fun holdAndRemoveFromQueue(downloads: List<Download>) {
+    /**
+     * Takes [downloads] out of the queue and holds them: the rest of the queue
+     * carries on, and the intent to download these stays on the hold list until
+     * they are queued again or removed from it.
+     *
+     * Not [removeFromDownloadQueue] itself, which [deleteEpisodes] also calls -
+     * deleting downloaded files must not create intent to download them again.
+     */
+    fun holdQueuedDownloads(downloads: List<Download>) {
+        if (downloads.isEmpty()) return
+        hold(downloads)
+        removeFromDownloadQueue(downloads.map { it.episode })
+    }
+
+    private fun hold(downloads: List<Download>) {
         if (downloads.isEmpty()) return
         val held = downloads.map { it.anime.id to it.episode.id }
         launchIO {
             plannedDownloadRepository.addAll(held, PlannedDownloadOrigin.Held)
         }
-        removeFromDownloadQueue(downloads.map { it.episode })
     }
     // <-- AM (PLANNED_DOWNLOADS)
 

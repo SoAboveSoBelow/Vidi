@@ -217,6 +217,11 @@ object DownloadQueueScreen : Screen() {
                                         title = stringResource(MR.strings.action_cancel_all),
                                         onClick = { viewModel.clearQueue() },
                                     ),
+                                    // AM (PLANNED_DOWNLOADS)
+                                    AppBar.OverflowAction(
+                                        title = stringResource(AMMR.strings.action_move_all_to_hold),
+                                        onClick = { viewModel.holdQueue() },
+                                    ),
                                 ),
                             )
                         }
@@ -335,6 +340,9 @@ object DownloadQueueScreen : Screen() {
                                 onMoveSeriesToBottom = { viewModel.moveSeriesToBottom(it.animeId) },
                                 onCancel = { viewModel.cancel(it.episodeId) },
                                 onCancelSeries = { viewModel.cancelSeries(it.animeId) },
+                                // AM (PLANNED_DOWNLOADS)
+                                onHold = { viewModel.hold(it.episodeId) },
+                                onHoldSeries = { viewModel.holdSeries(it.animeId) },
                                 onOpenEntry = { navigator.push(AnimeScreen(it.animeId)) },
                                 // AM (QUEUE_ROW_ACTIONS)
                                 onRetry = { viewModel.retry(it.episodeId) },

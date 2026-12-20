@@ -51,6 +51,7 @@ import aniyomi.ui.browse.scroller.rememberScrollerPlayback
 import eu.kanade.presentation.anime.AnimeScreenItem
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.ui.anime.EpisodeList
 // AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
 import eu.kanade.tachiyomi.ui.player.components.SystemAwakeOverlay
@@ -456,9 +457,10 @@ fun LazyGridScope.episodeScrollerItems(
     onDownloadEpisode: ((List<EpisodeList.Item>, EpisodeDownloadAction) -> Unit)?,
     onEpisodeRenameRequest: (EpisodeList.Item) -> Unit,
     onSubmitEpisodeSearch: () -> Unit,
-    // AM (SCROLLER_CARD_ACTIONS_ROW): the entry screen's own WebView action,
-    // or null where it has none.
-    onWebViewClick: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): opens a merge child's page in WebView,
+    // asked per card with that card's own entry and source. A card of the
+    // screen's own entry draws no button: the toolbar already opens that page.
+    onWebViewClick: ((Anime, AnimeSource) -> Unit)?,
     isDialogOpen: Boolean,
     /**
      * The horizontal content padding the hosting grid applies to every item,
@@ -514,8 +516,12 @@ fun LazyGridScope.episodeScrollerItems(
             onDownloadEpisode = onDownloadEpisode,
             onEpisodeRenameRequest = onEpisodeRenameRequest,
             horizontalInset = horizontalInset,
-            // AM (SCROLLER_CARD_ACTIONS_ROW)
-            onWebViewClick = onWebViewClick,
+            // AM (SCROLLER_CARD_ACTIONS_ROW): only a card whose entry is not the
+            // screen's own - a merge's child - has a page the toolbar does not
+            // already open, and only a source with pages has one at all.
+            onWebViewClick = onWebViewClick
+                ?.takeIf { card.anime.id != anime.id && source is AnimeHttpSource }
+                ?.let { handler -> { handler(card.anime, source) } },
         )
     }
 }

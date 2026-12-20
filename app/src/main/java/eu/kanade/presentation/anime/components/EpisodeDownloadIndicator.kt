@@ -48,6 +48,10 @@ enum class EpisodeDownloadAction {
     START,
     START_NOW,
     CANCEL,
+
+    // AM (PLANNED_DOWNLOADS)
+    /** Take a queued download out of the queue and keep it on the hold list. */
+    HOLD,
     DELETE,
 
     // AY -->
@@ -243,6 +247,14 @@ private fun DownloadingIndicator(
                 text = { Text(text = stringResource(MR.strings.action_cancel)) },
                 onClick = {
                     onClick(EpisodeDownloadAction.CANCEL)
+                    isMenuExpanded = false
+                },
+            )
+            // AM (PLANNED_DOWNLOADS)
+            DropdownMenuItem(
+                text = { Text(text = stringResource(AMMR.strings.action_move_to_hold)) },
+                onClick = {
+                    onClick(EpisodeDownloadAction.HOLD)
                     isMenuExpanded = false
                 },
             )

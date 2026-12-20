@@ -33,6 +33,11 @@ import eu.kanade.tachiyomi.ui.player.controls.components.panels.toColorHexString
 import `is`.xyz.mpv.KeyMapping
 import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -97,6 +102,38 @@ class MPVPlayer(
     var isForegroundSuspended = false
 
     // <-- AM (ISEXITING_SPLIT_FIX)
+
+    // AM (ONE_STATS_PAGE) -->
+    /**
+     * The statistics page this instance is showing, 0 for none.
+     *
+     * Per instance because the overlay is: toggling and paging are bindings of
+     * each mpv's own stats script, so whether a toggle is due depends on what
+     * THIS instance shows, not on what the preference said before it changed.
+     * Reading the preference's old value for that is what left the overlay on:
+     * the feed pools instances, each applied the page once when it was built,
+     * and switching the overlay off from one card toggled that card's instance
+     * alone - every other one kept whatever it had.
+     */
+    var statisticsPage = 0
+        private set
+
+    /**
+     * Follows the preference for as long as the instance lives, so every
+     * instance shows the same page whichever screen changed it - the
+     * preference is the only thing that says what the page is.
+     */
+    private val statisticsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private fun showStatisticsPage(page: Int) {
+        if (page == statisticsPage) return
+        if ((page == 0) xor (statisticsPage == 0)) {
+            mpv.command("script-binding", "stats/display-stats-toggle")
+        }
+        if (page != 0) mpv.command("script-binding", "stats/display-page-$page")
+        statisticsPage = page
+    }
+    // <-- AM (ONE_STATS_PAGE)
     private var httpError: String? = null
 
     // AM (HWDEC_REATTACH_FIX) -->
@@ -582,10 +619,12 @@ class MPVPlayer(
             Debanding.GPU -> mpv.setOptionString("deband", "yes")
         }
 
-        advancedPreferences.playerStatisticsPage.get().let {
-            if (it != 0) {
-                mpv.command("script-binding", "stats/display-stats-toggle")
-                mpv.command("script-binding", "stats/display-page-$it")
+        // AM (ONE_STATS_PAGE): applied now, with the rest of the options, and
+        // then kept in step with the preference - see statisticsPage.
+        showStatisticsPage(advancedPreferences.playerStatisticsPage.get())
+        statisticsScope.launch {
+            advancedPreferences.playerStatisticsPage.changes().collect { page ->
+                if (!isReleased) showStatisticsPage(page)
             }
         }
 
@@ -935,6 +974,8 @@ class MPVPlayer(
     fun release() {
         if (isReleased) return
         isReleased = true
+        // AM (ONE_STATS_PAGE)
+        statisticsScope.cancel()
 
         audioFocusRequest?.let {
             AudioManagerCompat.abandonAudioFocusRequest(audioManager, it)

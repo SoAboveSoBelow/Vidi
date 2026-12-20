@@ -143,6 +143,17 @@ class EpisodeRepositoryImpl(
             ::mapEpisode,
         ).awaitList()
     }
+
+    override suspend fun getEpisodesByMergeParentIdAsFlow(
+        mergeParentId: Long,
+        applyScanlatorFilter: Boolean,
+    ): Flow<List<Episode>> {
+        return database.episodesQueries.getEpisodesByMergeParentId(
+            mergeParentId,
+            applyScanlatorFilter.toLong(),
+            ::mapEpisode,
+        ).subscribeToList()
+    }
     // <-- AM (MERGED_SOURCES)
 
     override suspend fun getScanlatorsByAnimeId(animeId: Long): List<String> {

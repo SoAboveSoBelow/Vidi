@@ -180,6 +180,22 @@ class DownloadQueueViewModel(
         cancel(series)
     }
 
+    // AM (PLANNED_DOWNLOADS) -->
+    fun hold(episodeId: Long) {
+        val download = downloadOf(episodeId) ?: return
+        downloadManager.holdQueuedDownloads(listOf(download))
+    }
+
+    fun holdSeries(animeId: Long) {
+        val series = queued().filter { it.anime.id == animeId }
+        downloadManager.holdQueuedDownloads(series)
+    }
+
+    fun holdQueue() {
+        downloadManager.holdQueue()
+    }
+    // <-- AM (PLANNED_DOWNLOADS)
+
     /**
      * Rebuilds the queue with one source's block replaced in place.
      *

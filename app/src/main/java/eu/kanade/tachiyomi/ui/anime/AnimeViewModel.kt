@@ -117,14 +117,20 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -432,9 +438,27 @@ class AnimeViewModel(
     }
 
     init {
+        // AM (MERGED_SOURCES) -->
+        // One subscription feeds both the first draw and every update after it.
+        // Opening used to resolve the whole order twice at once - a one-shot
+        // resolve to draw the screen, and this subscription racing it for the
+        // database - and on a large merge each was a full pass over every
+        // source. The first draw now waits for this one's first emission.
+        val animeAndOrder = flow {
+            emitAll(getAnimeAndEpisodesAndSeasons.subscribe(animeId, applyScanlatorFilter = true))
+        }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.IO)
+            .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+        // <-- AM (MERGED_SOURCES)
+
         viewModelScope.launchIO {
+            // AM (MERGED_SOURCES): applied only once the screen is drawn - before
+            // that the update below has no state to apply to and would drop the
+            // emission. The replay hands over the latest one on arrival.
+            state.first { it is State.Success }
             combine(
-                getAnimeAndEpisodesAndSeasons.subscribe(animeId, applyScanlatorFilter = true).distinctUntilChanged(),
+                animeAndOrder,
                 downloadCache.changes,
                 downloadManager.queueState,
             ) { animeAndEpisodesAndSeasons, _, _ -> animeAndEpisodesAndSeasons }
@@ -577,15 +601,12 @@ class AnimeViewModel(
 
         viewModelScope.launchIO {
             // AY -->
-            val anime = getAnimeAndEpisodesAndSeasons.awaitAnime(animeId)
+            // AM (MERGED_SOURCES): the subscription's first emission, not a
+            // resolve of its own - see animeAndOrder above.
+            val (anime, order, subscribedSeasons) = animeAndOrder.first()
             val source = sourceManager.getOrStub(anime.source)
 
             // AM (CUSTOM_EPISODE_ORDER) -->
-            val order = if (anime.fetchType == FetchType.Seasons) {
-                ResolvedEpisodeOrder.EMPTY
-            } else {
-                getEpisodeOrder.awaitResolved(anime)
-            }
             val episodes = order.episodes.toEpisodeListItems(
                 anime,
                 mergedChildrenById(anime),
@@ -598,12 +619,7 @@ class AnimeViewModel(
             )
             // <-- AM (CUSTOM_EPISODE_ORDER)
 
-            val seasons = if (anime.fetchType == FetchType.Episodes) {
-                emptyList()
-            } else {
-                getAnimeAndEpisodesAndSeasons.awaitSeasons(animeId)
-                    .toAnimeSeasonItems()
-            }
+            val seasons = subscribedSeasons.toAnimeSeasonItems()
             // <-- AY
 
             if (!anime.favorite) {
@@ -615,7 +631,13 @@ class AnimeViewModel(
 
             val needRefreshInfo = !anime.initialized
             // AY -->
-            val needRefreshEpisode = episodes.isEmpty() && anime.fetchType == FetchType.Episodes
+            // AM (MERGED_SOURCES): the subscription hides excluded scanlators,
+            // so an empty list here can still be an entry that has episodes.
+            // Asked unfiltered, and only in that case, so whether an entry is
+            // fetched on open is decided exactly as it was.
+            val needRefreshEpisode = episodes.isEmpty() &&
+                anime.fetchType == FetchType.Episodes &&
+                getAnimeAndEpisodesAndSeasons.awaitEpisodes(animeId).isEmpty()
             val needRefreshSeason = seasons.isEmpty() && anime.fetchType == FetchType.Seasons
             // <-- AY
 
@@ -1407,15 +1429,20 @@ class AnimeViewModel(
         // has few children and many episodes.
         val sourceNameCache = mutableMapOf<Long, String>()
         // <-- AM (EPISODE_TAG_SEARCH)
+        // AM (MERGED_SOURCES): the source and the custom cover belong to the
+        // owning child, not the episode, so each is looked up once per child -
+        // the cover check is a hash and a file stat, and a merge of
+        // one-episode sources made one per card on every rebuild.
+        val sourceCache = mutableMapOf<Long, AnimeSource>()
+        val customCoverCache = mutableMapOf<Long, String?>()
         return map { episode ->
             // AM (MERGED_SOURCES) -->
             val owner = mergedChildrenById[episode.animeId] ?: anime
             val isLocal = owner.isLocal()
             // <-- AM (MERGED_SOURCES)
             // AM (EPISODE_TAG_SEARCH) -->
-            val ownerSourceName = sourceNameCache.getOrPut(owner.source) {
-                sourceManager.getOrStub(owner.source).name
-            }
+            val ownerSource = sourceCache.getOrPut(owner.source) { sourceManager.getOrStub(owner.source) }
+            val ownerSourceName = sourceNameCache.getOrPut(owner.source) { ownerSource.name }
             // <-- AM (EPISODE_TAG_SEARCH)
             val activeDownload = if (isLocal) {
                 null
@@ -1441,7 +1468,7 @@ class AnimeViewModel(
             val trashed = downloadManager.isEpisodeTrashed(
                 episode,
                 owner,
-                sourceManager.getOrStub(owner.source),
+                ownerSource,
             )
             val downloadState = when {
                 activeDownload != null -> activeDownload.status
@@ -1470,7 +1497,9 @@ class AnimeViewModel(
                     // plain string, and a local file path is one - the full
                     // AnimeCover treatment (coverLastModified-based invalidation)
                     // would mean changing what the row accepts.
-                    coverCache.getCustomCoverFile(episode.animeId).takeIf { it.exists() }?.path ?: url
+                    customCoverCache.getOrPut(episode.animeId) {
+                        coverCache.getCustomCoverFile(episode.animeId).takeIf { it.exists() }?.path
+                    } ?: url
                 },
                 singleEpisodeSource = episode.id in singleEpisodeIds,
                 // <-- AM (SINGLE_EPISODE_THUMBNAIL)
@@ -1871,6 +1900,11 @@ class AnimeViewModel(
                 val episodeId = items.singleOrNull()?.id ?: return
                 cancelDownload(episodeId)
             }
+            // AM (PLANNED_DOWNLOADS)
+            EpisodeDownloadAction.HOLD -> {
+                val episodeId = items.singleOrNull()?.id ?: return
+                holdDownload(episodeId)
+            }
             EpisodeDownloadAction.DELETE -> {
                 deleteEpisodes(items.map { it.episode })
             }
@@ -1925,6 +1959,13 @@ class AnimeViewModel(
     private fun cancelDownload(episodeId: Long) {
         val activeDownload = downloadManager.getQueuedDownloadOrNull(episodeId) ?: return
         downloadManager.cancelQueuedDownloads(listOf(activeDownload))
+        updateDownloadState(activeDownload.apply { status = Download.State.NOT_DOWNLOADED })
+    }
+
+    // AM (PLANNED_DOWNLOADS)
+    private fun holdDownload(episodeId: Long) {
+        val activeDownload = downloadManager.getQueuedDownloadOrNull(episodeId) ?: return
+        downloadManager.holdQueuedDownloads(listOf(activeDownload))
         updateDownloadState(activeDownload.apply { status = Download.State.NOT_DOWNLOADED })
     }
 

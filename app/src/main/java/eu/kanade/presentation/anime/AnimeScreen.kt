@@ -166,6 +166,9 @@ fun AnimeScreen(
     // <-- AM (HEART_OPENS_CATEGORIES)
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a merge child's WebView target, for the
+    // episode cards that belong to that child.
+    onEpisodeWebViewClicked: ((Anime, AnimeSource) -> Unit)?,
     // AY -->
     onTrackingClicked: (() -> Unit)?,
     // <-- AY
@@ -301,6 +304,8 @@ fun AnimeScreen(
             onLongClickFavorite = onLongClickFavorite,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onEpisodeWebViewClicked = onEpisodeWebViewClicked,
             onTrackingClicked = onTrackingClicked,
             onTagSearch = onTagSearch,
             // AM (TAG_SEARCH_MENU) -->
@@ -406,6 +411,8 @@ fun AnimeScreen(
             onLongClickFavorite = onLongClickFavorite,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onEpisodeWebViewClicked = onEpisodeWebViewClicked,
             onTrackingClicked = onTrackingClicked,
             onTagSearch = onTagSearch,
             // AM (TAG_SEARCH_MENU) -->
@@ -515,6 +522,9 @@ private fun AnimeScreenSmallImpl(
     // <-- AM (HEART_OPENS_CATEGORIES)
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a merge child's WebView target, for the
+    // episode cards that belong to that child.
+    onEpisodeWebViewClicked: ((Anime, AnimeSource) -> Unit)?,
     // AY -->
     onTrackingClicked: (() -> Unit)?,
     // <-- AY
@@ -1164,7 +1174,7 @@ private fun AnimeScreenSmallImpl(
                                         PlaylistSearchScope.submit(state.anime.id, episodeSearchQuery)
                                     },
                                     // AM (SCROLLER_CARD_ACTIONS_ROW)
-                                    onWebViewClick = onWebViewClicked,
+                                    onWebViewClick = onEpisodeWebViewClicked,
                                     isDialogOpen = state.dialog != null,
                                     horizontalInset = GRID_PADDING,
                                 )
@@ -1267,6 +1277,9 @@ fun AnimeScreenLargeImpl(
     // <-- AM (HEART_OPENS_CATEGORIES)
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a merge child's WebView target, for the
+    // episode cards that belong to that child.
+    onEpisodeWebViewClicked: ((Anime, AnimeSource) -> Unit)?,
     // AY -->
     onTrackingClicked: (() -> Unit)?,
     // <-- AY
@@ -1882,7 +1895,7 @@ fun AnimeScreenLargeImpl(
                                                 PlaylistSearchScope.submit(state.anime.id, episodeSearchQuery)
                                             },
                                             // AM (SCROLLER_CARD_ACTIONS_ROW)
-                                            onWebViewClick = onWebViewClicked,
+                                            onWebViewClick = onEpisodeWebViewClicked,
                                             isDialogOpen = state.dialog != null,
                                             horizontalInset = GRID_PADDING,
                                         )

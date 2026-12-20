@@ -1,6 +1,8 @@
 package aniyomi.ui.browse.scroller
 
+import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import logcat.LogPriority
 import okhttp3.Headers
@@ -36,11 +38,11 @@ import tachiyomi.core.common.util.system.logcat
  */
 object ScrollerAspectProbe {
 
-    suspend fun probe(url: String, headers: Headers?, client: OkHttpClient?): Float? {
+    suspend fun probe(context: Context, url: String, headers: Headers?, client: OkHttpClient?): Float? {
         if (client != null && url.substringBefore('?').endsWith(".m3u8")) {
             fromPlaylist(url, headers, client)?.let { return it }
         }
-        return fromContainer(url, headers)
+        return fromContainer(context, url, headers)
             ?: client?.let { fromPlaylist(url, headers, it) }
     }
 
@@ -77,15 +79,23 @@ object ScrollerAspectProbe {
             }
         }
 
-    private suspend fun fromContainer(url: String, headers: Headers?): Float? = withIOContext {
+    private suspend fun fromContainer(context: Context, url: String, headers: Headers?): Float? = withIOContext {
         val retriever = MediaMetadataRetriever()
         try {
-            val headerMap = headers
-                ?.toMultimap()
-                ?.mapNotNull { (key, values) -> values.firstOrNull()?.let { key to it } }
-                ?.toMap()
-                .orEmpty()
-            retriever.setDataSource(url, headerMap)
+            // A downloaded clip is a storage-framework uri, which the url
+            // overload refuses outright (setDataSource returns -22): it opens
+            // through a resolver, so it needs the context one. No headers -
+            // nothing about a local file is fetched.
+            if (url.startsWith("content://") || url.startsWith("file://")) {
+                retriever.setDataSource(context, Uri.parse(url))
+            } else {
+                val headerMap = headers
+                    ?.toMultimap()
+                    ?.mapNotNull { (key, values) -> values.firstOrNull()?.let { key to it } }
+                    ?.toMap()
+                    .orEmpty()
+                retriever.setDataSource(url, headerMap)
+            }
 
             val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
                 ?.toIntOrNull()

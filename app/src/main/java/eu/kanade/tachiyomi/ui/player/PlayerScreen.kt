@@ -1020,9 +1020,7 @@ fun PlayerScreen(
                     // AM (SCROLLER_MORE)
                     onStatisticsPageChange = { page ->
                         MoreSheetSettings.applyStatisticsPage(
-                            command = { viewModel.mpvCommand(*it) },
                             preferences = advancedPreferences,
-                            current = statisticsPage,
                             page = page,
                         )
                     },

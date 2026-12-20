@@ -162,9 +162,16 @@ class ClipVideoResolver(
         // done that (see PlayerViewModel.statedStreamsFor). Checked ahead of
         // the cache too, and not cached itself: a card resolved remotely
         // before its download finished must still find the file.
-        storedEpisode?.takeIf { episodeLoader.isDownload(it, anime) }
-            ?.let { episode -> downloadedPlayable(anime, episode, source) }
-            ?.let { return it }
+        //
+        // On the IO dispatcher, as the remote path below already is: both are
+        // storage-framework queries - a binder call per file - and a caller on
+        // the main thread blocked on them. The entry feed's geometry pass runs
+        // from a LaunchedEffect, and a merge of downloaded clips froze the
+        // screen for seconds on open, one card's queries at a time.
+        withIOContext {
+            storedEpisode?.takeIf { episodeLoader.isDownload(it, anime) }
+                ?.let { episode -> downloadedPlayable(anime, episode, source) }
+        }?.let { return it }
         // <-- AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
         // AM (CLIP_RESOLVE_ONLY_CACHES_SUCCESS) -->
         // Successes only. A failure used to be cached here for the life of

@@ -260,7 +260,7 @@ const val ScrollerMaxAspectRatio = 3f
  * gesture does not demand precision, and far short of the seekbar along the
  * bottom or the sound button in the corner.
  */
-private val ScrollerPlayPauseSpotRadius = 72.dp
+private val ScrollerPlayPauseSpotRadius = 60.dp
 
 /** The dead space between cards. */
 val ScrollerCardSpacing = 24.dp

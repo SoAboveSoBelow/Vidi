@@ -76,6 +76,7 @@ import mihon.feature.migration.dialog.MigrateAnimeDialog
 import mihon.presentation.core.util.collectAsLazyPagingItems
 import tachiyomi.core.common.Constants
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
@@ -388,17 +389,20 @@ data class BrowseSourceScreen(
                 // AM (A_A_RUN_NEEDS_THE_USER_TO_HAVE_GONE_PAST_IT)
                 onEntryReached = viewModel::noteEntryReached,
                 // AM (SCROLLER_CARD_ACTIONS_ROW): the entry's page, the one the
-                // entry screen's own WebView button opens.
-                onAnimeWebViewClick = f@{ anime ->
-                    val source = viewModel.source as? AnimeHttpSource ?: return@f
-                    val url = runCatching { source.getAnimeUrl(anime.toSAnime()) }.getOrNull() ?: return@f
-                    navigator.push(
-                        WebViewScreen(
-                            url = url,
-                            initialTitle = anime.title,
-                            sourceId = source.id,
-                        ),
-                    )
+                // entry screen's own WebView button opens. Null for a source
+                // with no pages (local), so its cards draw no button that would
+                // do nothing.
+                onAnimeWebViewClick = (viewModel.source as? AnimeHttpSource)?.let { source ->
+                    f@{ anime: Anime ->
+                        val url = runCatching { source.getAnimeUrl(anime.toSAnime()) }.getOrNull() ?: return@f
+                        navigator.push(
+                            WebViewScreen(
+                                url = url,
+                                initialTitle = anime.title,
+                                sourceId = source.id,
+                            ),
+                        )
+                    }
                 },
             )
         }

@@ -509,7 +509,7 @@ class ScrollerPlaybackState internal constructor(
             as? ClipVideoResolver.Result.Playable
             ?: return
         if (isMeasured(card.id)) return
-        ScrollerAspectProbe.probe(playable.url, playable.headers, playable.httpSource?.client)
+        ScrollerAspectProbe.probe(context, playable.url, playable.headers, playable.httpSource?.client)
             ?.let { setAspectRatio(card.id, it) }
     }
 
@@ -989,6 +989,9 @@ class ScrollerPlaybackState internal constructor(
                 EpisodeDownloadAction.START_NOW -> downloadManager.startDownloadNow(episode.id)
                 EpisodeDownloadAction.CANCEL -> downloadManager.getQueuedDownloadOrNull(episode.id)
                     ?.let { downloadManager.cancelQueuedDownloads(listOf(it)) }
+                // AM (PLANNED_DOWNLOADS)
+                EpisodeDownloadAction.HOLD -> downloadManager.getQueuedDownloadOrNull(episode.id)
+                    ?.let { downloadManager.holdQueuedDownloads(listOf(it)) }
                 EpisodeDownloadAction.DELETE -> downloadManager.deleteEpisodes(listOf(episode), anime, source)
                 else -> Unit
             }
@@ -1837,14 +1840,10 @@ class ScrollerPlaybackState internal constructor(
         MoreSheetSettings.applyDecoder(mpv::setPropertyString, decoder)
     }
 
-    fun applyStatisticsPage(cardId: Long, current: Int, page: Int) {
-        val mpv = pool.get(cardId)?.player?.mpv ?: return
-        MoreSheetSettings.applyStatisticsPage(
-            command = { mpv.command(*it) },
-            preferences = advancedPreferences,
-            current = current,
-            page = page,
-        )
+    // AM (ONE_STATS_PAGE): not per card - every instance follows the
+    // preference, the pooled ones this feed is not showing included.
+    fun applyStatisticsPage(page: Int) {
+        MoreSheetSettings.applyStatisticsPage(preferences = advancedPreferences, page = page)
     }
 
     fun applyAudioChannels(cardId: Long, channels: AudioChannels) {
