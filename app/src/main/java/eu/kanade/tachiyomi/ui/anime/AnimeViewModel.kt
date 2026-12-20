@@ -19,6 +19,7 @@ import animiru.domain.episode.repository.EpisodeTagRepository
 import animiru.domain.anime.interactor.GetTagSourceCounts
 import animiru.domain.anime.interactor.SetTagVisibility
 import animiru.domain.anime.model.DisplayedTags
+import animiru.domain.anime.repository.AdultContentRepository
 import animiru.domain.anime.repository.TagVisibilityRepository
 import animiru.domain.player.service.GesturePreferences
 import animiru.domain.player.service.PlayerPreferences
@@ -65,6 +66,7 @@ import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
 import eu.kanade.core.util.addOrRemove
 import eu.kanade.core.util.insertSeparators
 import eu.kanade.domain.anime.interactor.GetExcludedScanlators
+import eu.kanade.domain.anime.interactor.IsAdultContent
 import eu.kanade.domain.anime.interactor.SetAnimeViewerFlags
 import eu.kanade.domain.anime.interactor.SetExcludedScanlators
 import eu.kanade.domain.anime.interactor.SyncRelatedAnimeWithSource
@@ -304,6 +306,10 @@ class AnimeViewModel(
     private val setCustomAnimeInfo: SetCustomAnimeInfo,
     private val getCustomAnimeInfo: GetCustomAnimeInfo,
     // <-- AM (CUSTOM_INFORMATION)
+    // AM (ADULT_NOTIFICATIONS) -->
+    private val isAdultContent: IsAdultContent,
+    private val adultContentRepository: AdultContentRepository,
+    // <-- AM (ADULT_NOTIFICATIONS)
 ) : ViewModel() {
 
     val state: StateFlow<AnimeViewModel.State>
@@ -2893,6 +2899,13 @@ class AnimeViewModel(
             /** Shown as a chip that is not a tag - see the fillermark note in the dialog. */
             val isFillermarked: Boolean = false,
             // <-- AM (EPISODE_TAGS)
+            // AM (ADULT_NOTIFICATIONS) -->
+            /**
+             * Whether the entry counts as 18+ (see IsAdultContent), shown as the
+             * header's 18+ toggle. Null on an episode, which takes its entry's.
+             */
+            val adult: Boolean? = null,
+            // <-- AM (ADULT_NOTIFICATIONS)
         ) : Dialog
         // <-- AM (TAG_LIMIT)
 
@@ -3436,6 +3449,8 @@ class AnimeViewModel(
             // rather than the chip trying to carry both.
             val counts = getTagSourceCounts.await(id).ifEmpty { state.episodeTags.counts }
             val added = getCustomAnimeInfo.get(id)?.addedGenre.orEmpty()
+            // AM (ADULT_NOTIFICATIONS)
+            val adult = isAdultContent.await(id)
             updateSuccessState {
                 it.copy(
                     tagsTarget = target,
@@ -3449,6 +3464,8 @@ class AnimeViewModel(
                         deletableTags = (it.displayedTags.visible + it.displayedTags.hidden)
                             .mapTo(HashSet(), String::lowercase),
                         blacklistedTags = getCustomAnimeInfo.get(id)?.blacklistedGenre.orEmpty(),
+                        // AM (ADULT_NOTIFICATIONS)
+                        adult = adult,
                     ),
                 )
             }
@@ -3812,6 +3829,38 @@ class AnimeViewModel(
         }
     }
     // <-- AM (TAG_LOCKS)
+
+    // AM (ADULT_NOTIFICATIONS) -->
+    /**
+     * Flips the entry's 18+ status.
+     *
+     * Stores an override only while it disagrees with what the entry resolves to
+     * on its own (tracker, then source): flipping back to that answer deletes the
+     * row, so a toggle the user puts back leaves the entry automatic, and a
+     * tracker or source change later still reaches it.
+     */
+    fun toggleTagsAdult() {
+        val state = successState ?: return
+        val dialog = state.dialog as? Dialog.Tags ?: return
+        val current = dialog.adult ?: return
+        val anime = state.tagsAnime
+        val wanted = !current
+        viewModelScope.launchIO {
+            val automatic = isAdultContent.automatic(anime.id)
+            adultContentRepository.setOverride(anime.id, wanted.takeIf { it != automatic })
+            // Read back rather than assumed: inside an 18+ merge the entry stays
+            // 18+ whatever it is set to, and the icon says so.
+            val adult = isAdultContent.await(anime.id)
+            updateSuccessState { s ->
+                s.copy(
+                    dialogStack = s.dialogStack.map { open ->
+                        if (open is Dialog.Tags && open.episodeId == null) open.copy(adult = adult) else open
+                    },
+                )
+            }
+        }
+    }
+    // <-- AM (ADULT_NOTIFICATIONS)
 
     /** Returns a selection of tags to the global cap. */
     fun unpinTags(tags: Collection<String>) {

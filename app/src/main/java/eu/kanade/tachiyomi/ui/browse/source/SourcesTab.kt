@@ -16,6 +16,7 @@ import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.presentation.browse.SourceCategoriesDialog
 import eu.kanade.presentation.browse.SourceOptionsDialog
 import eu.kanade.presentation.browse.SourcesScreen
+import eu.kanade.presentation.components.AdultContentDialog
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.TabContent
 import eu.kanade.tachiyomi.ui.browse.extension.details.ExtensionDetailsScreen
@@ -98,6 +99,11 @@ fun sourcesTab(): TabContent {
                                     viewModel.closeDialog()
                                 }
                             },
+                        // AM (ADULT_NOTIFICATIONS): a local source has no extension
+                        // flag and its entries are the user's own files.
+                        onClickAdultContent = {
+                            viewModel.showSourceAdultContentDialog(source)
+                        }.takeIf { !source.isLocal() },
                         onClickUninstall = extension?.let { ext ->
                             {
                                 viewModel.uninstallExtension(ext)
@@ -119,6 +125,21 @@ fun sourcesTab(): TabContent {
                         onDismissRequest = viewModel::closeDialog,
                     )
                 }
+                // AM (ADULT_NOTIFICATIONS) -->
+                is SourcesViewModel.Dialog.SourceAdultContent -> {
+                    AdultContentDialog(
+                        title = dialog.source.visualName,
+                        summary = stringResource(AMMR.strings.am_adult_content_source_summary),
+                        override = dialog.override,
+                        automatic = dialog.automatic,
+                        onSelected = {
+                            viewModel.setSourceAdultContentOverride(dialog.source, it)
+                            viewModel.closeDialog()
+                        },
+                        onDismissRequest = viewModel::closeDialog,
+                    )
+                }
+                // <-- AM (ADULT_NOTIFICATIONS)
                 null -> Unit
             }
 

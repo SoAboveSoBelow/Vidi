@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.backup.create.creators
 
+import animiru.domain.anime.repository.AdultContentRepository
 import animiru.domain.anime.repository.TagVisibilityRepository
 import animiru.domain.episode.repository.EpisodeTagRepository
 import aniyomi.domain.episode.repository.EpisodeNameRepository
@@ -46,6 +47,8 @@ class AnimeBackupCreator(
     // AM -->
     private val animeRepository: AnimeRepository,
     private val tagVisibilityRepository: TagVisibilityRepository,
+    // AM (ADULT_NOTIFICATIONS)
+    private val adultContentRepository: AdultContentRepository,
     private val entrySeasonRepository: EntrySeasonRepository,
     private val episodeNameRepository: EpisodeNameRepository,
     // AM (EPISODE_TAGS)
@@ -176,6 +179,8 @@ class AnimeBackupCreator(
             // other custom entry info rather than earning a toggle of their own.
             animeObject.tagVisibility = tagVisibilityRepository.getByAnimeId(anime.id)
                 .map { BackupTagVisibility(tag = it.tag, visible = it.visible) }
+            // AM (ADULT_NOTIFICATIONS): a per-entry choice, like the tag pins.
+            animeObject.adultOverride = adultContentRepository.getOverride(anime.id)
         }
 
         if (options.libraryEntries) {

@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.isAuthenticationSupport
 import mihon.app.di.appGraph
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -40,6 +41,8 @@ object SettingsSecurityScreen : SearchableSettings {
         val authSupported = remember { context.isAuthenticationSupported() }
         val useAuthPref = securityPreferences.useAuthenticator
         val useAuth by useAuthPref.collectAsState()
+        // AM (ADULT_NOTIFICATIONS)
+        val hideNotificationContent by securityPreferences.hideNotificationContent.collectAsState()
 
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_security),
@@ -77,6 +80,22 @@ object SettingsSecurityScreen : SearchableSettings {
                     preference = securityPreferences.hideNotificationContent,
                     title = stringResource(MR.strings.hide_notification_content),
                 ),
+                // AM (ADULT_NOTIFICATIONS) -->
+                Preference.PreferenceItem.ListPreference(
+                    preference = securityPreferences.hideNotificationContentScope,
+                    entries = SecurityPreferences.HideNotificationContentScope.entries
+                        .associateWith {
+                            when (it) {
+                                SecurityPreferences.HideNotificationContentScope.ALL ->
+                                    stringResource(AMMR.strings.am_hide_notification_content_scope_all)
+                                SecurityPreferences.HideNotificationContentScope.ADULT_ONLY ->
+                                    stringResource(AMMR.strings.am_hide_notification_content_scope_adult)
+                            }
+                        },
+                    title = stringResource(AMMR.strings.am_hide_notification_content_scope),
+                    enabled = hideNotificationContent,
+                ),
+                // <-- AM (ADULT_NOTIFICATIONS)
                 Preference.PreferenceItem.ListPreference(
                     preference = securityPreferences.secureScreen,
                     entries = SecurityPreferences.SecureScreenMode.entries

@@ -9,6 +9,9 @@ data class MALListItem(
     val numEpisodes: Long,
     @SerialName("my_list_status")
     val myListStatus: MALListItemStatus?,
+    // AM (ADULT_NOTIFICATIONS)
+    val rating: String? = null,
+    val nsfw: String? = null,
 )
 
 @Serializable

@@ -487,6 +487,8 @@ class KitsuApi(
             |endDate
             |slug
             |averageRating
+            |ageRating
+            |sfw
         """.trimMargin()
     }
 }

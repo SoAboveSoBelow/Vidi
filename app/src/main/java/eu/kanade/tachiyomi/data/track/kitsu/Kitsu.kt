@@ -150,6 +150,8 @@ class Kitsu(id: Long) : BaseTracker(id, "Kitsu"), DeletableTracker {
             track.copyPersonalFrom(remoteTrack, copyRemotePrivate = false)
             track.remote_id = remoteTrack.remote_id
             track.library_id = remoteTrack.library_id
+            // AM (ADULT_NOTIFICATIONS)
+            track.adult = remoteTrack.adult ?: track.adult
 
             if (track.status != COMPLETED) {
                 track.status = if (hasSeenEpisodes) WATCHING else track.status
@@ -177,6 +179,8 @@ class Kitsu(id: Long) : BaseTracker(id, "Kitsu"), DeletableTracker {
         val remoteTrack = api.findLibAnime(track) ?: throw Exception("Could not find anime")
         track.copyPersonalFrom(remoteTrack)
         track.total_episodes = remoteTrack.total_episodes
+        // AM (ADULT_NOTIFICATIONS)
+        track.adult = remoteTrack.adult ?: track.adult
         return track
     }
 

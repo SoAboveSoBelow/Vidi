@@ -92,6 +92,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
@@ -481,7 +482,7 @@ class Downloader(
                 ?: provider.getAnimeDir(folderNames.first, folderNames.second)
             ).getOrElse { e ->
                 download.status = Download.State.ERROR
-                notifier.onError(e.message, download.episode.name, download.anime.title, download.anime.id)
+                notifier.onDownloadError(e.message, download)
                 return
             }
         // <-- AM (CUSTOM_INFORMATION)
@@ -489,11 +490,9 @@ class Downloader(
         val availSpace = DiskUtil.getAvailableStorageSpace(animeDir)
         if (availSpace != -1L && availSpace < MIN_DISK_SPACE) {
             download.status = Download.State.ERROR
-            notifier.onError(
+            notifier.onDownloadError(
                 context.stringResource(AMMR.strings.am_download_insufficient_space),
-                download.episode.name,
-                download.anime.title,
-                download.anime.id,
+                download,
             )
             return
         }
@@ -679,7 +678,7 @@ class Downloader(
             // If the video threw, it will resume here
             logcat(LogPriority.ERROR, error)
             download.status = Download.State.ERROR
-            notifier.onError(error.message, download.episode.name, download.anime.title, download.anime.id)
+            notifier.onDownloadError(error.message, download)
         }
     }
 
@@ -807,17 +806,29 @@ class Downloader(
                 else -> {
                     download.status = Download.State.DOWNLOADING
                     download.progress = 0
+                    // AM (ADULT_NOTIFICATIONS): decided when the download starts and
+                    // again whenever the setting or an 18+ mark changes (below), so
+                    // the 50ms posts read a flag instead of resolving each time.
+                    val hideContent = AtomicBoolean(notifier.hidesContentOf(download))
                     // AM (PROGRESS_ONLY_WHILE_DOWNLOADING): after the status, which
                     // the notifier now requires.
-                    notifier.onProgressChange(download)
+                    notifier.onProgressChange(download, hideContent.get())
 
                     // If videoFile is not existing then download it
                     if (downloadPreferences.useExternalDownloader.get() == download.changeDownloader) {
                         progressJob = scope.launch {
+                            // AM (ADULT_NOTIFICATIONS): a child of the progress job, so
+                            // it ends with it on every path that cancels that.
+                            val contentWatch = launch {
+                                notifier.contentChanges.collect {
+                                    hideContent.set(notifier.hidesContentOf(download))
+                                }
+                            }
                             while (download.status == Download.State.DOWNLOADING) {
                                 delay(50.milliseconds)
-                                notifier.onProgressChange(download)
+                                notifier.onProgressChange(download, hideContent.get())
                             }
+                            contentWatch.cancel()
                         }
 
                         // Start and set http server if needed
@@ -859,7 +870,7 @@ class Downloader(
             httpServer?.stop()
             if (e is CancellationException) throw e
             video.status = Video.State.ERROR
-            notifier.onError(e.message, download.episode.name, download.anime.title, download.anime.id)
+            notifier.onDownloadError(e.message, download)
             progressJob?.cancel()
         }
     }

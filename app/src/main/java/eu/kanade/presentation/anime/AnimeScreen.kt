@@ -264,6 +264,8 @@ fun AnimeScreen(
     onUnpinTags: (tags: Collection<String>) -> Unit,
     // AM (TAG_LOCKS)
     onToggleTagLock: () -> Unit,
+    // AM (ADULT_NOTIFICATIONS)
+    onToggleTagsAdult: () -> Unit,
     // AM (TAG_BLACKLIST)
     onRestoreTags: (tags: Collection<String>) -> Unit,
     onAddTag: (String) -> Unit,
@@ -378,6 +380,8 @@ fun AnimeScreen(
             onUnpinTags = onUnpinTags,
             // AM (TAG_LOCKS)
             onToggleTagLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            onToggleTagsAdult = onToggleTagsAdult,
             // AM (TAG_BLACKLIST)
             onRestoreTags = onRestoreTags,
             onAddTag = onAddTag,
@@ -485,6 +489,8 @@ fun AnimeScreen(
             onUnpinTags = onUnpinTags,
             // AM (TAG_LOCKS)
             onToggleTagLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            onToggleTagsAdult = onToggleTagsAdult,
             // AM (TAG_BLACKLIST)
             onRestoreTags = onRestoreTags,
             onAddTag = onAddTag,
@@ -621,6 +627,8 @@ private fun AnimeScreenSmallImpl(
     onUnpinTags: (tags: Collection<String>) -> Unit,
     // AM (TAG_LOCKS)
     onToggleTagLock: () -> Unit,
+    // AM (ADULT_NOTIFICATIONS)
+    onToggleTagsAdult: () -> Unit,
     // AM (TAG_BLACKLIST)
     onRestoreTags: (tags: Collection<String>) -> Unit,
     onAddTag: (String) -> Unit,
@@ -674,6 +682,9 @@ private fun AnimeScreenSmallImpl(
             // AM (TAG_LOCKS)
             locked = state.tagsLocked,
             onToggleLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            adult = tagsDialog.adult,
+            onToggleAdult = onToggleTagsAdult,
             // AM (EPISODE_TAGS): the user's own tags in the scope the popout is
             // actually about - the episode's placed rows, or the entry's added
             // tags plus the ones it only has because its episodes carry them.
@@ -1376,6 +1387,8 @@ fun AnimeScreenLargeImpl(
     onUnpinTags: (tags: Collection<String>) -> Unit,
     // AM (TAG_LOCKS)
     onToggleTagLock: () -> Unit,
+    // AM (ADULT_NOTIFICATIONS)
+    onToggleTagsAdult: () -> Unit,
     // AM (TAG_BLACKLIST)
     onRestoreTags: (tags: Collection<String>) -> Unit,
     onAddTag: (String) -> Unit,
@@ -1426,6 +1439,9 @@ fun AnimeScreenLargeImpl(
             // AM (TAG_LOCKS)
             locked = state.tagsLocked,
             onToggleLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            adult = tagsDialog.adult,
+            onToggleAdult = onToggleTagsAdult,
             // AM (EPISODE_TAGS): the user's own tags in the scope the popout is
             // actually about - the episode's placed rows, or the entry's added
             // tags plus the ones it only has because its episodes carry them.

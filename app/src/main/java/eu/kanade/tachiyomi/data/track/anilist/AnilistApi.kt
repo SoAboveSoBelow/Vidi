@@ -158,6 +158,7 @@ class AnilistApi(
                             |large
                         |}
                         |format
+                        |isAdult
                         |status
                         |episodes
                         |description
@@ -223,6 +224,7 @@ class AnilistApi(
                                 |large
                             |}
                             |format
+                            |isAdult
                             |status
                             |episodes
                             |description
@@ -330,6 +332,7 @@ class AnilistApi(
                             |large
                         |}
                         |format
+                        |isAdult
                         |status
                         |episodes
                         |description

@@ -558,4 +558,15 @@
     <!-- AM (A_A_THE_LIBRARY_CAN_BE_FILTERED_BY_QUALITY) -->
     <string name="am_filter_quality">Quality</string>
     <string name="am_filter_quality_any">Any</string>
+    <!-- AM (ADULT_NOTIFICATIONS) -->
+    <string name="am_hide_notification_content_scope">Hide content of</string>
+    <string name="am_hide_notification_content_scope_all">All notifications</string>
+    <string name="am_hide_notification_content_scope_adult">18+ entries only</string>
+    <string name="am_action_adult_content">18+ content</string>
+    <string name="am_adult_content_automatic">Automatic (%1$s)</string>
+    <string name="am_adult_content_adult">18+</string>
+    <string name="am_adult_content_not_adult">Not 18+</string>
+    <string name="am_action_mark_adult">Mark as 18+</string>
+    <string name="am_action_mark_not_adult">Mark as not 18+</string>
+    <string name="am_adult_content_source_summary">Untracked entries from this source take this setting. Automatic goes by the extension\'s NSFW flag.</string>
 </resources>

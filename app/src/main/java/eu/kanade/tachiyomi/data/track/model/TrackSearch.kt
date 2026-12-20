@@ -32,6 +32,9 @@ class TrackSearch : Track {
 
     override var private: Boolean = false
 
+    // AM (ADULT_NOTIFICATIONS)
+    override var adult: Boolean? = null
+
     override lateinit var tracking_url: String
 
     var authors: List<String> = emptyList()

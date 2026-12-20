@@ -1,6 +1,7 @@
 // AM -->
 package eu.kanade.tachiyomi.data.backup.restore.restorers
 
+import animiru.domain.anime.repository.AdultContentRepository
 import animiru.domain.anime.repository.TagVisibilityRepository
 import animiru.domain.episode.repository.EpisodeTagRepository
 import aniyomi.domain.episode.repository.EpisodeNameRepository
@@ -29,11 +30,15 @@ class EntryExtrasRestorer(
     private val episodeTagRepository: EpisodeTagRepository,
     private val episodeOrderRepository: EpisodeOrderRepository,
     private val tagVisibilityRepository: TagVisibilityRepository,
+    // AM (ADULT_NOTIFICATIONS)
+    private val adultContentRepository: AdultContentRepository,
 ) {
 
     suspend fun restore(anime: Anime, backupAnime: BackupAnime, resolver: BackupEntryResolver) {
         restoreSeasons(anime, backupAnime)
         restoreTagVisibility(anime, backupAnime)
+        // AM (ADULT_NOTIFICATIONS): only a stated override; Automatic stores no row.
+        backupAnime.adultOverride?.let { adultContentRepository.setOverride(anime.id, it) }
         restoreEpisodeNames(anime, backupAnime, resolver)
         // AM (EPISODE_TAGS)
         restoreEpisodeTags(anime, backupAnime, resolver)

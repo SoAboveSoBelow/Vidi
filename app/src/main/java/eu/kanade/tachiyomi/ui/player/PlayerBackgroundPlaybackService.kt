@@ -74,9 +74,14 @@ class PlayerBackgroundPlaybackService : Service() {
             // notification never refreshed to match, since nothing was watching
             // for that change with no Activity around to notice it.
             holder.state
-                .map { Triple(it.animeTitle to it.episodeTitle, it.sessionKey, it.resolvedSessionKey) }
+                // AM (ADULT_NOTIFICATIONS): the verdict rides with the titles; it is
+                // written with resolvedSessionKey, so the gate below sees this one's.
+                .map {
+                    Triple(it.animeTitle to it.episodeTitle, it.sessionKey, it.resolvedSessionKey) to it.adultContent
+                }
                 .distinctUntilChanged()
-                .onEach { (titles, key, resolvedKey) ->
+                .onEach { (keyed, adultContent) ->
+                    val (titles, key, resolvedKey) = keyed
                     // AM (MEDIASESSION_SINGLE_WRITER_FIX) -->
                     // Previously deferred entirely to PlayerActivity's own
                     // REOPEN_TARGET_STALENESS_FIX observer whenever an Activity was alive,
@@ -113,10 +118,21 @@ class PlayerBackgroundPlaybackService : Service() {
                     // equal, where the old (animeId to episodeId) pair did not.
                     if (key == null || resolvedKey != key) return@onEach
                     // <-- AM (CONTENT_AGNOSTIC_SESSION)
-                    updateEpisodeInfo(animeTitle, episodeTitle, key)
+                    updateEpisodeInfo(animeTitle, episodeTitle, key, adultContent)
                 }
                 .launchIn(serviceScope)
             // <-- AM (BACKGROUND_SKIP_FIX)
+
+            // AM (ADULT_NOTIFICATIONS) -->
+            // The setting or its scope changed with this notification already up:
+            // rebuild it, so buildNotification() asks the gate again. A changed
+            // 18+ mark arrives through the observer above instead, as the holder
+            // re-decides the verdict and writes it to its state. Only once this
+            // has a session to show - before that there is nothing on screen.
+            appGraph.notificationContentGate.changes
+                .onEach { if (sessionKey != null) postNotification() }
+                .launchIn(serviceScope)
+            // <-- AM (ADULT_NOTIFICATIONS)
 
             // AM (NOTIFICATION_RESUME_RESTORE_FIX) -->
             // Handles the pause-then-resume case: fallbackCallback.onPlay() (the
@@ -178,6 +194,9 @@ class PlayerBackgroundPlaybackService : Service() {
 
     private var title: String = ""
     private var subtitle: String = ""
+
+    // AM (ADULT_NOTIFICATIONS): whether the entry [title] names is 18+.
+    private var adultContent: Boolean = false
     private var isPlaying: Boolean = true
     private var mediaSessionToken: MediaSession.Token? = null
     // AM (CONTENT_AGNOSTIC_SESSION) -->
@@ -606,7 +625,7 @@ class PlayerBackgroundPlaybackService : Service() {
     }
 
     /** Keeps notification text and reopen-intent ids in sync when the episode changes mid-session. */
-    fun updateEpisodeInfo(title: String, subtitle: String, sessionKey: SessionKey?) {
+    fun updateEpisodeInfo(title: String, subtitle: String, sessionKey: SessionKey?, adultContent: Boolean) {
         // AM (NOTIFICATION_IS_NOT_THE_SESSION) -->
         // A genuinely different key is a different video, which is where a
         // suppressed notification comes back. Compared BEFORE the field is
@@ -618,6 +637,8 @@ class PlayerBackgroundPlaybackService : Service() {
         this.title = title
         this.subtitle = subtitle
         this.sessionKey = sessionKey
+        // AM (ADULT_NOTIFICATIONS)
+        this.adultContent = adultContent
         // AM (NOTIFICATION_REPOST_FIX) -->
         // See updatePlaybackState()'s own doc comment above - same fix, same reason.
         // <-- AM (NOTIFICATION_REPOST_FIX)
@@ -845,7 +866,8 @@ class PlayerBackgroundPlaybackService : Service() {
         // hiding one without the other leaves the episode name on display.
         // Read per build, so toggling the setting mid-playback takes effect on
         // the next notification update.
-        val hideContent = appGraph.securityPreferences.hideNotificationContent.get()
+        // AM (ADULT_NOTIFICATIONS): through the gate, so 18+ only applies here too.
+        val hideContent = appGraph.notificationContentGate.hides(adultContent)
         // <-- AM (HIDE_NOTIFICATION_CONTENT)
 
         // AM (MEDIA_TITLE_DEDUPE) -->

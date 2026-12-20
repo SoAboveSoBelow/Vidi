@@ -17,4 +17,7 @@ data class Track(
     val startDate: Long,
     val finishDate: Long,
     val private: Boolean,
+    // AM (ADULT_NOTIFICATIONS): the tracker's verdict on whether the title is
+    // 18+, or null where it gives none. See anime_sync.sq.
+    val adult: Boolean? = null,
 ) : Serializable

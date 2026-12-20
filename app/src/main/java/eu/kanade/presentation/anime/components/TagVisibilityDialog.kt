@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined._18UpRating
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -130,6 +131,11 @@ fun TagVisibilityDialog(
     locked: Boolean,
     onToggleLock: () -> Unit,
     // <-- AM (TAG_LOCKS)
+    // AM (ADULT_NOTIFICATIONS) -->
+    /** Whether the entry is 18+, or null where there is no toggle (an episode). */
+    adult: Boolean?,
+    onToggleAdult: () -> Unit,
+    // <-- AM (ADULT_NOTIFICATIONS)
     onAddTag: (String) -> Unit,
     onDeleteTags: (tags: Collection<String>) -> Unit,
     onTagSearch: (String) -> Unit,
@@ -241,6 +247,9 @@ fun TagVisibilityDialog(
                     showLock = fillermark == null,
                     onToggleLock = onToggleLock,
                     // <-- AM (TAG_LOCKS)
+                    // AM (ADULT_NOTIFICATIONS)
+                    adult = adult,
+                    onToggleAdult = onToggleAdult,
                     // AM (EPISODE_TAGS)
                     fillermark = fillermark,
                     onToggleFillermark = onToggleFillermark,
@@ -423,6 +432,9 @@ private fun TagSheetHeader(
     showLock: Boolean,
     onToggleLock: () -> Unit,
     // <-- AM (TAG_LOCKS)
+    // AM (ADULT_NOTIFICATIONS)
+    adult: Boolean?,
+    onToggleAdult: () -> Unit,
     // AM (EPISODE_TAGS): null on an entry, which has no fillermark.
     fillermark: Boolean?,
     onToggleFillermark: () -> Unit,
@@ -490,6 +502,22 @@ private fun TagSheetHeader(
             )
         }
         // <-- AM (TAG_LOCKS)
+        // AM (ADULT_NOTIFICATIONS) -->
+        // The same icon and tint Browse's 18+ toggle uses. A plain toggle on the
+        // entry's verdict - see AnimeViewModel.toggleTagsAdult for what it stores.
+        if (adult != null) {
+            LabeledIconButton(
+                icon = Icons.Outlined._18UpRating,
+                label = if (adult) {
+                    stringResource(AMMR.strings.am_action_mark_not_adult)
+                } else {
+                    stringResource(AMMR.strings.am_action_mark_adult)
+                },
+                onClick = onToggleAdult,
+                tint = MaterialTheme.colorScheme.error.takeIf { adult },
+            )
+        }
+        // <-- AM (ADULT_NOTIFICATIONS)
         // AM (EPISODE_TAGS) -->
         // Beside the add button rather than in either section, because it is not
         // a tag: no row, no visible/hidden side, nothing the selection mode can

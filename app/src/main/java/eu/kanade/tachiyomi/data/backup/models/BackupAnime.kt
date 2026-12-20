@@ -122,6 +122,8 @@ data class BackupAnime(
      */
     @ProtoNumber(709) var mergeChildCount: Int = 0,
     // <-- AM (A_BACKUP_CARRIES_WHAT_A_MERGE_IS_MADE_OF)
+    // AM (ADULT_NOTIFICATIONS): the user's 18+ override, null for Automatic.
+    @ProtoNumber(710) var adultOverride: Boolean? = null,
     // <-- AM
 ) {
     fun getAnimeImpl(): Anime {

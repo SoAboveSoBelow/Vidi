@@ -1,13 +1,17 @@
 package eu.kanade.tachiyomi.data.download
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import androidx.core.content.getSystemService
+import androidx.core.os.bundleOf
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.R
-import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.notification.NotificationContentGate
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
@@ -15,6 +19,7 @@ import eu.kanade.tachiyomi.util.lang.chop
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import eu.kanade.tachiyomi.util.system.notify
+import kotlinx.coroutines.flow.Flow
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
@@ -29,7 +34,8 @@ import java.util.regex.Pattern
 @Inject
 class DownloadNotifier(
     private val context: Context,
-    private val preferences: SecurityPreferences,
+    // AM (ADULT_NOTIFICATIONS)
+    private val notificationContentGate: NotificationContentGate,
 ) {
 
     private val progressNotificationBuilder by lazy {
@@ -88,12 +94,62 @@ class DownloadNotifier(
     private val progressLock = Any()
     // <-- AM (PROGRESS_ONLY_WHILE_DOWNLOADING)
 
+    // AM (ADULT_NOTIFICATIONS) -->
+    /**
+     * Whether [download]'s notifications hide what is downloading. Resolved once
+     * when the download starts, by its caller, because the progress post below
+     * runs every 50ms under a lock and cannot suspend to resolve it each time.
+     */
+    suspend fun hidesContentOf(download: Download): Boolean {
+        return notificationContentGate.hides(download.anime.id)
+    }
+
+    /** See [NotificationContentGate.changes]; a running download re-decides on these. */
+    val contentChanges: Flow<Unit>
+        get() = notificationContentGate.changes
+
+    /** [onError] for a download, naming its entry and episode only where the setting allows. */
+    suspend fun onDownloadError(error: String?, download: Download) {
+        showError(
+            error = error,
+            episode = download.episode.name,
+            animeTitle = download.anime.title,
+            animeId = download.anime.id,
+            hideContent = hidesContentOf(download),
+            silent = false,
+        )
+        isDownloading = false
+    }
+
+    /**
+     * Renders the error notification again, if it is still in the shade and is
+     * about an entry, from what it stored: whether it names that entry may have
+     * changed since it was posted.
+     */
+    suspend fun refreshActiveErrorNotification() {
+        val posted = context.getSystemService<NotificationManager>()?.activeNotifications
+            ?.firstOrNull { it.id == Notifications.ID_DOWNLOAD_EPISODE_ERROR }
+            ?: return
+        val extras = posted.notification.extras
+        val animeId = extras.getLong(EXTRA_ANIME_ID, -1L).takeIf { it != -1L } ?: return
+        showError(
+            error = extras.getString(EXTRA_ERROR),
+            episode = extras.getString(EXTRA_EPISODE),
+            animeTitle = extras.getString(EXTRA_ANIME_TITLE),
+            animeId = animeId,
+            hideContent = notificationContentGate.hides(animeId),
+            silent = true,
+        )
+    }
+    // <-- AM (ADULT_NOTIFICATIONS)
+
     /**
      * Called when download progress changes.
      *
      * @param download download object containing download information.
+     * @param hideContent [hidesContentOf] for this download.
      */
-    fun onProgressChange(download: Download) {
+    fun onProgressChange(download: Download, hideContent: Boolean) {
         synchronized(progressLock) {
             // AM (PROGRESS_ONLY_WHILE_DOWNLOADING)
             if (download.status != Download.State.DOWNLOADING) return
@@ -127,7 +183,7 @@ class DownloadNotifier(
                 }
                 // <-- AY
 
-                if (preferences.hideNotificationContent.get()) {
+                if (hideContent) {
                     setContentTitle(downloadingProgressText)
                     setContentText(null)
                 } else {
@@ -222,6 +278,10 @@ class DownloadNotifier(
                 )
             }
             setProgress(0, 0, false)
+            // AM (ADULT_NOTIFICATIONS): names no entry; clears an error's stored
+            // entry from the shared builder so a refresh leaves this alone.
+            setExtras(Bundle())
+            setSilent(false)
             timeout?.let { setTimeoutAfter(it) }
             contentIntent?.let { setContentIntent(it) }
 
@@ -241,10 +301,34 @@ class DownloadNotifier(
      * @param animeId the id of the entry that the error occurred on
      */
     fun onError(error: String? = null, episode: String? = null, animeTitle: String? = null, animeId: Long? = null) {
+        // AM (ADULT_NOTIFICATIONS): the body moved to showError(), which a
+        // refresh re-renders through as well.
+        showError(error, episode, animeTitle, animeId, hideContent = false, silent = false)
+
+        // Reset download information
+        isDownloading = false
+    }
+
+    // AM (ADULT_NOTIFICATIONS) -->
+    /**
+     * The error notification. [episode] and [animeTitle] are stored on it as
+     * given and shown only when [hideContent] is false, so a later refresh can
+     * show them again once the setting allows.
+     */
+    private fun showError(
+        error: String?,
+        episode: String?,
+        animeTitle: String?,
+        animeId: Long?,
+        hideContent: Boolean,
+        silent: Boolean,
+    ) {
+        // <-- AM (ADULT_NOTIFICATIONS)
         // Create notification
         with(errorNotificationBuilder) {
+            val shownTitle = animeTitle.takeUnless { hideContent }
             setContentTitle(
-                animeTitle?.plus(": $episode") ?: context.stringResource(MR.strings.download_notifier_downloader_title),
+                shownTitle?.plus(": $episode") ?: context.stringResource(MR.strings.download_notifier_downloader_title),
             )
             setContentText(error ?: context.stringResource(AMMR.strings.am_download_notifier_unknown_error))
             setSmallIcon(R.drawable.ic_warning_white_24dp)
@@ -265,11 +349,31 @@ class DownloadNotifier(
             }
             // <-- AM (ERROR_OPENS_ITS_ENTRY)
             setProgress(0, 0, false)
+            // AM (ADULT_NOTIFICATIONS) -->
+            setSilent(silent)
+            // Replaced, not added to: the builder is shared with warnings.
+            setExtras(
+                if (animeId != null) {
+                    bundleOf(
+                        EXTRA_ANIME_ID to animeId,
+                        EXTRA_ANIME_TITLE to animeTitle,
+                        EXTRA_EPISODE to episode,
+                        EXTRA_ERROR to error,
+                    )
+                } else {
+                    Bundle()
+                },
+            )
+            // <-- AM (ADULT_NOTIFICATIONS)
 
             show(Notifications.ID_DOWNLOAD_EPISODE_ERROR)
         }
-
-        // Reset download information
-        isDownloading = false
     }
 }
+
+// AM (ADULT_NOTIFICATIONS) -->
+private const val EXTRA_ANIME_ID = "vidi.notification.anime_id"
+private const val EXTRA_ANIME_TITLE = "vidi.notification.anime_title"
+private const val EXTRA_EPISODE = "vidi.notification.episode"
+private const val EXTRA_ERROR = "vidi.notification.error"
+// <-- AM (ADULT_NOTIFICATIONS)

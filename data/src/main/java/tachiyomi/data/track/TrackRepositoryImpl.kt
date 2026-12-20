@@ -79,6 +79,8 @@ class TrackRepositoryImpl(
                         startDate = animeTrack.startDate,
                         finishDate = animeTrack.finishDate,
                         private = animeTrack.private,
+                        // AM (ADULT_NOTIFICATIONS)
+                        adult = animeTrack.adult,
                     )
                 }
             }

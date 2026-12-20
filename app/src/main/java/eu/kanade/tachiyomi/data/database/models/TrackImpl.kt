@@ -31,4 +31,7 @@ class TrackImpl : Track {
     override var tracking_url: String = ""
 
     override var private: Boolean = false
+
+    // AM (ADULT_NOTIFICATIONS)
+    override var adult: Boolean? = null
 }

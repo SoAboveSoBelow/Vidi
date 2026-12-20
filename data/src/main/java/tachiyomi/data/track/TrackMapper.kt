@@ -18,6 +18,8 @@ object TrackMapper {
         startDate: Long,
         finishDate: Long,
         private: Boolean,
+        // AM (ADULT_NOTIFICATIONS)
+        adult: Boolean?,
     ): Track = Track(
         id = id,
         animeId = animeId,
@@ -33,5 +35,7 @@ object TrackMapper {
         startDate = startDate,
         finishDate = finishDate,
         private = private,
+        // AM (ADULT_NOTIFICATIONS)
+        adult = adult,
     )
 }

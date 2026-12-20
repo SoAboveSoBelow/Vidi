@@ -746,6 +746,8 @@ class AnimeScreen(
             onUnpinTags = viewModel::unpinTags,
             // AM (TAG_LOCKS)
             onToggleTagLock = viewModel::toggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            onToggleTagsAdult = viewModel::toggleTagsAdult,
             // AM (TAG_BLACKLIST)
             onRestoreTags = viewModel::restoreTags,
             onAddTag = viewModel::addTag,

@@ -35,4 +35,10 @@
         <item quantity="one">Stop covering this folder? Its videos stay where they are, and the entry stays in your library if you added it.</item>
         <item quantity="other">Stop covering these %d folders? Their videos stay where they are, and entries you added stay in your library.</item>
     </plurals>
+
+    <!-- AM (ADULT_NOTIFICATIONS) -->
+    <plurals name="am_notification_more_hidden">
+        <item quantity="one">+%d more</item>
+        <item quantity="other">+%d more</item>
+    </plurals>
 </resources>

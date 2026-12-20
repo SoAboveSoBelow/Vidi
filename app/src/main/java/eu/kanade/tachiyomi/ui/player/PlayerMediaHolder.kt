@@ -60,7 +60,8 @@ import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.app.di.appGraph
-import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.domain.anime.interactor.IsAdultContent
+import eu.kanade.tachiyomi.data.notification.NotificationContentGate
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
@@ -131,7 +132,10 @@ class PlayerMediaHolder(
     private val sourceManager: SourceManager = context.appGraph.sourceManager,
     private val playerPreferences: PlayerPreferences = context.appGraph.playerPreferences,
     // AM (HIDE_NOTIFICATION_CONTENT) -->
-    private val securityPreferences: SecurityPreferences = context.appGraph.securityPreferences,
+    // AM (ADULT_NOTIFICATIONS): the gate rather than the switch, so 18+ only
+    // applies here too; the verdict it is given is resolved with the artwork.
+    private val notificationContentGate: NotificationContentGate = context.appGraph.notificationContentGate,
+    private val isAdultContent: IsAdultContent = context.appGraph.isAdultContent,
     // <-- AM (HIDE_NOTIFICATION_CONTENT)
     private val coverManager: LocalCoverManager = context.appGraph.coverManager,
     private val episodeThumbnailManager: LocalEpisodeThumbnailManager = context.appGraph.episodeThumbnailManager,
@@ -1039,7 +1043,9 @@ class PlayerMediaHolder(
                     // the setting mid-playback takes effect on the next one.
                     // Duration stays: it is a length, not content, and the controls
                     // need it for their progress bar.
-                    val hideContent = securityPreferences.hideNotificationContent.get()
+                    // AM (ADULT_NOTIFICATIONS): with the verdict resolved alongside
+                    // resolvedSessionKey, so it always belongs to this session.
+                    val hideContent = notificationContentGate.hides(current.adultContent)
                     // <-- AM (HIDE_NOTIFICATION_CONTENT)
                     val artworkForCurrentEpisode = lastArtwork
                         .takeIf { lastArtworkKey == current.sessionKey }
@@ -1322,10 +1328,33 @@ class PlayerMediaHolder(
                     lastArtwork = artwork
                     lastArtworkKey = sessionKey
                 }
-                updateState { it.copy(resolvedSessionKey = sessionKey) }
+                // AM (ADULT_NOTIFICATIONS): a file from outside the app has no
+                // entry, tracker or source to call it 18+.
+                updateState { it.copy(resolvedSessionKey = sessionKey, adultContent = false) }
                 pushLiveMediaState()
             }
             // <-- AM (EXTERNAL_ARTWORK_HANDSHAKE_FIX)
+
+            // AM (ADULT_NOTIFICATIONS) -->
+            // The setting, its scope, or an 18+ mark changed while this session's
+            // metadata is already on the lock screen: decide the verdict again for
+            // the session that is showing and push, so what is up there is re-
+            // checked now rather than at the next episode. Written only while the
+            // same session is still the resolved one - a switch in between has
+            // its own resolution, which decides for itself.
+            holderScope.launch {
+                notificationContentGate.changes.collectLatest {
+                    val resolvedKey = state.value.resolvedSessionKey ?: return@collectLatest
+                    val adultContent = when (resolvedKey) {
+                        is SessionKey.Library -> isSessionAdult(resolvedKey.animeId, state.value.titleEntryId)
+                        is SessionKey.External -> false
+                    }
+                    if (state.value.resolvedSessionKey != resolvedKey) return@collectLatest
+                    updateState { it.copy(adultContent = adultContent) }
+                    pushLiveMediaState()
+                }
+            }
+            // <-- AM (ADULT_NOTIFICATIONS)
 
             holderScope.launch {
                 state
@@ -1334,6 +1363,8 @@ class PlayerMediaHolder(
                             sessionKey = it.sessionKey,
                             animeThumbnailUrl = it.animeThumbnailUrl,
                             episodePreviewUrl = it.episodePreviewUrl,
+                            // AM (ADULT_NOTIFICATIONS)
+                            titleEntryId = it.titleEntryId,
                         )
                     }
                     .distinctUntilChanged()
@@ -1415,6 +1446,12 @@ class PlayerMediaHolder(
                     // for both branches now, because the preview branch needs an
                     // entry to build its AnimeCover from as well.
                     val anime = getAnime.await(animeId) ?: return@collectLatest
+                    // AM (ADULT_NOTIFICATIONS) -->
+                    // Part of resolution, so it is decided before anything is
+                    // shown: both writers below gate on resolvedSessionKey, which
+                    // is set together with this.
+                    val adultContent = isSessionAdult(animeId, inputs.titleEntryId)
+                    // <-- AM (ADULT_NOTIFICATIONS)
                     val coverData: Any? = if (previewUrl != null) {
                         preDecodedArtwork = null
                         // AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER) -->
@@ -1677,7 +1714,8 @@ class PlayerMediaHolder(
                     // writer can gate on the same signal - see PlayerMediaState's own
                     // doc comment on this field for why that matters.
                     // <-- AM (WAIT_FOR_COMPLETE_DATA_FIX)
-                    updateState { it.copy(resolvedSessionKey = sessionKey) }
+                    // AM (ADULT_NOTIFICATIONS): with its verdict, in the same write.
+                    updateState { it.copy(resolvedSessionKey = sessionKey, adultContent = adultContent) }
                     pushLiveMediaState()
                     } catch (e: CancellationException) {
                         // AM (ARTWORK_FIRST_EPISODE_INPUT_FIX) -->
@@ -1810,10 +1848,26 @@ class PlayerMediaHolder(
     // <-- AM (SHARED_SESSION_SYNC_FIX)
     // AM (ARTWORK_FIRST_EPISODE_INPUT_FIX) -->
     /** Everything the artwork flow resolves from - a change in any of it re-resolves. */
+    // AM (ADULT_NOTIFICATIONS) -->
+    /**
+     * Whether what this session shows is 18+. The session's entry decides for
+     * everything played in it: an 18+ entry - a merge, typically - covers every
+     * episode in its list, a queued episode of another entry included. Past
+     * that, the entry the title names ([titleEntryId], for a queued episode)
+     * answers for itself.
+     */
+    private suspend fun isSessionAdult(sessionAnimeId: Long, titleEntryId: Long?): Boolean {
+        if (isAdultContent.await(sessionAnimeId)) return true
+        return titleEntryId != null && titleEntryId != sessionAnimeId && isAdultContent.await(titleEntryId)
+    }
+    // <-- AM (ADULT_NOTIFICATIONS)
+
     private data class ArtworkInputs(
         val sessionKey: SessionKey?,
         val animeThumbnailUrl: String?,
         val episodePreviewUrl: String?,
+        // AM (ADULT_NOTIFICATIONS)
+        val titleEntryId: Long?,
     )
     // <-- AM (ARTWORK_FIRST_EPISODE_INPUT_FIX)
 
@@ -1830,6 +1884,9 @@ class PlayerMediaHolder(
         animeThumbnailUrl: String?,
         episodePreviewUrl: String?,
         positionMs: Int? = null,
+        // AM (ADULT_NOTIFICATIONS): the entry [animeTitle] names, when it is not
+        // the session's own (a queued episode of another entry).
+        titleEntryId: Long? = null,
     ) {
         updateState {
             it.copy(
@@ -1838,6 +1895,8 @@ class PlayerMediaHolder(
                 episodeTitle = episodeTitle,
                 animeThumbnailUrl = animeThumbnailUrl,
                 episodePreviewUrl = episodePreviewUrl,
+                // AM (ADULT_NOTIFICATIONS)
+                titleEntryId = titleEntryId,
                 // AM (A_POSITION_BELONGS_TO_ONE_SESSION) -->
                 // Carried only while the session is the same one.
                 //
@@ -2007,6 +2066,17 @@ class PlayerMediaHolder(
         // same [SessionKey] the resolution ran for, compared the same way.
         // <-- AM (CONTENT_AGNOSTIC_SESSION)
         val resolvedSessionKey: SessionKey? = null,
+        // AM (ADULT_NOTIFICATIONS) -->
+        /** The entry [animeTitle] names, when it is not the session's own. */
+        val titleEntryId: Long? = null,
+        /**
+         * Whether that entry is 18+ (see IsAdultContent). Written only together
+         * with [resolvedSessionKey], so a reader that gates on that key - both
+         * notification writers do - never sees one session's verdict with
+         * another's title.
+         */
+        val adultContent: Boolean = false,
+        // <-- AM (ADULT_NOTIFICATIONS)
     ) {
         // AM (CONTENT_AGNOSTIC_SESSION) -->
         /** The library ids of this session, or null when it isn't a library one. */

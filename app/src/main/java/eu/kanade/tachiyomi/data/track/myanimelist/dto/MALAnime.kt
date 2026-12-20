@@ -19,7 +19,21 @@ data class MALAnime(
     @SerialName("start_date")
     val startDate: String?,
     val studios: List<MALStudioNode> = emptyList(),
+    // AM (ADULT_NOTIFICATIONS)
+    val rating: String? = null,
+    val nsfw: String? = null,
 )
+
+// AM (ADULT_NOTIFICATIONS) -->
+/**
+ * MAL's verdict on whether a title is 18+: its "rx" (hentai) age rating, or an
+ * NSFW level of "black". Null when the response carried neither field.
+ */
+fun malIsAdult(rating: String?, nsfw: String?): Boolean? {
+    if (rating == null && nsfw == null) return null
+    return rating == "rx" || nsfw == "black"
+}
+// <-- AM (ADULT_NOTIFICATIONS)
 
 @Serializable
 data class MALStudioNode(

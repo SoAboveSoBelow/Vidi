@@ -27,6 +27,9 @@ data class BackupTracking(
     @ProtoNumber(11) var finishedWatchingDate: Long = 0,
     @ProtoNumber(12) var private: Boolean = false,
     @ProtoNumber(100) var mediaId: Long = 0,
+    // AM (ADULT_NOTIFICATIONS): the tracker's 18+ verdict, so a restored track
+    // has it before its first refresh. In the 700 band with the other AM fields.
+    @ProtoNumber(700) var adult: Boolean? = null,
 ) {
 
     @Suppress("DEPRECATION")
@@ -50,6 +53,8 @@ data class BackupTracking(
             finishDate = this@BackupTracking.finishedWatchingDate,
             remoteUrl = this@BackupTracking.trackingUrl,
             private = this@BackupTracking.private,
+            // AM (ADULT_NOTIFICATIONS)
+            adult = this@BackupTracking.adult,
         )
     }
 }
@@ -69,6 +74,8 @@ val backupTrackMapper = {
         startDate: Long,
         finishDate: Long,
         private: Boolean,
+        // AM (ADULT_NOTIFICATIONS)
+        adult: Boolean?,
     ->
     BackupTracking(
         syncId = syncId.toInt(),
@@ -84,5 +91,7 @@ val backupTrackMapper = {
         finishedWatchingDate = finishDate,
         trackingUrl = remoteUrl,
         private = private,
+        // AM (ADULT_NOTIFICATIONS)
+        adult = adult,
     )
 }

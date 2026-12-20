@@ -16,6 +16,8 @@ data class ALSearchItem(
     // AY -->
     val studios: ALStudios?,
     // <-- AY
+    // AM (ADULT_NOTIFICATIONS)
+    val isAdult: Boolean? = null,
 ) {
     fun toALAnime(): ALAnime = ALAnime(
         remoteId = id,
@@ -30,6 +32,8 @@ data class ALSearchItem(
         // AY -->
         studios = studios!!,
         // <-- AY
+        // AM (ADULT_NOTIFICATIONS)
+        isAdult = isAdult,
     )
 }
 

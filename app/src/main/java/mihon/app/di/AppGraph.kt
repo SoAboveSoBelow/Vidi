@@ -18,6 +18,7 @@ import dev.zacsweers.metro.Provides
 import dev.zacsweers.metrox.viewmodel.MetroViewModelFactory
 import dev.zacsweers.metrox.viewmodel.ViewModelGraph
 import eu.kanade.domain.anime.interactor.UpdateAnime
+import eu.kanade.domain.anime.interactor.IsAdultContent
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.track.interactor.TrackEpisode
 import eu.kanade.domain.connection.SyncPreferences
@@ -43,6 +44,7 @@ import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.data.library.MetadataUpdateJob
 import eu.kanade.tachiyomi.data.queue.QueueFillJob
+import eu.kanade.tachiyomi.data.notification.NotificationContentGate
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.player.service.HttpServerService
 import eu.kanade.tachiyomi.data.torrent.service.TorrentServerService
@@ -142,6 +144,11 @@ interface AppGraph : ViewModelGraph {
     val backupPreferences: BackupPreferences
     val storagePreferences: StoragePreferences
     val securityPreferences: SecurityPreferences
+
+    // AM (ADULT_NOTIFICATIONS): for the player's holder and service, which are
+    // built outside injection.
+    val notificationContentGate: NotificationContentGate
+    val isAdultContent: IsAdultContent
     val downloadPreferences: DownloadPreferences
 
     // AM -->

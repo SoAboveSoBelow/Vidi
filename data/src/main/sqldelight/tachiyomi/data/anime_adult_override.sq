@@ -1,0 +1,47 @@
+-- AM (ADULT_NOTIFICATIONS) -->
+import kotlin.Boolean;
+
+-- The user's own answer to whether an entry is 18+, which outranks everything
+-- else the app can work out (a tracker's verdict, the source's NSFW flag).
+-- Sparse: an entry nobody has marked has no row and is decided automatically.
+CREATE TABLE anime_adult_override(
+    anime_id INTEGER NOT NULL PRIMARY KEY,
+    adult INTEGER AS Boolean NOT NULL,
+    FOREIGN KEY(anime_id) REFERENCES animes(_id)
+    ON DELETE CASCADE
+);
+
+getByAnimeId:
+SELECT adult
+FROM anime_adult_override
+WHERE anime_id = :animeId;
+
+-- Everything per-row the resolver reads, in one query: the entry itself and,
+-- for a merge parent, each child, with its source and any override.
+getInputs:
+SELECT A._id, A.source, O.adult
+FROM animes A
+LEFT JOIN anime_adult_override O ON O.anime_id = A._id
+WHERE A._id = :animeId
+    OR A._id IN (SELECT anime_id FROM merge_children WHERE merge_parent_id = :animeId);
+
+-- The merges this entry is a child of. An 18+ merge covers everything in it.
+getMergeParentIds:
+SELECT merge_parent_id
+FROM merge_children
+WHERE anime_id = :animeId;
+
+-- Every override, for observing the table: a change to any of them can change
+-- what a notification already on screen should show.
+getAll:
+SELECT anime_id, adult
+FROM anime_adult_override;
+
+upsert:
+INSERT OR REPLACE INTO anime_adult_override(anime_id, adult)
+VALUES (:animeId, :adult);
+
+delete:
+DELETE FROM anime_adult_override
+WHERE anime_id = :animeId;
+-- <-- AM (ADULT_NOTIFICATIONS)

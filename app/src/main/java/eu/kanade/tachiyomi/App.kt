@@ -46,6 +46,7 @@ import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.syncmiru.SyncDataJob
 import eu.kanade.tachiyomi.data.media.PlaybackPace
 import eu.kanade.tachiyomi.data.media.PlaybackViewport
+import eu.kanade.tachiyomi.data.notification.NotificationContentRefresher
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
@@ -109,6 +110,9 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     @Inject private lateinit var sourceManager: SourceManager
 
     @Inject private lateinit var widgetManager: WidgetManager
+
+    // AM (ADULT_NOTIFICATIONS)
+    @Inject private lateinit var notificationContentRefresher: NotificationContentRefresher
 
     @Inject private lateinit var injektMetroInteropModule: MetroInteropModule
 
@@ -212,6 +216,9 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
         // Updates widget update
         widgetManager.init(scope)
+
+        // AM (ADULT_NOTIFICATIONS): notifications already posted follow the setting.
+        notificationContentRefresher.init(scope)
 
         // AM (SYNC) -->
         startSyncJob(syncPreferences.getSyncTriggerOptions().syncOnAppStart)

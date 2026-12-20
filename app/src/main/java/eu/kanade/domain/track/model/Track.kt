@@ -28,6 +28,8 @@ fun Track.toDbTrack(): DbTrack = DbTrack.create(trackerId).also {
     it.started_watching_date = startDate
     it.finished_watching_date = finishDate
     it.private = private
+    // AM (ADULT_NOTIFICATIONS)
+    it.adult = adult
 }
 
 fun DbTrack.toDomainTrack(idRequired: Boolean = true): Track? {
@@ -47,5 +49,7 @@ fun DbTrack.toDomainTrack(idRequired: Boolean = true): Track? {
         startDate = started_watching_date,
         finishDate = finished_watching_date,
         private = private,
+        // AM (ADULT_NOTIFICATIONS)
+        adult = adult,
     )
 }

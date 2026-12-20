@@ -1221,7 +1221,8 @@ class PlayerViewModel(
         // intact - a merged entry's episodes still name the parent - while a
         // queued episode of ANOTHER entry names that entry rather than the one
         // the session happened to open on.
-        val entryTitle = stateData.value.playlistQueuedEntryByEpisodeId[episodeId]?.title ?: anime.title
+        val queuedEntry = stateData.value.playlistQueuedEntryByEpisodeId[episodeId]
+        val entryTitle = queuedEntry?.title ?: anime.title
         // <-- AM (PLAYLIST_SOURCE_IDENTITY)
         // AM (ONE_DEFINITION_OF_THE_RESUME_POINT) -->
         // Where this episode is ABOUT to resume, so the seekbar and the
@@ -1246,6 +1247,8 @@ class PlayerViewModel(
             animeThumbnailUrl = episodeAnime.thumbnailUrl,
             episodePreviewUrl = episode.preview_url,
             positionMs = (resumeSeconds * 1000L).toInt(),
+            // AM (ADULT_NOTIFICATIONS): the entry the title above names.
+            titleEntryId = queuedEntry?.id,
         )
         // <-- AM (ONE_DEFINITION_OF_THE_RESUME_POINT)
     }
