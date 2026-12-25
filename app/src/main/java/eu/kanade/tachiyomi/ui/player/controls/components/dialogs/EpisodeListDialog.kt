@@ -134,6 +134,9 @@ fun EpisodeListDialog(
     blockOf: (Episode) -> Long?,
     /** The title of the entry a source was queued as. */
     sourceTitleOf: (Episode) -> String?,
+    // AM (QUEUE_STAYS_OPEN)
+    /** Episodes the lock hides: named by neither title nor season, and nothing to act on but a tap. */
+    hiddenEpisodeIds: Set<Long>,
     // AM (QUEUE_SOURCE_TOTALS)
     /** The id of that entry, for totalling a source's episodes across its runs. */
     sourceIdOf: (Episode) -> Long?,
@@ -248,11 +251,14 @@ fun EpisodeListDialog(
         selectedIds = emptySet()
         selectedGroups = emptyMap()
     }
+    // AM (QUEUE_STAYS_OPEN): what was selected before the app locked.
+    LaunchedEffect(hiddenEpisodeIds) { selectedIds = selectedIds - hiddenEpisodeIds }
     // <-- AM (PLAYLIST_ADD_TO_LIBRARY)
     // A parent selects its episode run, so clicking it toggles exactly like an
     // episode and every existing bulk action works without a parent-only path.
     val toggleSelection: (List<Long>) -> Unit = { ids ->
-        val selection = ids.toSet()
+        // AM (QUEUE_STAYS_OPEN): hidden ones cannot be selected, here and below.
+        val selection = ids.toSet() - hiddenEpisodeIds
         selectedIds = if (selection.all(selectedIds::contains)) {
             selectedIds - selection
         } else {
@@ -263,7 +269,8 @@ fun EpisodeListDialog(
     // The two ways a group row enters the selection, recording the row as a
     // group as they go. Both defer to the plain episode-id selection for the
     // selection itself; only the record is new.
-    val toggleGroup: (String, Long, List<Long>) -> Unit = { key, blockId, ids ->
+    val toggleGroup: (String, Long, List<Long>) -> Unit = { key, blockId, groupIds ->
+        val ids = groupIds - hiddenEpisodeIds
         val wasSelected = ids.isNotEmpty() && ids.all(selectedIds::contains)
         toggleSelection(ids)
         selectedGroups = if (wasSelected) {
@@ -272,7 +279,8 @@ fun EpisodeListDialog(
             selectedGroups + (key to PlaylistGroupSelection(blockId, ids))
         }
     }
-    val selectGroup: (String, Long, List<Long>) -> Unit = { key, blockId, ids ->
+    val selectGroup: (String, Long, List<Long>) -> Unit = { key, blockId, groupIds ->
+        val ids = groupIds - hiddenEpisodeIds
         selectedIds = selectedIds + ids
         selectedGroups = selectedGroups + (key to PlaylistGroupSelection(blockId, ids))
     }
@@ -280,8 +288,8 @@ fun EpisodeListDialog(
     // Long-press selection is also queue reorder mode; there is no second
     // mode to enable before the drag handles appear.
     val selectionMode = selectedIds.isNotEmpty()
-    val selectedEpisodes = remember(selectedIds, episodeList) {
-        episodeList.filter { it.id in selectedIds }
+    val selectedEpisodes = remember(selectedIds, episodeList, hiddenEpisodeIds) {
+        episodeList.filter { it.id in selectedIds && it.id !in hiddenEpisodeIds }
     }
     // <-- AM (PLAYER_EPISODE_LIST_SELECTION)
 
@@ -301,7 +309,7 @@ fun EpisodeListDialog(
     val orderedEpisodeList = episodeList
     val canReorderQueue = orderedEpisodeList.any { blockOf(it) != null }
     val isReordering = selectionMode && canReorderQueue
-    val filteredEpisodeList = remember(orderedEpisodeList, searchQuery, isReordering) {
+    val filteredEpisodeList = remember(orderedEpisodeList, searchQuery, isReordering, hiddenEpisodeIds) {
         val query = searchQuery
         // Reorder edits the full queue, not the subset a search happens to show.
         if (query.isBlank() || isReordering) {
@@ -439,7 +447,18 @@ fun EpisodeListDialog(
     // answering it with a list of collapsed sources that might contain one
     // would make the user open each to find out.
     val isSearching = searchQuery.isNotBlank() && !isReordering
-    val baseRows = remember(filteredEpisodeList, expansion, currentEpisodeId, isSearching, blockSeasons) {
+    // AM (QUEUE_STAYS_OPEN): a season can carry a name of its own.
+    val hiddenBlocks = remember(orderedEpisodeList, hiddenEpisodeIds) {
+        orderedEpisodeList.filter { it.id in hiddenEpisodeIds }.mapNotNull(blockOf).toSet()
+    }
+    val baseRows = remember(
+        filteredEpisodeList,
+        expansion,
+        currentEpisodeId,
+        isSearching,
+        blockSeasons,
+        hiddenEpisodeIds,
+    ) {
         if (isSearching) {
             filteredEpisodeList.map { PlaylistRow.EpisodeItem(it, depth = 0) }
         } else {
@@ -450,7 +469,7 @@ fun EpisodeListDialog(
                 // which is what makes a split source still count as one.
                 sourceIdOf = sourceIdOf,
                 titleOf = { _, items -> items.firstNotNullOfOrNull(sourceTitleOf).orEmpty() },
-                seasonsOf = blockSeasons::get,
+                seasonsOf = { blockId -> blockSeasons[blockId].takeUnless { blockId in hiddenBlocks } },
                 seasonLabelOf = seasonLabels,
                 expansion = expansion,
                 currentEpisodeId = currentEpisodeId,
@@ -877,7 +896,9 @@ fun EpisodeListDialog(
                         val isCurrentEpisode = currentEpisodeId != null && episode.id == currentEpisodeId
                         // <-- AM (NOW_PLAYING_INDICATOR)
 
-                        val title = if (displayModeOf(episode) == Anime.EPISODE_DISPLAY_NUMBER) {
+                        // AM (QUEUE_STAYS_OPEN)
+                        val isHidden = episode.id in hiddenEpisodeIds
+                        val title = if (!isHidden && displayModeOf(episode) == Anime.EPISODE_DISPLAY_NUMBER) {
                             stringResource(
                                 AYMR.strings.display_mode_episode,
                                 formatEpisodeNumber(episode.episode_number.toDouble()),
@@ -889,7 +910,7 @@ fun EpisodeListDialog(
                         }
 
                         val date = episode.date_upload
-                            .takeIf { it > 0L }
+                            .takeIf { it > 0L && !isHidden }
                             ?.let {
                                 Instant.fromEpochMilliseconds(it)
                                     .toLocalDateTime(TimeZone.currentSystemDefault())
@@ -923,6 +944,8 @@ fun EpisodeListDialog(
                             title = title,
                             date = date,
                             groupTitle = groupTitle,
+                            // AM (QUEUE_STAYS_OPEN)
+                            showScanlator = !isHidden,
                             // AM (PLAYER_MARK_BADGES) -->
                             isBookmarked = episodeMarks.bookmarked,
                             isFillermarked = episodeMarks.fillermarked,
@@ -936,12 +959,12 @@ fun EpisodeListDialog(
                             // AM (QUEUE_GROUPED_PLAYLIST)
                             nestingDepth = episodeRow.depth,
                             // AM (PLAYLIST_SWIPE_ACTIONS) -->
-                            swipeStartAction = if (isReordering) {
+                            swipeStartAction = if (isReordering || isHidden) {
                                 LibraryPreferences.EpisodeSwipeAction.Disabled
                             } else {
                                 swipeStartAction
                             },
-                            swipeEndAction = if (isReordering) {
+                            swipeEndAction = if (isReordering || isHidden) {
                                 LibraryPreferences.EpisodeSwipeAction.Disabled
                             } else {
                                 swipeEndAction
@@ -991,7 +1014,7 @@ fun EpisodeListDialog(
                             // This list has a selection bar, so the marks live there.
                             marksInRow = false,
                             // <-- AM (OPEN_ENTRY_MERGED_ONLY)
-                            onLongClick = { selectedIds = selectedIds + selectionIds },
+                            onLongClick = { selectedIds = selectedIds + (selectionIds - hiddenEpisodeIds) },
                             selectionMode = selectionMode,
                             isSelected = selectionIds.isNotEmpty() && selectionIds.all(selectedIds::contains),
                             // <-- AM (PLAYER_EPISODE_LIST_SELECTION)

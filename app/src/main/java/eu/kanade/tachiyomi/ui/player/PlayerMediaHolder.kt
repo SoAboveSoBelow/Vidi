@@ -550,12 +550,6 @@ class PlayerMediaHolder(
     }
     // <-- AM (SYNCHRONOUS_HOLDER_LOOKUP_FIX)
 
-    init {
-        // AM (SYNCHRONOUS_HOLDER_LOOKUP_FIX) -->
-        current = this
-        // <-- AM (SYNCHRONOUS_HOLDER_LOOKUP_FIX)
-    }
-
     private var _player: MPVPlayer? = null
     val player: MPVPlayer
         get() = _player ?: error("PlayerMediaHolder.player accessed before any PlayerViewModel adopted into it")
@@ -603,7 +597,12 @@ class PlayerMediaHolder(
      * with an already-adopted ViewModel are a no-op, returning the existing one
      * unchanged, same as adopt() already does for the player.
      */
-    private var _viewModel: PlayerViewModel? = null
+    // AM (QUEUE_STAYS_OPEN): StateFlow-backed, same shape as isDummyPipActive.
+    private val _viewModelFlow = MutableStateFlow<PlayerViewModel?>(null)
+    val viewModelFlow = _viewModelFlow.asStateFlow()
+    private var _viewModel: PlayerViewModel?
+        get() = _viewModelFlow.value
+        set(value) { _viewModelFlow.value = value }
     val viewModel: PlayerViewModel? get() = _viewModel
 
     fun adoptViewModel(existing: PlayerViewModel): PlayerViewModel {
@@ -2084,5 +2083,16 @@ class PlayerMediaHolder(
         val episodeId: Long? get() = sessionKey.libraryEpisodeId
         // <-- AM (CONTENT_AGNOSTIC_SESSION)
     }
+
+    // AM (PUBLISHED_WHEN_BUILT) -->
+    // Last in the class, because assigning this runs its collectors here and now:
+    // MainActivity's reads this holder before the constructor has returned, and a
+    // property declared further down is still null to it.
+    init {
+        // AM (SYNCHRONOUS_HOLDER_LOOKUP_FIX) -->
+        current = this
+        // <-- AM (SYNCHRONOUS_HOLDER_LOOKUP_FIX)
+    }
+    // <-- AM (PUBLISHED_WHEN_BUILT)
 }
 // <-- AM (SERVICE_OWNED_PLAYER)

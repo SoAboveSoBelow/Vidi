@@ -89,6 +89,8 @@ import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.data.cache.CacheEncryption
+import eu.kanade.tachiyomi.data.download.DownloadRegistry
 import eu.kanade.tachiyomi.data.media.MediaCache
 import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 // AM (ONE_ADAPTIVE_TIMELINE)
@@ -100,6 +102,8 @@ import eu.kanade.tachiyomi.data.media.PlaybackViewport
 import eu.kanade.tachiyomi.data.media.TimelineTail
 // AM (ONE_ADAPTIVE_TIMELINE)
 import eu.kanade.tachiyomi.data.media.TimelineRendition
+import eu.kanade.tachiyomi.data.vault.AgeFile
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.data.cache.BackgroundCache
 import eu.kanade.tachiyomi.data.cache.CoverCache
@@ -128,6 +132,7 @@ import eu.kanade.tachiyomi.source.MergedSource
 // <-- AM (MERGED_SOURCES)
 import eu.kanade.tachiyomi.ui.anime.EpisodeShufflePreferences
 import eu.kanade.tachiyomi.ui.anime.shuffledWithinSeasons
+import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.player.cast.CastDialog
 import eu.kanade.tachiyomi.ui.player.cast.CastSheet
@@ -211,6 +216,7 @@ import mihon.domain.source.interactor.UpdateAnimeFromRemote
 import mihon.domain.library.model.search.QueryNode
 import mihon.feature.library.matches
 import animiru.domain.episode.interactor.GetEpisodeTags
+import mihon.app.di.appGraph
 import mihon.feature.library.EpisodeSearchFields
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -220,6 +226,7 @@ import tachiyomi.cast.CastManager
 import tachiyomi.cast.CastManagerEvent
 import tachiyomi.cast.domain.TrackInformation
 import tachiyomi.cast.domain.VideoInformation
+import tachiyomi.core.common.cache.CacheFiles
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.mapAsCheckboxState
 import tachiyomi.core.common.util.lang.launchIO
@@ -328,6 +335,10 @@ class PlayerViewModel(
     private val downloadCache: DownloadCache,
     private val coverCache: CoverCache,
     private val backgroundCache: BackgroundCache,
+    // AM (ENCRYPTED_CACHE)
+    private val cacheFiles: CacheFiles,
+    // AM (OPEN_ENCRYPTED_FILE)
+    private val vaultFiles: VaultFiles,
 
     private val imageSaver: ImageSaver,
     private val downloadManager: DownloadManager,
@@ -945,6 +956,10 @@ class PlayerViewModel(
         observePlaylistEntries()
         // AM (PLAYLIST_SWIPE_ACTIONS)
         observePlaylistDownloads()
+        // AM (QUEUE_STAYS_OPEN)
+        observeHiddenEntries()
+        // AM (ENCRYPTED_DOWNLOADS)
+        keepKeysForPlayback()
         // AM (PREFETCH_FOLLOWS_THE_QUEUE)
         observeNextEpisode()
     }
@@ -2483,6 +2498,11 @@ class PlayerViewModel(
                 updateStateData { it.copy(currentEpisodeAnime = episodeAnime, currentEpisodeSource = episodeSource) }
                 // <-- AM (MERGED_SOURCES)
 
+                // AM (ENCRYPTED_DOWNLOADS): as in loadEpisode.
+                withIOContext {
+                    episode.toDomainEpisode()
+                        ?.let { downloadManager.awaitLockedCopy(episodeSource, episodeAnime, it) }
+                }
                 setupEpisode(episode)
 
                 // AM (LOAD_FAILURE_NOT_FATAL) -->
@@ -2913,6 +2933,76 @@ class PlayerViewModel(
         }
     }
     // <-- AM (A_QUEUED_ENTRY_IS_WATCHED_NOT_SNAPSHOTTED)
+
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    /**
+     * Sets aside the keys to what is queued, while the vault is open to give them, so
+     * that the next episode still opens once Vidi has locked.
+     */
+    private fun keepKeysForPlayback() {
+        viewModelScope.launchIO {
+            combine(
+                stateData.map { it.currentPlaylist }.distinctUntilChanged(),
+                downloadManager.isVaultOpen,
+                // One of them can have been encrypted since.
+                downloadManager.recordChanges,
+            ) { playlist, isOpen, _ -> playlist.takeIf { isOpen } }
+                .filterNotNull()
+                .collectLatest { playlist ->
+                    val state = stateData.value
+                    downloadManager.keepForPlayback(
+                        playlist.mapNotNull { episode ->
+                            val owner = state.playlistOwnerByAnimeId[episode.anime_id] ?: state.currentAnime
+                            owner?.let { it.source to episode.url }
+                        },
+                    )
+                }
+        }
+    }
+    // <-- AM (ENCRYPTED_DOWNLOADS)
+
+    // AM (QUEUE_STAYS_OPEN) -->
+    /**
+     * Keeps the two halves of [PlayerStateData.isHidden] current: which entries in
+     * the queue are known not to be 18+, and whether the lock hides the rest.
+     */
+    private fun observeHiddenEntries() {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            // On the main thread, so a lock is in state before the next frame is drawn.
+            SecureActivityDelegate.hidesAdultFlow.collect { hidesAdult ->
+                updateStateData {
+                    it.copy(
+                        hidesAdult = hidesAdult,
+                        hiddenName = context.stringResource(AMMR.strings.am_queue_hidden_name),
+                    )
+                }
+            }
+        }
+        viewModelScope.launchIO {
+            stateData
+                .distinctUntilChanged { old, new ->
+                    old.currentAnime?.id == new.currentAnime?.id &&
+                        old.playlistUnscoped === new.playlistUnscoped &&
+                        old.playlistOwnerByAnimeId === new.playlistOwnerByAnimeId &&
+                        old.playlistQueuedEntryByEpisodeId === new.playlistQueuedEntryByEpisodeId
+                }
+                .map { state ->
+                    buildSet<Long> {
+                        state.currentAnime?.let { add(it.id) }
+                        addAll(state.playlistUnscoped.mapNotNull { it.anime_id })
+                        addAll(state.playlistOwnerByAnimeId.keys)
+                        state.playlistQueuedEntryByEpisodeId.values.forEach { add(it.id) }
+                    }
+                }
+                .distinctUntilChanged()
+                .collectLatest { animeIds ->
+                    context.appGraph.isAdultContent.subscribeNotAdult(animeIds).collect { notAdult ->
+                        updateStateData { it.copy(entriesNotAdult = notAdult) }
+                    }
+                }
+        }
+    }
+    // <-- AM (QUEUE_STAYS_OPEN)
 
     // AM (PLAYLIST_SWIPE_ACTIONS) -->
     /**
@@ -3793,10 +3883,9 @@ class PlayerViewModel(
 
         // The app's own refresh, not a hand-rolled sync. It runs
         // getAnimeEpisodeUpdate (which extracts the cover and background from the
-        // video), writes those onto the entry, syncs the episode list, and kicks
-        // off LocalSource.generateMissingThumbnails in the background - every one
-        // of which an episode list built here by hand would have skipped, which is
-        // exactly why the first version came up with no artwork.
+        // video), writes those onto the entry, and syncs the episode list - every
+        // one of which an episode list built here by hand would have skipped, which
+        // is exactly why the first version came up with no artwork.
         updateAnimeFromRemote.awaitEpisodesUpdate(
             source = local,
             anime = anime,
@@ -3895,18 +3984,25 @@ class PlayerViewModel(
      * file, which is exactly how LocalSource builds a season entry's url.
      */
     private suspend fun resolveLibraryEpisode(uri: String): Pair<Long, Long>? {
-        val realPath = uri.toUri().realFilePath(
-            context,
-            heldFd = PlayerMediaHolder.heldExternalFd(uri),
-        ) ?: return null
+        val realPath = realPathOfExternal(uri) ?: return null
         return try {
             resolveLocalSourceEpisode(realPath)
-                ?: resolveGrantedFolderEpisode(realPath)
+                // AM (OPEN_ENCRYPTED_FILE): ahead of the granted folders, as a download is
+                // itself whether or not its folder was ever granted.
                 ?: resolveDownloadedEpisode(realPath)
+                ?: resolveGrantedFolderEpisode(realPath)
         } catch (e: Exception) {
             logcat(LogPriority.INFO, e) { "EXTERNAL_PREFERS_LIBRARY lookup failed for $realPath" }
             null
         }
+    }
+
+    // AM (OPEN_ENCRYPTED_FILE)
+    /** Where the file played at [uri] is: for an encrypted one that itself, not what is in it. */
+    private fun realPathOfExternal(uri: String): String? {
+        val file = vaultFiles.fileAt(uri.toUri())
+            ?: return uri.toUri().realFilePath(context, heldFd = PlayerMediaHolder.heldExternalFd(uri))
+        return file.realFilePath(context, heldFd = vaultFiles.descriptorHandedOver(file))
     }
 
     /** Segments of [realPath] below the directory named [dirName], or null. */
@@ -3979,6 +4075,13 @@ class PlayerViewModel(
             ?: runCatching { DocumentsContract.getTreeDocumentId(parsed) }.getOrNull()
     }
 
+    // AM (OPEN_ENCRYPTED_FILE)
+    /** Whether [realPath] is within Vidi's own downloads folder. */
+    private fun isUnderDownloads(realPath: String): Boolean {
+        val folder = storageManager.getDownloadsDirectory()?.uri?.toString()?.let(::folderDocumentIdOf) ?: return false
+        return parentDocumentIdFor(realPath)?.let { it == folder || it.startsWith("$folder/") } == true
+    }
+
     /**
      * The downloaded episode [realPath] is, or null when it is not one.
      *
@@ -3998,6 +4101,20 @@ class PlayerViewModel(
         val segments = segmentsUnder(realPath, storageManager.getDownloadsDirectory()?.name)
             ?: return null
         if (segments.size < 3) return null
+
+        // AM (OPEN_ENCRYPTED_FILE) -->
+        // What is recorded goes first, and is all there is to go by for one whose names
+        // are hidden.
+        downloadProvider.recordOf(segments)?.let { record ->
+            getFavorites.await()
+                .filter { it.source == record.sourceId && DownloadRegistry.key(it.url) == record.animeKey }
+                .forEach { anime ->
+                    getEpisodesByAnimeId.await(anime.id)
+                        .firstOrNull { DownloadRegistry.key(it.url) == record.episodeKey }
+                        ?.let { return anime.id to it.id }
+                }
+        }
+        // <-- AM (OPEN_ENCRYPTED_FILE)
 
         val sourceDirName = segments[0]
         val animeDirName = segments[1]
@@ -4090,6 +4207,15 @@ class PlayerViewModel(
         // be half-true, and routed through switchToAnime rather than
         // changeAnime because changeAnime cancels episodeChangeJob - the job
         // this is running on.
+        val parsedUri = uri.toUri()
+        // AM (OPEN_ENCRYPTED_FILE) -->
+        // Ahead of the library as well, whose episodes ask for the password too and are
+        // told no while Vidi is locked.
+        val encrypted = vaultFiles.fileAt(parsedUri)
+        if (encrypted != null && PlayerMediaHolder.heldExternalFd(uri) == null) {
+            withIOContext { downloadManager.awaitSomeoneFor(encrypted) }
+        }
+        // <-- AM (OPEN_ENCRYPTED_FILE)
         val libraryTarget = resolveLibraryEpisode(uri)
         if (libraryTarget != null) {
             val (animeId, episodeId) = libraryTarget
@@ -4109,20 +4235,41 @@ class PlayerViewModel(
             return
         }
         // <-- AM (EXTERNAL_PREFERS_LIBRARY)
-        val parsedUri = uri.toUri()
+        // AM (OPEN_ENCRYPTED_FILE) -->
+        // Before anything of this session is changed, as the user may not have the
+        // password. A reload of what is held open already needs none.
+        val encryptedName = encrypted?.let {
+            withIOContext { runCatching { UniFile.fromUri(context, it)?.name }.getOrNull() }
+        }
+        val knownTitle = title ?: encryptedName?.removeSuffix(".${AgeFile.EXTENSION}")
+        val isReadable = encrypted == null || PlayerMediaHolder.heldExternalFd(uri) != null ||
+            withIOContext { downloadManager.awaitReadable(encrypted, knownTitle.orEmpty()) }
+        if (!isReadable) {
+            updateUiData { it.copy(isLoadingEpisode = false, isLoadingHosters = false) }
+            showMessage(AMMR.strings.am_vault_still_locked)
+            return
+        }
+        // What Vidi made says what it is, whatever its name has become.
+        val details = encrypted?.let { withIOContext { runCatching { vaultFiles.detailsOf(it) }.getOrNull() } }
+        // <-- AM (OPEN_ENCRYPTED_FILE)
         val source = withIOContext {
             // Touches storage for the display name - see create()'s own note.
-            ExternalPlaybackSource.create(context, parsedUri, title)
+            ExternalPlaybackSource.create(
+                context,
+                parsedUri,
+                // AM (OPEN_ENCRYPTED_FILE)
+                details?.let { "${it.animeTitle} - ${it.episodeName}" } ?: knownTitle,
+            )
         }
         externalSource = source
     // AM (EXTERNAL_FOLDER_GRANT) -->
     // Captured now, while the launching app's grant is alive. Matching the
     // file inside a granted folder is by name, and by the time the user
     // grants one the provider may no longer answer for this URI.
-        val realPath = withIOContext {
-            parsedUri.realFilePath(context, heldFd = PlayerMediaHolder.heldExternalFd(uri))
-        }
+        val realPath = withIOContext { realPathOfExternal(uri) }
         externalFileName = withIOContext {
+            // AM (OPEN_ENCRYPTED_FILE)
+            if (encrypted != null) return@withIOContext encryptedName ?: realPath?.substringAfterLast('/')
             runCatching { UniFile.fromUri(context, parsedUri)?.name }.getOrNull()
         }
         externalFolderPickerStart = realPath?.let { folderPickerStartFor(it) }
@@ -4141,7 +4288,10 @@ class PlayerViewModel(
         // underneath itself.
         val carriedQueue = (externalQueue as? ExternalFolderQueue)
             ?.takeIf { it.indexOf(source.sessionKey) != -1 }
-        if (carriedQueue == null && realPath != null) {
+        // AM (OPEN_ENCRYPTED_FILE): Vidi's own downloads are no local entry, though its
+        // storage folder is one it can read.
+        val isDownload = realPath != null && withIOContext { isUnderDownloads(realPath) }
+        if (carriedQueue == null && realPath != null && !isDownload) {
             val coveringTree = withIOContext { persistedFolderUriFor(realPath) }
             val registered = coveringTree?.let {
                 registerGrantedFolderAsLocalEntry(treeUri = it, resumeSeconds = positionMs / 1000L)
@@ -5184,7 +5334,13 @@ class PlayerViewModel(
                 return prefetch
             }
             // <-- AM (A_STATED_ENTRY_IS_ALREADY_RESOLVED)
-            val hosterList = episodeLoader.getHosters(next.toDomainEpisode()!!, episodeAnime, episodeSource)
+            val hosterList = episodeLoader.getHosters(
+                next.toDomainEpisode()!!,
+                episodeAnime,
+                episodeSource,
+                // AM (ENCRYPTED_DOWNLOADS): the load asks, when its turn comes.
+                mayAsk = false,
+            )
             if (hosterList.isEmpty()) return null
 
             val states = MutableList<HosterState>(hosterList.size) { HosterState.Idle(hosterList[it].hosterName) }
@@ -8089,7 +8245,6 @@ class PlayerViewModel(
         setupPlayerOrientation()
         // AM (ONE_OWNER_FOR_THE_COMPLETION)
         if (completeTheLoad) checkFileLoaded()
-        generateEpisodeThumbnailIfMissing()
         // AM (EXTERNAL_STREAM_COVER)
         captureExternalStreamArtwork()
 
@@ -8121,40 +8276,6 @@ class PlayerViewModel(
     private val _thumbnailGenerated = MutableStateFlow(0L)
     val thumbnailGenerated = _thumbnailGenerated.asStateFlow()
 
-    /**
-     * Lazily generates a missing thumbnail for local episodes only, a few seconds into
-     * playback of this episode specifically. Streaming sources are skipped (no local
-     * folder to save alongside).
-     */
-    private fun generateEpisodeThumbnailIfMissing() {
-        // AM (MERGED_SOURCES) -->
-        val anime = stateData.value.currentEpisodeAnime ?: return
-        // <-- AM (MERGED_SOURCES)
-        val episode = stateData.value.currentEpisode ?: return
-        val episodeId = episode.id ?: return
-        if (!anime.isLocal()) return
-        if (!episode.preview_url.isNullOrBlank()) return
-
-        viewModelScope.launchIO {
-            // Give mpv a moment to decode a real frame, not a black/loading frame.
-            delay(3000)
-            if (player.isReleased) return@launchIO
-            // Only capture if still on the episode this was scheduled for.
-            if (stateData.value.currentEpisode?.id != episodeId) return@launchIO
-            runCatching {
-                val tempFile = File(context.cacheDir, "${episodeId}_auto_thumbnail_tmp.jpg")
-                mpvCommand("screenshot-to-file", tempFile.absolutePath, "video")
-                if (!tempFile.exists()) return@launchIO
-                tempFile.inputStream().use { stream ->
-                    episode.editThumbnail(anime, thumbnailManager, stream)
-                }
-                tempFile.delete()
-            }.onSuccess {
-                _thumbnailGenerated.update { episodeId }
-            }
-        }
-    }
-
     // AM (EXTERNAL_STREAM_COVER) -->
     /** The capture running for the current external entry, cancelled when it changes. */
     private var externalStreamCoverJob: Job? = null
@@ -8167,8 +8288,7 @@ class PlayerViewModel(
      * stream url carries no artwork, so the entry screen the eye icon opens
      * showed a blank cover and its one episode row a blank thumbnail. The frame
      * mpv is already decoding is the one thing on hand that depicts the video,
-     * and the player already turns that frame into artwork - this is the same
-     * capture generateEpisodeThumbnailIfMissing makes.
+     * and the player already turns that frame into artwork.
      *
      * Written to the cache first and pointed at by `thumbnail_url`, BEFORE the
      * entry is anything the library knows about. The custom cover store cannot
@@ -8207,6 +8327,8 @@ class PlayerViewModel(
                     file.parentFile?.mkdirs()
                     mpvCommand("screenshot-to-file", file.absolutePath, "video")
                     if (!file.exists() || file.length() == 0L) return@launchIO
+                    // AM (ENCRYPTED_CACHE)
+                    cacheFiles.convert(file)
                     val fileUrl = "file://${file.absolutePath}"
                     updateAnime.await(AnimeUpdate(id = anime.id, thumbnailUrl = fileUrl))
                     // Bumped so the image loader re-reads rather than serving
@@ -8259,7 +8381,8 @@ class PlayerViewModel(
         if (coverCache.getCustomCoverFile(animeId).exists()) return
         if (!file.exists() || file.length() == 0L) return
         runCatching {
-            file.inputStream().use { stream ->
+            // AM (ENCRYPTED_CACHE)
+            cacheFiles.inputStream(file).use { stream ->
                 favorited.editCover(coverManager, stream, updateAnime, coverCache)
             }
         }.onFailure {
@@ -8269,7 +8392,7 @@ class PlayerViewModel(
 
     /** Where an external entry's capture is kept until it can be promoted. */
     private fun externalStreamArtworkFile(animeId: Long): File =
-        File(File(context.cacheDir, EXTERNAL_ARTWORK_DIR), "$animeId.png")
+        File(File(context.cacheDir, CacheEncryption.EXTERNAL_ARTWORK_DIR), "$animeId.png")
     // <-- AM (EXTERNAL_STREAM_COVER)
 
     private fun setMpvOptions() {
@@ -8975,6 +9098,11 @@ class PlayerViewModel(
         updateStateData { it.copy(currentEpisodeAnime = anime, currentEpisodeSource = source) }
         // <-- AM (MERGED_SOURCES)
 
+        // AM (ENCRYPTED_DOWNLOADS): before it is settled whether this one is online, and
+        // before any stream there is of it, prefetched or not.
+        val isUnlocked = withIOContext {
+            chosenEpisode.toDomainEpisode()?.let { downloadManager.awaitLockedCopy(source, anime, it) } == true
+        }
         setupEpisode(chosenEpisode)
 
         return withIOContext {
@@ -9014,7 +9142,7 @@ class PlayerViewModel(
                 displayAnime = displayAnime,
                 // AM (PREFETCH_FOLLOWS_THE_QUEUE): awaits a resolve already in
                 // flight rather than starting a second copy of it beside one.
-                prefetched = (stated ?: awaitPrefetchedFor(chosenEpisode.id))?.hosterList,
+                prefetched = (stated ?: if (isUnlocked) null else awaitPrefetchedFor(chosenEpisode.id))?.hosterList,
             )
             // <-- AM (CONTENT_AGNOSTIC_SESSION)
             val resolved = try {
@@ -9212,6 +9340,20 @@ class PlayerViewModel(
 
     /** Switches playback to [episodeId]; [autoPlay] indicates an automatic transition. */
     fun changeEpisode(episodeId: Long?, autoPlay: Boolean = false) {
+        // AM (QUEUE_STAYS_OPEN) -->
+        // Every way of moving through the queue comes through here. With nothing on
+        // screen it goes ahead: there is nothing to see, and coming back to an 18+
+        // episode asks to unlock.
+        val target = stateData.value.let { state ->
+            state.playlistUnscoped.ifEmpty { state.currentPlaylist }.firstOrNull { it.id == episodeId }
+        }
+        if (target != null && SecureActivityDelegate.hidesAdultOnScreen && stateData.value.isAdult(target)) {
+            SecureActivityDelegate.requestUnlock { changeEpisode(episodeId, autoPlay) }
+            return
+        }
+        SecureActivityDelegate.dropUnlockRequest()
+        // <-- AM (QUEUE_STAYS_OPEN)
+
         if (stateData.value.isCasting) {
             castManager.stopRemoteMediaClient()
             updateCastUiData { it.copy(isLoadingEpisode = true) }
@@ -10629,6 +10771,10 @@ class PlayerViewModel(
     // PlayerMediaHolder.release() now calls this directly once ViewModelProvider
     // no longer does. See release()'s own doc comment for why.
     public override fun onCleared() {
+        // AM (ENCRYPTED_DOWNLOADS)
+        downloadManager.forgetPlayback()
+        // AM (QUEUE_STAYS_OPEN)
+        SecureActivityDelegate.dropUnlockRequest()
     // <-- AM (SERVICE_OWNED_VIEWMODEL)
         cancelQualitySwitch()
         // AM (PREPARED_EPISODE_SWITCH)
@@ -11421,7 +11567,15 @@ class PlayerViewModel(
                         updateAnime,
                         backgroundCache,
                     )
-                    ArtType.Thumbnail -> episode.editThumbnail(anime, thumbnailManager, imageStream())
+                    ArtType.Thumbnail -> {
+                        episode.editThumbnail(anime, thumbnailManager, imageStream())
+                        // AM (THUMBNAIL_ON_DEMAND): the row until now named the
+                        // video's own frame, not the file this just wrote.
+                        val episodeId = episode.id
+                        if (anime.isLocal() && episodeId != null) {
+                            updateEpisode.await(EpisodeUpdate(id = episodeId, previewUrl = episode.preview_url))
+                        }
+                    }
                 }
 
                 if (anime.isLocal() || anime.favorite) {
@@ -11509,7 +11663,8 @@ class PlayerViewModel(
 
         newFile.delete()
         tempFile.renameTo(newFile)
-        return newFile.takeIf { it.exists() }?.inputStream()
+        // AM (ENCRYPTED_CACHE): open, it can be read to its end without being left behind.
+        return newFile.takeIf { it.exists() }?.inputStream()?.also { newFile.delete() }
     }
 
     private fun generateFilename(
@@ -11687,6 +11842,14 @@ class PlayerViewModel(
         val incognitoMode: Boolean = false,
         val currentPlaylist: List<Episode> = emptyList(),
         val currentPlaylistIndex: Int = -1,
+        // AM (QUEUE_STAYS_OPEN) -->
+        /** The app is locked with the queue live, and 18+ entries are not part of what is. */
+        val hidesAdult: Boolean = false,
+        /** What a hidden episode is called. */
+        val hiddenName: String = "",
+        /** Entries of the queue known not to be 18+ - see [isAdult]. */
+        val entriesNotAdult: Set<Long> = emptySet(),
+        // <-- AM (QUEUE_STAYS_OPEN)
         // AM (PLAYBACK_QUEUE) -->
         /**
          * The queue's episode ids as they were when this playlist was built -
@@ -11878,6 +12041,36 @@ class PlayerViewModel(
         val canDownloadEpisodes: Boolean
             get() = currentAnime != null && currentAnime.source != LocalSource.ID
         // <-- AM (LOCAL_SOURCE_DOWNLOAD)
+
+        // AM (QUEUE_STAYS_OPEN) -->
+        /**
+         * Whether [episode] belongs to an 18+ entry - its own, or the one it was
+         * queued as. An entry not looked up yet counts as one.
+         */
+        fun isAdult(episode: Episode): Boolean {
+            val queuedAs = episode.id?.let { playlistQueuedEntryByEpisodeId[it] } ?: currentAnime
+            return listOfNotNull(episode.anime_id, queuedAs?.id).any { it !in entriesNotAdult }
+        }
+
+        /** Whether the queue may show or play [episode] only once unlocked. */
+        fun isHidden(episode: Episode): Boolean = hidesAdult && isAdult(episode)
+
+        /** [displayNameOf] as the queue shows it while the app may be locked. */
+        fun queueNameOf(episode: Episode): String {
+            return if (isHidden(episode)) hiddenName else displayNameOf(episode)
+        }
+
+        /** The entry [episode] was queued as, by the name the queue shows for it. */
+        fun queueSourceOf(episode: Episode): String? {
+            if (isHidden(episode)) return hiddenName
+            return episode.id?.let { playlistQueuedEntryByEpisodeId[it] }?.title ?: currentAnime?.title
+        }
+
+        /** Null for a hidden episode, which leaves a search nothing but [queueNameOf] to match. */
+        fun queueSearchFieldsOf(episode: Episode): EpisodeSearchFields? {
+            return if (isHidden(episode)) null else searchFieldsOf(episode)
+        }
+        // <-- AM (QUEUE_STAYS_OPEN)
 
         // AM (EPISODE_NAMES) -->
         /**
@@ -12250,7 +12443,6 @@ class PlayerViewModel(
         // black frame mpv opens on, and the cache directory a capture waits in
         // until the entry is favorited and it can be promoted.
         private const val COVER_CAPTURE_LEAD_IN_MS = 3000L
-        private const val EXTERNAL_ARTWORK_DIR = "external_artwork"
         // <-- AM (EXTERNAL_STREAM_COVER)
         // <-- AM (PINCH_ZOOM)
     }

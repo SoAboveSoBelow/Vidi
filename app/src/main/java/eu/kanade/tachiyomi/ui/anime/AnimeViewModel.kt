@@ -9,6 +9,7 @@ import androidx.compose.ui.util.fastAny
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import animiru.domain.anime.interactor.GetDisplayedTags
+import animiru.domain.download.model.DownloadKey
 // AM (TRASH)
 import animiru.domain.trash.model.TrashedItem
 import animiru.domain.episode.interactor.GetEpisodeTags
@@ -190,6 +191,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.image.VideoFrameUrl
 import tachiyomi.source.local.isLocal
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicBoolean
@@ -469,6 +471,8 @@ class AnimeViewModel(
                 downloadManager.queueState,
             ) { animeAndEpisodesAndSeasons, _, _ -> animeAndEpisodesAndSeasons }
                 .collectLatest { (anime, order, seasons) ->
+                    // AM (ENCRYPTED_DOWNLOADS)
+                    downloadManager.showing(anime)
                     // AM (CUSTOM_EPISODE_ORDER) -->
                     val mergedChildren = mergedChildrenById(anime)
                     // <-- AM (CUSTOM_EPISODE_ORDER)
@@ -2302,9 +2306,9 @@ class AnimeViewModel(
     fun setEpisodeViewMode(viewMode: EpisodeViewMode) {
         val anime = successState?.anime ?: return
         // AM (VIEW_MODE_REFRESH_LOCAL_ONLY) -->
-        // The refresh only exists to populate thumbnails, and the only pipeline
-        // that produces one from a sync is LocalSource.generateMissingThumbnails
-        // (ffmpeg over the local file). A remote source can only ever return a
+        // The refresh only exists to populate thumbnails, and the only sync that
+        // gives an episode one is LocalSource's (see VideoFrameUrl), for rows
+        // stored before it did. A remote source can only ever return a
         // preview_url it chose to publish, which almost none do - so for remote
         // entries this was a full episode-list fetch, every toggle, for nothing.
         //
@@ -4596,5 +4600,16 @@ sealed class EpisodeList {
     ) : EpisodeList() {
         val id = episode.id
         val isDownloaded = downloadState == Download.State.DOWNLOADED
+
+        // AM (THUMBNAIL_ON_DEMAND) -->
+        /**
+         * A frame of this episode's download, for a source that publishes no
+         * preview of its own. A local episode's previewUrl already is one.
+         */
+        val downloadFrameUrl: String?
+            get() = owner
+                ?.takeIf { isDownloaded && !it.isLocal() }
+                ?.let { VideoFrameUrl.ofDownload(it.source, DownloadKey.of(episode.url)) }
+        // <-- AM (THUMBNAIL_ON_DEMAND)
     }
 }

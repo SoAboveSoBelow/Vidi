@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import dev.zacsweers.metro.AppScope
@@ -36,11 +37,16 @@ import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.backup.BackupFileValidator
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
+import eu.kanade.tachiyomi.data.vault.VaultBackups
 import eu.kanade.tachiyomi.util.system.DeviceUtil
 import eu.kanade.tachiyomi.util.system.workManager
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import logcat.LogPriority
+import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.components.LazyColumnWithAction
@@ -179,6 +185,8 @@ class RestoreBackupViewModel(
     @Assisted private val uri: String,
     private val backupFileValidator: BackupFileValidator,
     private val context: Context,
+    // AM (ENCRYPTED_BACKUPS)
+    private val vaultBackups: VaultBackups,
 ) : ViewModel() {
 
     val state: StateFlow<RestoreBackupViewModel.State>
@@ -192,7 +200,16 @@ class RestoreBackupViewModel(
     }
 
     init {
-        validate(uri.toUri())
+        // AM (ENCRYPTED_BACKUPS): once it can be read, which can take asking for its password.
+        viewModelScope.launchIO {
+            try {
+                vaultBackups.awaitReadable(uri.toUri())
+            } catch (e: IOException) {
+                logcat(LogPriority.WARN, e)
+            }
+            // Which says what is wrong if it still cannot be.
+            validate(uri.toUri())
+        }
     }
 
     fun toggle(setter: (RestoreOptions, Boolean) -> RestoreOptions, enabled: Boolean) {

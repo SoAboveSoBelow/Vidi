@@ -175,6 +175,9 @@ fun UpdatesBottomBar(
 ) {
     val context = LocalContext.current
     val playerPreferences: PlayerPreferences = remember { context.appGraph.playerPreferences }
+    // AM (ENCRYPTED_DOWNLOADS)
+    val isEncrypted = selected.singleOrNull()?.update
+        ?.let { context.appGraph.downloadManager.isEncrypted(it.sourceId, it.episodeUrl) } == true
     AnimeBottomActionMenu(
         visible = selected.isNotEmpty(),
         modifier = Modifier.fillMaxWidth(),
@@ -208,7 +211,10 @@ fun UpdatesBottomBar(
         }.takeIf { selected.fastAny { it.downloadStateProvider() == Download.State.DOWNLOADED } },
         onExternalClicked = {
             onOpenEpisode(selected[0], true)
-        }.takeIf { !playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 },
+        }.takeIf {
+            // AM (ENCRYPTED_DOWNLOADS): no other app can open one.
+            !playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 && !isEncrypted
+        },
         onInternalClicked = {
             onOpenEpisode(selected[0], true)
         }.takeIf { playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 },

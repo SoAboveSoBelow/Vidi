@@ -24,6 +24,7 @@ import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
+import tachiyomi.source.local.LocalSource
 
 // AM (BROWSE_SCROLLER) -->
 /**
@@ -169,8 +170,19 @@ class ClipVideoResolver(
         // from a LaunchedEffect, and a merge of downloaded clips froze the
         // screen for seconds on open, one card's queries at a time.
         withIOContext {
-            storedEpisode?.takeIf { episodeLoader.isDownload(it, anime) }
-                ?.let { episode -> downloadedPlayable(anime, episode, source) }
+            // AM (ENCRYPTED_DOWNLOADS): one with a hidden name is not known to be one until then.
+            if (!speculative) storedEpisode?.let { downloadManager.awaitLockedCopy(source, anime, it) }
+            storedEpisode?.takeIf { episodeLoader.isDownload(it, anime) }?.let { episode ->
+                // AM (ENCRYPTED_DOWNLOADS): only a card the user is on asks for the
+                // password, not one being got ready for them. Without it the card stays
+                // unresolved: streaming instead would play what the user has locked, and
+                // never ask.
+                if (downloadManager.awaitReadable(source, anime, episode, mayAsk = !speculative)) {
+                    downloadedPlayable(anime, episode, source)
+                } else {
+                    Result.Unresolved
+                }
+            }
         }?.let { return it }
         // <-- AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
         // AM (CLIP_RESOLVE_ONLY_CACHES_SUCCESS) -->
@@ -217,7 +229,13 @@ class ClipVideoResolver(
                     ?: return@withIOContext Result.Unresolved
                 // <-- AM (ENTRY_SCROLLER)
 
-                val hosters = episodeLoader.getHosters(episode, anime, source)
+                val hosters = episodeLoader.getHosters(
+                    episode,
+                    anime,
+                    source,
+                    // AM (ENCRYPTED_DOWNLOADS): a download has asked above.
+                    mayAsk = !speculative && anime.source == LocalSource.ID,
+                )
                 // AM (SCROLLER_QUALITY): the selection rather than just the
                 // video, so the card can offer the qualities it was chosen
                 // from. The walk is the same one and costs the same requests.

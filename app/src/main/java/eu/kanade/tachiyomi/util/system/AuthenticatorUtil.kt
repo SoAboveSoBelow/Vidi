@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.util.system
 
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.CallSuper
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators
@@ -8,10 +10,12 @@ import androidx.biometric.BiometricPrompt
 import androidx.biometric.BiometricPrompt.AuthenticationError
 import androidx.biometric.auth.AuthPromptCallback
 import androidx.biometric.auth.startClass2BiometricOrCredentialAuthentication
+import androidx.biometric.auth.startClass3BiometricOrCredentialAuthentication
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.isAuthenticating
 import kotlinx.coroutines.suspendCancellableCoroutine
+import mihon.app.di.appGraph
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import kotlin.coroutines.resume
@@ -24,21 +28,45 @@ object AuthenticatorUtil {
      */
     var isAuthenticating = false
 
+    // AM (ONE_PROMPT_PER_VISIT) -->
+    private val recentAuthentication = RecentAuthentication { SystemClock.elapsedRealtime() }
+
+    /** The next setting change asks again: the user has left the app. */
+    fun forgetRecentAuthentication() = recentAuthentication.forget()
+    // <-- AM (ONE_PROMPT_PER_VISIT)
+
     /**
      * Launches biometric prompt.
      *
      * @param title String title that will be shown on the prompt
      * @param subtitle Optional string subtitle that will be shown on the prompt
      * @param confirmationRequired Whether require explicit user confirmation after passive biometric is recognized
+     * @param opensKeys Whether the phone's key store has to accept it, which it does not a basic face unlock
      * @param callback Callback object to handle the authentication events
      */
     fun FragmentActivity.startAuthentication(
         title: String,
         subtitle: String? = null,
         confirmationRequired: Boolean = true,
+        // AM (ENCRYPTED_DOWNLOADS)
+        opensKeys: Boolean = false,
         callback: AuthenticationCallback,
     ) {
         isAuthenticating = true
+        // AM (ENCRYPTED_DOWNLOADS) -->
+        // Older versions of Android have no prompt for this combination.
+        if (opensKeys && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            startClass3BiometricOrCredentialAuthentication(
+                crypto = null,
+                title = title,
+                subtitle = subtitle,
+                confirmationRequired = confirmationRequired,
+                executor = ContextCompat.getMainExecutor(this),
+                callback = callback,
+            )
+            return
+        }
+        // <-- AM (ENCRYPTED_DOWNLOADS)
         startClass2BiometricOrCredentialAuthentication(
             title = title,
             subtitle = subtitle,
@@ -51,11 +79,27 @@ object AuthenticatorUtil {
     suspend fun FragmentActivity.authenticate(
         title: String,
         subtitle: String? = stringResource(MR.strings.confirm_lock_change),
+    ): Boolean {
+        // AM (APP_PASSWORD): whoever knows the phone's PIN is not to get past it here.
+        if (!appGraph.vault.usesAppPassword) return authenticateWithPhone(title, subtitle)
+        return recentAuthentication.isValid ||
+            appGraph.vault.awaitConfirmation(title).also { if (it) recentAuthentication.record() }
+    }
+
+    private suspend fun FragmentActivity.authenticateWithPhone(
+        title: String,
+        subtitle: String?,
     ): Boolean = suspendCancellableCoroutine { cont ->
         if (!isAuthenticationSupported()) {
             cont.resume(true)
             return@suspendCancellableCoroutine
         }
+        // AM (ONE_PROMPT_PER_VISIT) -->
+        if (recentAuthentication.isValid) {
+            cont.resume(true)
+            return@suspendCancellableCoroutine
+        }
+        // <-- AM (ONE_PROMPT_PER_VISIT)
 
         startAuthentication(
             title,
@@ -66,6 +110,8 @@ object AuthenticatorUtil {
                     result: BiometricPrompt.AuthenticationResult,
                 ) {
                     super.onAuthenticationSucceeded(activity, result)
+                    // AM (ONE_PROMPT_PER_VISIT)
+                    recentAuthentication.record()
                     cont.resume(true)
                 }
 

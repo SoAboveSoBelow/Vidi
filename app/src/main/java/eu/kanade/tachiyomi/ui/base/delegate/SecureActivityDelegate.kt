@@ -4,24 +4,33 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.tachiyomi.data.vault.AppPassword
+import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.security.UnlockActivity
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.isAuthenticationSupported
+import eu.kanade.tachiyomi.util.system.powerManager
 import eu.kanade.tachiyomi.util.view.setSecureScreen
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import mihon.app.di.appGraph
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -30,135 +39,185 @@ interface SecureActivityDelegate {
     fun registerSecureActivity(activity: AppCompatActivity)
 
     companion object {
+        // AM (LOCK_FOLLOWS_USE) -->
+        private val lock = AppLock { SystemClock.elapsedRealtime() }
+
         /**
-         * Set to true if we need the first activity to authenticate.
-         *
-         * Always require unlock if app is killed.
+         * Playback is running, or will be once the load in flight finishes.
+         * Reported by [eu.kanade.tachiyomi.ui.player.PlayerBackgroundPlaybackService],
+         * which owns the session whichever screen started it.
          */
-        var requireUnlock = true
+        @Volatile
+        var isPlaybackActive = false
+            private set
+
+        /** Playing where the user can be taken to be there: with the phone's screen on. */
+        val isPlaybackInUse: Boolean
+            get() = isPlaybackActive && Injekt.get<Context>().powerManager.isInteractive
+
+        // AM (QUEUE_STAYS_OPEN): the lock as last decided, for the UI to follow.
+        private val _isLocked = MutableStateFlow(lock.isLocked)
+        val isLocked = _isLocked.asStateFlow()
+
+        /** Whether an activity has to authenticate. Always the case in a new process. */
+        val requireUnlock: Boolean
+            get() = isLocked.value
+
+        private val preferences: SecurityPreferences
+            get() = Injekt.get<Context>().appGraph.securityPreferences
+
+        /**
+         * The one place the lock is decided.
+         *
+         * The app is in use while any of it is on screen, picture-in-picture
+         * included, and while it is playing with the phone's screen on. Turning the
+         * phone off starts the timer whether or not it is playing, and so does
+         * pausing: a paused session's notification can stay up for hours after the
+         * user has gone.
+         *
+         * All of it is read here, under the lock, rather than carried in by the caller,
+         * so that a pause and a trip to the background landing together cannot each
+         * decide on the other's old value.
+         */
+        @Synchronized
+        private fun update() {
+            if (!preferences.useAuthenticator.get()) {
+                lock.forgetIdle()
+                return
+            }
+            val onScreen = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            // On older APIs the prompt is an activity outside the app.
+            if (onScreen || isPlaybackInUse || AuthenticatorUtil.isAuthenticating) {
+                lock.onUse(preferences.lockAppAfter.get(), userReturned = onScreen)
+            } else {
+                lock.onIdle(screenOff = !Injekt.get<Context>().powerManager.isInteractive)
+            }
+            _isLocked.value = lock.isLocked
+        }
+
+        /**
+         * The phone's screen went off. Recorded from the event itself, since the
+         * screen can already be on again by the time this runs.
+         */
+        @Synchronized
+        fun onScreenOff() {
+            // AM (ONE_PROMPT_PER_VISIT)
+            AuthenticatorUtil.forgetRecentAuthentication()
+            if (preferences.useAuthenticator.get()) lock.onIdle(screenOff = true)
+            update()
+        }
+
+        fun onScreenOn() = update()
+
+        fun onApplicationStopped() {
+            // AM (ONE_PROMPT_PER_VISIT)
+            AuthenticatorUtil.forgetRecentAuthentication()
+            update()
+        }
+
+        fun onApplicationStart() = update()
+
+        fun onPlaybackActiveChanged(active: Boolean) {
+            isPlaybackActive = active
+            update()
+        }
+
+        /**
+         * A play or skip pressed on the notification, the lock screen or a headset.
+         *
+         * Settled before it is carried out: playing is use, so without this,
+         * pressing play on a session left paused would unlock the app for whoever
+         * pressed it.
+         */
+        @Synchronized
+        fun onPlaybackCommand() {
+            if (preferences.useAuthenticator.get()) lock.settle(preferences.lockAppAfter.get())
+            _isLocked.value = lock.isLocked
+        }
+
+        /** [unlockedWith] is set if it was the app password. */
+        fun unlock(unlockedWith: AppPassword.Outcome.Right? = null) {
+            synchronized(this) {
+                lock.unlock()
+                _isLocked.value = false
+            }
+            // AM (ENCRYPTED_DOWNLOADS): straight after the fingerprint or PIN, which is
+            // what lets the phone give the key back.
+            Injekt.get<Context>().appGraph.vault.resume(unlockedWith)
+            // AM (QUEUE_STAYS_OPEN)
+            _unlockRequest.getAndUpdate { null }?.invoke()
+        }
+        // <-- AM (LOCK_FOLLOWS_USE)
+
+        // AM (QUEUE_STAYS_OPEN) -->
+        private var heldAccess: Pair<SecurityPreferences, QueueAccess>? = null
+
+        // AM (DUMMY_PASSWORD): by the settings of the one that is open, which can change.
+        internal val queueAccess: QueueAccess
+            get() = synchronized(this) {
+                val current = preferences
+                val held = heldAccess?.takeIf { it.first === current }
+                    ?: (current to QueueAccess(current)).also { heldAccess = it }
+                held.second
+            }
+
+        /** The queue is live behind the lock, and 18+ entries are hidden in it. */
+        val hidesAdultFlow: Flow<Boolean>
+            get() = combine(
+                isLocked,
+                preferences.useAuthenticator.changes(),
+                preferences.keepQueueOpen.changes(),
+                preferences.lockAdultQueue.changes(),
+            ) { locked, enabled, queueLive, lockAdult -> locked && enabled && queueLive && lockAdult }
+                .distinctUntilChanged()
+
+        /** [hidesAdultFlow] as it is now, and only where there is a screen to hide it from. */
+        val hidesAdultOnScreen: Boolean
+            get() = isLocked.value &&
+                preferences.useAuthenticator.get() &&
+                preferences.keepQueueOpen.get() &&
+                preferences.lockAdultQueue.get() &&
+                ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                Injekt.get<Context>().powerManager.isInteractive
+
+        private val _unlockRequest = MutableStateFlow<(() -> Unit)?>(null)
+
+        /** What is waiting on the user unlocking the app, if anything. */
+        internal val unlockRequest = _unlockRequest.asStateFlow()
+
+        /** The player may stay up over a locked app, with nothing waiting on an unlock. */
+        internal val isQueueOpen: Boolean
+            get() = queueAccess.isOpen && unlockRequest.value == null
+
+        /** Asks to unlock although the queue is live, and runs [then] if the user does. */
+        fun requestUnlock(then: () -> Unit) {
+            _unlockRequest.value = then
+        }
+
+        fun dropUnlockRequest() {
+            _unlockRequest.value = null
+        }
+        // <-- AM (QUEUE_STAYS_OPEN)
 
         // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
+        // PlayerActivity's own record of having handed its session to pip or to the
+        // notification. Read back by its pip registration only; the lock used to be
+        // held off by these and is not any more, since nothing but another
+        // PlayerActivity ever cleared them.
         private var isPipActive = false
         private var isBackgroundServiceActive = false
 
-        /**
-         * True while mpv keeps running via PIP or the background-audio (notification)
-         * service with no activity visible. The app-lock timer must not arm while this
-         * is true, since the user is still actively using the player.
-         *
-         * AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-         * internal (not private) so setAppLock() below can also consult it directly -
-         * see that call site for why.
-         * <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
-         */
         internal val isBackgroundPlaybackActive: Boolean
             get() = isPipActive || isBackgroundServiceActive
 
-        /**
-         * True if the most recent [onApplicationStopped] call was skipped because of
-         * [isBackgroundPlaybackActive]. By the time [onApplicationStart] runs on return,
-         * the activity has usually already cleared the flags above (e.g. onStart() stopping
-         * the background service) - so onApplicationStart() can't just recheck them. This
-         * remembers that the stop didn't count, so the next start doesn't arm the lock either.
-         */
-        private var wasBackgroundPlaybackExempt = false
-
-        fun setPipActive(context: Context, active: Boolean) {
+        fun setPipActive(active: Boolean) {
             isPipActive = active
-            if (!isBackgroundPlaybackActive) deferredApplicationStoppedCheck(context)
         }
 
-        fun setBackgroundServiceActive(context: Context, active: Boolean) {
+        fun setBackgroundServiceActive(active: Boolean) {
             isBackgroundServiceActive = active
-            if (!isBackgroundPlaybackActive) deferredApplicationStoppedCheck(context)
-        }
-
-        /**
-         * Clears the PIP flag without triggering the catch-up [onApplicationStopped] check.
-         * Use this specifically when PIP is exiting straight into background (notification)
-         * playback: [eu.kanade.tachiyomi.ui.player.PlayerBackgroundPlaybackService] starting
-         * is asynchronous, so [isBackgroundServiceActive] won't be true yet at this point even
-         * though playback is genuinely continuing - a normal [setPipActive] call here would
-         * see both flags false and wrongly consume the exemption before the service catches up.
-         */
-        fun clearPipForBackgroundHandoff() {
-            isPipActive = false
-        }
-
-        /**
-         * Posts the catch-up check instead of running it inline. When the last exemption
-         * clears as part of resuming to the foreground (e.g. PlayerActivity.onStart() calling
-         * stopBackgroundPlayback()), this runs mid-callback, before ProcessLifecycleOwner's own
-         * state has updated to STARTED - so the isAtLeast(STARTED) guard below can't yet see
-         * that we're resuming, and would wrongly arm the lock on every notification-to-player
-         * switch. Posting defers evaluation until after the current lifecycle dispatch (and
-         * ProcessLifecycleOwner's own state update) has settled.
-         */
-        private fun deferredApplicationStoppedCheck(context: Context) {
-            Handler(Looper.getMainLooper()).post { onApplicationStopped(context) }
         }
         // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
-
-        fun onApplicationStopped(context: Context) {
-            val preferences = context.appGraph.securityPreferences
-            if (!preferences.useAuthenticator.get()) return
-
-            // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-            // Don't arm the lock timer while PIP or background (notification) playback
-            // is keeping the player alive with the screen off.
-            if (isBackgroundPlaybackActive) {
-                wasBackgroundPlaybackExempt = true
-                return
-            }
-            if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
-            wasBackgroundPlaybackExempt = false
-            // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
-
-            if (!AuthenticatorUtil.isAuthenticating) {
-                // Return if app is closed in locked state
-                if (requireUnlock) return
-                // Save app close time if lock is delayed
-                if (preferences.lockAppAfter.get() > 0) {
-                    preferences.lastAppClosed.set(System.currentTimeMillis())
-                }
-            }
-        }
-
-        /**
-         * Checks if unlock is needed when app comes foreground.
-         */
-        fun onApplicationStart(context: Context) {
-            val preferences = context.appGraph.securityPreferences
-            if (!preferences.useAuthenticator.get()) return
-
-            // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-            // The stop that preceded this start didn't count (PIP/background playback
-            // was active) - don't recompute requireUnlock, including the "Always" case
-            // below, which would otherwise ignore the exemption entirely.
-            if (wasBackgroundPlaybackExempt) {
-                wasBackgroundPlaybackExempt = false
-                preferences.lastAppClosed.delete()
-                return
-            }
-            // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
-
-            val lastClosedPref = preferences.lastAppClosed
-
-            // `requireUnlock` can be true on process start or if app was closed in locked state
-            if (!AuthenticatorUtil.isAuthenticating && !requireUnlock) {
-                requireUnlock = when (val lockDelay = preferences.lockAppAfter.get()) {
-                    -1 -> false // Never
-                    0 -> true // Always
-                    else -> lastClosedPref.get() + lockDelay * 60_000 <= System.currentTimeMillis()
-                }
-            }
-
-            lastClosedPref.delete()
-        }
-
-        fun unlock() {
-            requireUnlock = false
-        }
     }
 }
 
@@ -178,6 +237,34 @@ class SecureActivityDelegateImpl : SecureActivityDelegate, DefaultLifecycleObser
 
     override fun onCreate(owner: LifecycleOwner) {
         setSecureScreen()
+        // AM (QUEUE_STAYS_OPEN) -->
+        // Resuming has asked for whatever was closed by then - see onResume. This is
+        // for what closes afterwards, so it acts on the closing and not on finding it
+        // closed: that would be a second prompt over the first, which the system does
+        // not merge while the first is still being created.
+        if (activity is MainActivity) {
+            activity.lifecycleScope.launch {
+                activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    var wasOpen = SecureActivityDelegate.isQueueOpen
+                    combine(
+                        SecureActivityDelegate.queueAccess.changes,
+                        SecureActivityDelegate.unlockRequest,
+                    ) { _, _ -> SecureActivityDelegate.isQueueOpen }
+                        .collect { isOpen ->
+                            val hasClosed = wasOpen && !isOpen
+                            wasOpen = isOpen
+                            if (hasClosed) setAppLock()
+                        }
+                }
+            }
+        }
+        // <-- AM (QUEUE_STAYS_OPEN)
+        // AM (NO_PROMPT_FROM_PIP): the resume of an expanding window can come before
+        // it has stopped being picture-in-picture, and this always comes after.
+        activity.addOnPictureInPictureModeChangedListener { info ->
+            val isResumed = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (!info.isInPictureInPictureMode && isResumed) setAppLock()
+        }
     }
 
     override fun onResume(owner: LifecycleOwner) {
@@ -197,27 +284,27 @@ class SecureActivityDelegateImpl : SecureActivityDelegate, DefaultLifecycleObser
 
     private fun setAppLock() {
         if (!securityPreferences.useAuthenticator.get()) return
-        if (activity.isAuthenticationSupported()) {
+        // AM (APP_PASSWORD): which needs nothing of the phone.
+        if (activity.appGraph.vault.usesAppPassword || activity.isAuthenticationSupported()) {
             if (!SecureActivityDelegate.requireUnlock) return
-            // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-            // Don't prompt for unlock while PIP or background (notification) playback
-            // is actively keeping the player alive. This is the same guarantee that
-            // already stops the lock timer from arming in that state (see
-            // isBackgroundPlaybackActive above) - extended here to also cover the
-            // prompt itself, not just whether it gets armed. Needed specifically
-            // because a synthetic back-stack Activity (MainActivity, inserted ahead of
-            // PlayerActivity so PlayerActivity is never its task's bare root when
-            // reopened from the background-playback notification - see
-            // PlayerBackgroundPlaybackService.buildReopenPendingIntent()) briefly
-            // resumes as part of constructing that stack, running this same check
-            // before PlayerActivity's own onStart()/exemption bookkeeping has had a
-            // chance to run. Only ever short-circuits while playback is genuinely
-            // still active in the background - idle-timeout locking with nothing
-            // playing is untouched, since isBackgroundPlaybackActive is false there
-            // and requireUnlock is evaluated normally above.
-            if (SecureActivityDelegate.isBackgroundPlaybackActive) return
-            // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
-            activity.startActivity(Intent(activity, UnlockActivity::class.java))
+            // AM (NO_PROMPT_FROM_PIP): turning the phone on resumes a pinned window. A
+            // prompt opened from there takes the window with it when it closes, and
+            // the app is then opened, and locked, all over again. Expanding asks.
+            if (activity.isInPictureInPictureMode) return
+            // AM (QUEUE_STAYS_OPEN): the player is hosted by MainActivity alone.
+            val hostsPlayer = activity is MainActivity
+            if (hostsPlayer && SecureActivityDelegate.isQueueOpen) return
+            // AM (LOCK_PROMPT_IS_NOT_LEAVING) -->
+            // Opened by the app over itself, so not the user leaving. Without the flag
+            // the system tells the activity underneath that they have, and acts on its
+            // auto-enter registration too: a player still playing went into
+            // picture-in-picture, in a task of its own, in front of the prompt.
+            activity.startActivity(
+                Intent(activity, UnlockActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                    .putExtra(UnlockActivity.EXTRA_HOSTS_PLAYER, hostsPlayer),
+            )
+            // <-- AM (LOCK_PROMPT_IS_NOT_LEAVING)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
             } else {

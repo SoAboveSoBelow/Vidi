@@ -21,6 +21,7 @@ import animiru.domain.player.service.PlayerPreferences
 import aniyomi.domain.queue.repository.QueueRepository
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.DelicateCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -42,6 +43,7 @@ import eu.kanade.tachiyomi.data.coil.AnimeCoverKeyer
 import eu.kanade.tachiyomi.data.coil.AnimeImageFetcher
 import eu.kanade.tachiyomi.data.coil.AnimeKeyer
 import eu.kanade.tachiyomi.data.coil.BufferedSourceFetcher
+import eu.kanade.tachiyomi.data.coil.VideoFrameFetcher
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.syncmiru.SyncDataJob
 import eu.kanade.tachiyomi.data.media.PlaybackPace
@@ -52,6 +54,7 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.util.system.DeviceUtil
+import eu.kanade.tachiyomi.util.system.ProcessName
 import eu.kanade.tachiyomi.util.system.WebViewUtil
 import eu.kanade.tachiyomi.util.system.animatorDurationScale
 import eu.kanade.tachiyomi.util.system.cancelNotification
@@ -59,6 +62,8 @@ import eu.kanade.tachiyomi.util.system.isDebugBuildType
 import eu.kanade.tachiyomi.util.system.notify
 import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import logcat.AndroidLogcatLogger
@@ -72,6 +77,7 @@ import mihon.core.migration.Migration
 import mihon.core.migration.Migrator
 import org.conscrypt.Conscrypt
 import tachiyomi.cast.CastManager
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.preference.Preference
@@ -87,9 +93,19 @@ import java.security.Security
 
 class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factory, GraphProvider<AppGraph> {
 
-    override val graph: AppGraph by lazy {
+    // AM (DUMMY_PASSWORD) -->
+    @Volatile
+    private var currentGraph: AppGraph? = null
+
+    override val graph: AppGraph
+        get() = currentGraph ?: synchronized(this) { currentGraph ?: createGraph().also { currentGraph = it } }
+
+    private fun createGraph(): AppGraph =
         createGraphFactory<AppGraph.Factory>().create(context = this, isDebugBuild = isDebugBuildType)
-    }
+
+    /** For what goes by the settings of [graph], for as long as that is the one. */
+    private var graphScope = MainScope()
+    // <-- AM (DUMMY_PASSWORD)
 
     @Inject private lateinit var preferenceStore: PreferenceStore
 
@@ -145,15 +161,14 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             if (packageName != process) WebView.setDataDirectorySuffix(process)
         }
 
-        graph.inject(this)
-        // AM (CUSTOM_INFORMATION) -->
-        CustomAnimeInfoHolder.init(graph.getCustomAnimeInfo)
-        // <-- AM (CUSTOM_INFORMATION)
         // AM (USABLE_QUALITY) -->
         PlaybackViewport.install(this)
         PlaybackPace.install(this)
         // <-- AM (USABLE_QUALITY)
-        setupInjekt()
+        // AM (DUMMY_PASSWORD)
+        installGraph()
+        // AM (DUMMY_PASSWORD): before anything looks at whether Vidi is locked.
+        if (packageName == ProcessName.current()) graph.decoySwitch.onProcessStart()
 
         GlobalExceptionHandler.initialize(applicationContext, CrashActivity::class.java)
 
@@ -165,12 +180,72 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         setupNotificationChannels()
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        // AM (LOCK_FOLLOWS_USE) -->
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        // <-- AM (LOCK_FOLLOWS_USE)
 
-        val scope = ProcessLifecycleOwner.get().lifecycleScope
+        // AM (WEBVIEW_CACHE_TRIM)
+        ProcessLifecycleOwner.get().lifecycleScope.launchIO { trimWebViewCacheIfOversized() }
 
-        // AM (WEBVIEW_CACHE_TRIM) -->
-        scope.launchIO { trimWebViewCacheIfOversized() }
-        // <-- AM (WEBVIEW_CACHE_TRIM)
+        // AM (DUMMY_PASSWORD)
+        followSettings()
+
+        if (!LogcatLogger.isInstalled) {
+            val minLogPriority = when {
+                networkPreferences.verboseLogging.get() -> LogPriority.VERBOSE
+                BuildConfig.DEBUG -> LogPriority.DEBUG
+                else -> LogPriority.INFO
+            }
+            LogcatLogger.install()
+            LogcatLogger.loggers += AndroidLogcatLogger(minLogPriority)
+        }
+
+        initializeMigrator()
+    }
+
+    // AM (DUMMY_PASSWORD) -->
+    /** Puts [graph] where the parts of Vidi that are not given what they need go to look for it. */
+    private fun installGraph() {
+        graph.inject(this)
+        // AM (CUSTOM_INFORMATION)
+        CustomAnimeInfoHolder.init(graph.getCustomAnimeInfo)
+        setupInjekt()
+    }
+
+    /**
+     * Has everything be made anew, from the settings and library that [Decoy] says by now. In
+     * the same process, as starting another takes seconds. On the main thread, with nothing
+     * on screen or playing that is to be used after.
+     */
+    @OptIn(DelicateCoilApi::class)
+    fun startOver() {
+        graphScope.cancel()
+        graphScope = MainScope()
+        graph.videoFrameCache.close()
+        currentGraph = createGraph()
+        installGraph()
+        // It is made of parts of the last one, and holds the pictures it showed.
+        val images = SingletonImageLoader.get(this)
+        SingletonImageLoader.reset()
+        images.memoryCache?.clear()
+        followSettings()
+        initializeMigrator()
+    }
+
+    private fun followSettings() {
+        val scope = graphScope
+        // <-- AM (DUMMY_PASSWORD)
+
+        // AM (ENCRYPTED_CACHE)
+        graph.cacheEncryption.start()
 
         // Show notification to disable Incognito Mode when it's enabled
         basePreferences.incognitoMode.changes()
@@ -229,18 +304,6 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             castManager.initialize(this)
         }
         // <-- AM (CAST)
-
-        if (!LogcatLogger.isInstalled) {
-            val minLogPriority = when {
-                networkPreferences.verboseLogging.get() -> LogPriority.VERBOSE
-                BuildConfig.DEBUG -> LogPriority.DEBUG
-                else -> LogPriority.INFO
-            }
-            LogcatLogger.install()
-            LogcatLogger.loggers += AndroidLogcatLogger(minLogPriority)
-        }
-
-        initializeMigrator()
     }
 
     private fun setupInjekt() {
@@ -258,7 +321,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         Migrator.initialize(
             old = preference.get(),
             new = BuildConfig.VERSION_CODE,
-            migrations = migrations.toList(),
+            // AM (DUMMY_PASSWORD): these are for the real settings, and wait until those are used.
+            migrations = if (Decoy.isActive(this)) emptyList() else migrations.toList(),
             onMigrationComplete = {
                 logcat { "Updating last version to ${BuildConfig.VERSION_CODE}" }
                 preference.set(BuildConfig.VERSION_CODE)
@@ -287,7 +351,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             val dir = cacheDir.resolve(WEBVIEW_CACHE_DIR)
             if (!dir.isDirectory) return
             val size = dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
-            if (size < WEBVIEW_CACHE_LIMIT_BYTES) return
+            // AM (ENCRYPTED_CACHE): WebView's cannot be, so it is not kept.
+            if (size < WEBVIEW_CACHE_LIMIT_BYTES && !graph.cacheFiles.isOn) return
             logcat(LogPriority.INFO) { "WEBVIEW_CACHE_TRIM clearing ${size / 1024 / 1024}MB" }
             dir.deleteRecursively()
         } catch (e: Exception) {
@@ -296,16 +361,52 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     }
     // <-- AM (WEBVIEW_CACHE_TRIM)
 
+    private val imageDiskCache by lazy {
+        DiskCache.Builder()
+            // AM (ENCRYPTED_CACHE)
+            .fileSystem(graph.cacheFiles.disposableFileSystem)
+            .directory(cacheDir.resolve(IMAGE_DISK_CACHE_DIR).toOkioPath())
+            .maxSizeBytes(IMAGE_DISK_CACHE_BYTES)
+            .build()
+    }
+
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(this).apply {
             val callFactoryLazy = lazy { networkHelper.client }
+            // AM (THUMBNAIL_ON_DEMAND) -->
+            val videoFrameFactory = VideoFrameFetcher.Factory(
+                frameCacheLazy = lazy { graph.videoFrameCache },
+                downloadProviderLazy = lazy { graph.downloadProvider },
+                // AM (ENCRYPTED_DOWNLOADS)
+                vaultFilesLazy = lazy { graph.vaultFiles },
+            )
+            // <-- AM (THUMBNAIL_ON_DEMAND)
             components {
                 // NetworkFetcher.Factory
                 add(OkHttpNetworkFetcherFactory(callFactoryLazy::value))
                 // Fetcher.Factory
                 add(BufferedSourceFetcher.Factory())
-                add(AnimeImageFetcher.AnimeCoverFactory(callFactoryLazy, coverCache, sourceManager))
-                add(AnimeImageFetcher.AnimeFactory(callFactoryLazy, coverCache, backgroundCache, sourceManager))
+                add(
+                    AnimeImageFetcher.AnimeCoverFactory(
+                        callFactoryLazy,
+                        coverCache,
+                        graph.cacheFiles,
+                        sourceManager,
+                        videoFrameFactory,
+                    ),
+                )
+                add(
+                    AnimeImageFetcher.AnimeFactory(
+                        callFactoryLazy,
+                        coverCache,
+                        graph.cacheFiles,
+                        backgroundCache,
+                        sourceManager,
+                        videoFrameFactory,
+                    ),
+                )
+                // AM (THUMBNAIL_ON_DEMAND)
+                add(videoFrameFactory)
                 // Keyer
                 add(AnimeCoverKeyer(coverCache))
                 add(AnimeKeyer())
@@ -330,13 +431,12 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             // artwork. That is genuinely a cache - re-fetchable, worth keeping,
             // worth bounding - so it gets a fixed size rather than a share of
             // whatever free space happens to exist.
-            diskCache(
-                DiskCache.Builder()
-                    .directory(context.cacheDir.resolve(IMAGE_DISK_CACHE_DIR).toOkioPath())
-                    .maxSizeBytes(IMAGE_DISK_CACHE_BYTES)
-                    .build(),
-            )
+            // AM (DUMMY_PASSWORD): the same one for the next loader, see startOver.
+            diskCache(imageDiskCache)
             // <-- AM (COIL_DISK_CACHE_BOUNDED)
+
+            // AM (ENCRYPTED_CACHE): for the files whose path is all that is known of them.
+            fileSystem(graph.cacheFiles.fileSystem)
 
             crossfade((300 * this@App.animatorDurationScale).toInt())
             allowRgb565(DeviceUtil.isLowRamDevice(this@App))
@@ -350,7 +450,11 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        SecureActivityDelegate.onApplicationStart(this)
+        SecureActivityDelegate.onApplicationStart()
+        // AM (ENCRYPTED_DOWNLOADS): once the lock has decided, which this goes by.
+        graph.vault.resume()
+        // AM (ENCRYPTED_BACKUPS)
+        graph.vaultBackups.start()
         // AM (DISCORD_RPC) -->
         DiscordRPCService.start(applicationContext)
         // <-- AM (DISCORD_RPC)
@@ -360,7 +464,9 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        SecureActivityDelegate.onApplicationStopped(this)
+        SecureActivityDelegate.onApplicationStopped()
+        // AM (ENCRYPTED_DOWNLOADS)
+        graph.vault.pause()
         // AM (A_A_WEBVIEW_LOGIN_OUTLIVES_THE_PROCESS) -->
         // Cookies are the app's only record of being signed in to a source -
         // AndroidCookieJar is a thin wrapper over the WebView's own store, so
@@ -403,6 +509,19 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
             logcat(LogPriority.ERROR, e) { "Failed to modify notification channels" }
         }
     }
+
+    // AM (LOCK_FOLLOWS_USE) -->
+    // Registered for the life of the process: the app lock is timed from the
+    // phone's screen going off while something plays in the background.
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> SecureActivityDelegate.onScreenOff()
+                Intent.ACTION_SCREEN_ON -> SecureActivityDelegate.onScreenOn()
+            }
+        }
+    }
+    // <-- AM (LOCK_FOLLOWS_USE)
 
     private inner class DisableIncognitoReceiver : BroadcastReceiver() {
         private var registered = false

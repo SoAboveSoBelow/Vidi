@@ -41,6 +41,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import logcat.LogPriority
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.extension
 import tachiyomi.core.common.storage.nameWithoutExtension
@@ -56,6 +57,7 @@ import tachiyomi.source.local.filter.OrderBy
 import tachiyomi.source.local.image.LocalBackgroundManager
 import tachiyomi.source.local.image.LocalCoverManager
 import tachiyomi.source.local.image.LocalEpisodeThumbnailManager
+import tachiyomi.source.local.image.VideoFrameUrl
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import java.io.File
@@ -202,12 +204,17 @@ class LocalSource(
             val fetchType: FetchType,
             val coverUri: String? = null,
             val lastModified: Long = 0L,
+            // AM (DUMMY_PASSWORD)
+            val hasEncrypted: Boolean = false,
         )
 
         /** One app group, for the filter sheet. */
         @Serializable
         data class Group(val url: String, val title: String)
     }
+
+    // AM (DUMMY_PASSWORD)
+    private fun BrowseSnapshot.Entry.isHidden(hidden: Decoy.Hidden) = hasEncrypted || url in hidden.localEntries
 
     private fun BrowseSnapshot.Entry.toSAnime(): SAnime {
         return SAnime.create().apply {
@@ -301,6 +308,8 @@ class LocalSource(
         } else {
             0L
         }
+        // AM (DUMMY_PASSWORD)
+        val hidden = Decoy.hidden(context)
         val appFilter = filters.filterIsInstance<AppGroup>().firstOrNull()
         val selectedGroup = appFilter?.selectedGroup
         val groupPrefixes = snapshot.groups.map { "${it.url}/" }
@@ -312,6 +321,8 @@ class LocalSource(
             // rather than kept out of it, so the snapshot stays a record of
             // what is on disk and restoring needs no re-scan to undo.
             .filterNot { trashIndex.isLocalTrashed(it.url) }
+            // AM (DUMMY_PASSWORD): likewise, so that there is one snapshot.
+            .filterNot { hidden != null && it.isHidden(hidden) }
             .filter { entry ->
                 when {
                     selectedGroup != null -> entry.url.startsWith("$selectedGroup/")
@@ -390,6 +401,7 @@ class LocalSource(
                             fetchType = fetchTypeManager.find(entry.children),
                             coverUri = coverManager.find(entry.children)?.uri?.toString(),
                             lastModified = entry.dir.file.lastModified(),
+                            hasEncrypted = entry.children.any { it.extension.equals("age", ignoreCase = true) },
                         )
                     }
                 }
@@ -576,8 +588,8 @@ class LocalSource(
     // AM (PARTIAL_EPISODE_SYNC) -->
     // Upstream's original implementation extracted a thumbnail per episode inline here,
     // which for a folder with hundreds of episodes could stall the whole scan. This now
-    // just scans (see scanEpisodeFiles below) and leaves thumbnails empty; the caller
-    // (UpdateAnimeFromRemote) fills them in progressively after the episode list is synced.
+    // just scans (see scanEpisodeFiles below), and an episode without a thumbnail gets a
+    // url that reads one out of the video when it is drawn (THUMBNAIL_ON_DEMAND).
     private suspend fun getOldEpisodeList(anime: SAnime): List<SEpisode> = withIOContext {
         val episodes = scanEpisodeFiles(anime)
         // <-- AM (PARTIAL_EPISODE_SYNC)
@@ -587,7 +599,7 @@ class LocalSource(
         if (anime.thumbnail_url.isNullOrBlank() || coverManager.find(anime.url) == null) {
             // <-- AY
             try {
-                episodes.lastOrNull()?.let { episode ->
+                episodes.lastOrNull(::hasReadableFrame)?.let { episode ->
                     // AY -->
                     val tempFileSuffix = anime.title + DEFAULT_COVER_NAME
                     val updateCover: (InputStream) -> Unit = { coverManager.update(anime, it) }
@@ -603,7 +615,7 @@ class LocalSource(
         // Generate the background from the first episode found if not available
         if (anime.background_url == null || backgroundManager.find(anime.url) == null) {
             try {
-                episodes.lastOrNull()?.let { episode ->
+                episodes.lastOrNull(::hasReadableFrame)?.let { episode ->
                     val tempFileSuffix = anime.title + DEFAULT_BACKGROUND_NAME
                     val updateBackground: (InputStream) -> Unit = { backgroundManager.update(anime, it) }
                     updateImageFromVideo(episode, anime, tempFileSuffix, updateBackground)
@@ -616,6 +628,10 @@ class LocalSource(
 
         episodes
     }
+
+    // AM (ENCRYPTED_DOWNLOADS): not of one that opens with a password, whose picture is not
+    // to be left where anyone could see it.
+    private fun hasReadableFrame(episode: SEpisode): Boolean = !episode.url.endsWith(".age", ignoreCase = true)
 
     // AM (PARTIAL_EPISODE_SYNC) -->
 
@@ -664,7 +680,8 @@ class LocalSource(
                 SEpisode.create().apply {
                     url = "${anime.url}/${episodeFile.name}"
                     name = episodeFile.nameWithoutExtension.orEmpty()
-                    date_upload = episodeFile.lastModified()
+                    val lastModified = episodeFile.lastModified()
+                    date_upload = lastModified
 
                     val episodeNumber = EpisodeRecognition
                         .parseEpisodeNumber(anime.title, this.name, this.episode_number.toDouble())
@@ -682,52 +699,19 @@ class LocalSource(
                     }
 
                     // AM (LOCAL_THUMBNAIL_LOOKUP) -->
-                    // A manually-supplied "{episode name}-thumbnail.jpg" always wins and
-                    // skips extraction entirely.
-                    existingThumbnails[thumbnailManager.batchKeyFor(this.name)]?.let {
-                        this.preview_url = it.uri.toString()
-                    }
+                    // A "{episode name}-thumbnail.jpg" always wins and skips extraction
+                    // entirely.
+                    // AM (THUMBNAIL_ON_DEMAND): without one, the url of the video's
+                    // own frame, which costs nothing until a row draws it. A
+                    // torrent file has no frame to read.
+                    preview_url = existingThumbnails[thumbnailManager.batchKeyFor(this.name)]?.uri?.toString()
+                        ?: VideoFrameUrl.ofFile(episodeFile.uri, lastModified)
+                            .takeUnless { episodeFile.extension.equals("torrent", ignoreCase = true) }
                     // <-- AM (LOCAL_THUMBNAIL_LOOKUP)
                 }
             }
             .sortedWith { e1, e2 ->
                 e2.name.compareToCaseInsensitiveNaturalOrder(e1.name)
-            }
-    }
-
-    /**
-     * Generates thumbnails for [episodes] that don't already have one, [chunkSize] at a
-     * time, calling [onChunkGenerated] after each chunk finishes. Thumbnails are generated
-     * regardless of the Simplified/Preview display setting, since they're still used by the
-     * background playback notification.
-     *
-     * Large folders can hold hundreds of episodes, and each one costs an ffprobe + ffmpeg
-     * pass, so generating every thumbnail before returning anything (the old behavior of
-     * this function) meant a sync of a big folder could take long enough to never finish -
-     * and nothing showed up, not even the episodes that were already done. Chunking lets a
-     * caller persist and display progress as it goes instead of waiting on the whole folder.
-     */
-    suspend fun generateMissingThumbnails(
-        anime: SAnime,
-        episodes: List<SEpisode>,
-        chunkSize: Int = THUMBNAIL_CHUNK_SIZE,
-        onChunkGenerated: suspend (List<SEpisode>) -> Unit = {},
-    ) = withIOContext {
-        episodes
-            .filter { it.preview_url == null }
-            .chunked(chunkSize)
-            .forEach { chunk ->
-                chunk.forEach { episode ->
-                    try {
-                        val tempFileSuffix = anime.title + episode.name + DEFAULT_THUMBNAIL_NAME
-                        val updateThumbnail: (InputStream) -> Unit =
-                            { thumbnailManager.update(anime, episode, it) }
-                        updateImageFromVideo(episode, anime, tempFileSuffix, updateThumbnail)
-                    } catch (e: Exception) {
-                        logcat(LogPriority.ERROR) { "Couldn't extract thumbnail from video: $e" }
-                    }
-                }
-                onChunkGenerated(chunk)
             }
     }
     // <-- AM (PARTIAL_EPISODE_SYNC)
@@ -753,7 +737,14 @@ class LocalSource(
         val snapshot = loadSnapshot()
         val groups = if (snapshot != null) {
             refreshSnapshotInBackground()
-            snapshot.groups.map { AppGroup.Group(url = it.url, title = it.title) }
+            // AM (DUMMY_PASSWORD): not a folder there is nothing to see in.
+            val hidden = Decoy.hidden(context)
+            snapshot.groups
+                .filter { group ->
+                    hidden == null ||
+                        snapshot.entries.any { it.url.startsWith("${group.url}/") && !it.isHidden(hidden) }
+                }
+                .map { AppGroup.Group(url = it.url, title = it.title) }
         } else {
             appGroupNames()
         }
@@ -877,12 +868,7 @@ class LocalSource(
         private const val FRAME_EXTRACT_DIR = "frame_extract"
         // <-- AM (FRAME_EXTRACT_TEMP_FILE_LEAK)
 
-        private const val DEFAULT_THUMBNAIL_NAME = "thumbnail.jpg"
         // <-- AY
-
-        // AM (PARTIAL_EPISODE_SYNC) -->
-        private const val THUMBNAIL_CHUNK_SIZE = 10
-        // <-- AM (PARTIAL_EPISODE_SYNC)
 
         private val LATEST_THRESHOLD = 7.days.inWholeMilliseconds
 

@@ -5,6 +5,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.util.storage.DiskUtil
+import tachiyomi.core.common.cache.CacheFiles
 import tachiyomi.domain.anime.model.Anime
 import java.io.File
 import java.io.IOException
@@ -20,7 +21,11 @@ import java.io.InputStream
  */
 @Inject
 @SingleIn(AppScope::class)
-class CoverCache(private val context: Context) {
+class CoverCache(
+    private val context: Context,
+    // AM (ENCRYPTED_CACHE)
+    private val cacheFiles: CacheFiles,
+) {
 
     companion object {
         private const val COVERS_DIR = "covers"
@@ -56,6 +61,14 @@ class CoverCache(private val context: Context) {
         return File(customCoverCacheDir, DiskUtil.hashKeyForDisk(animeId.toString()))
     }
 
+    // AM (ENCRYPTED_CACHE) -->
+    /** The custom cover of the anime, which can be encrypted: its file is not to be read otherwise. */
+    @Throws(IOException::class)
+    fun openCustomCover(animeId: Long): InputStream = cacheFiles.inputStream(getCustomCoverFile(animeId))
+
+    internal val directories: List<File> get() = listOf(cacheDir, customCoverCacheDir)
+    // <-- AM (ENCRYPTED_CACHE)
+
     /**
      * Saves the given stream as the anime's custom cover to cache.
      *
@@ -65,7 +78,8 @@ class CoverCache(private val context: Context) {
      */
     @Throws(IOException::class)
     fun setCustomCoverToCache(anime: Anime, inputStream: InputStream) {
-        getCustomCoverFile(anime.id).outputStream().use {
+        // AM (ENCRYPTED_CACHE)
+        cacheFiles.outputStream(getCustomCoverFile(anime.id)).use {
             inputStream.copyTo(it)
         }
     }

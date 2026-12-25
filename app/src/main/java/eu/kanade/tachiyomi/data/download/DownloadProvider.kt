@@ -1,12 +1,16 @@
 package eu.kanade.tachiyomi.data.download
 
 import android.content.Context
+import android.provider.DocumentsContract
 import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.core.security.SecurityPreferences.HiddenName
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
+import eu.kanade.tachiyomi.data.vault.AgeFile
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.util.lang.Hash.md5
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.storage.size
@@ -55,13 +59,117 @@ class DownloadProvider(
      * Where new downloads go, so a retitled entry, or one downloaded under
      * another filename setting, keeps filling the folder it already has rather
      * than starting a second one under whatever its title gives now.
+     *
+     * AM (ENCRYPTED_DOWNLOADS): those that [hides] asks for say nothing instead, and are
+     * kept once given.
      */
-    fun folderNamesOf(anime: Anime, source: AnimeSource): Pair<String, String> {
-        registry.snapshot.folderOf(source.id, anime.url)?.let { return it.sourceDirName to it.folderName }
-        val sourceDirName = registry.snapshot.sourceDirNames[source.id] ?: getSourceDirName(source)
-        // AM (CUSTOM_INFORMATION)
-        return sourceDirName to getAnimeDirName(anime.ogTitle)
+    fun folderNamesOf(
+        anime: Anime,
+        source: AnimeSource,
+        hides: Set<HiddenName> = emptySet(),
+    ): Pair<String, String> {
+        val snapshot = registry.snapshot
+        val hidesSource = HiddenName.SOURCE in hides
+        val hidesEntry = HiddenName.ENTRY in hides
+        snapshot.folderOf(source.id, anime.url, hidesSource, hidesEntry)
+            ?.let { return it.sourceDirName to it.folderName }
+        val sourceDirName = if (hidesSource) {
+            snapshot.hiddenSourceDirName(source.id) ?: hiddenNameFor("${source.id}")
+        } else {
+            snapshot.sourceDirNames[source.id] ?: getSourceDirName(source)
+        }
+        val animeDirName = if (hidesEntry) {
+            hiddenNameFor("${source.id}/${anime.url}")
+        } else {
+            // AM (CUSTOM_INFORMATION)
+            getAnimeDirName(anime.ogTitle)
+        }
+        return sourceDirName to animeDirName
     }
+
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    private fun hiddenNameFor(folder: String): String =
+        synchronized(namesGiven) { namesGiven.getOrPut(folder) { VaultFiles.hiddenName() } }
+
+    /**
+     * Names given to folders nothing is recorded in yet, so that two episodes of one
+     * entry downloading at once end up together.
+     */
+    private val namesGiven = HashMap<String, String>()
+
+    /**
+     * The encrypted downloads among [episodes], each its source and url, whether or not
+     * their names are hidden. Asks the record which are downloaded before it touches the
+     * disk, and lists a folder once.
+     */
+    fun findEncryptedDownloads(episodes: List<Pair<Long, String>>): List<UniFile> {
+        return episodes
+            .mapNotNull { (sourceId, url) -> registry.snapshot.locate(sourceId, url) }
+            .groupBy { it.sourceDirName to it.folderName }
+            .flatMap { (folder, locations) ->
+                val byName = downloadsDir?.findFile(folder.first)?.findFile(folder.second)
+                    ?.listFiles().orEmpty()
+                    .associateBy { it.name }
+                locations.mapNotNull { episodeEntryIn(byName, it.name)?.takeIf(VaultFiles::isEncrypted) }
+            }
+    }
+
+    /** Whether what is at `<sourceDirName>/<folderName>/<name>` is encrypted. */
+    fun isEncryptedAt(sourceDirName: String, folderName: String, name: String): Boolean =
+        downloadsDir?.findFile(sourceDirName)?.findFile(folderName)
+            ?.let { findEpisodeEntry(it, listOf(name)) }
+            ?.let(VaultFiles::isEncrypted) == true
+
+    /** A folder an entry has [downloads] recorded in, and the one that is in. */
+    class RecordedFolder(
+        val sourceDir: UniFile,
+        val dir: UniFile,
+        val downloads: List<DownloadRegistry.Location>,
+    ) {
+        val sourceDirName: String get() = downloads.first().sourceDirName
+        val name: String get() = downloads.first().folderName
+    }
+
+    /** Every folder [anime] has downloads in: one for each way its names have been hidden or not. */
+    fun recordedFoldersOf(anime: Anime, source: AnimeSource): List<RecordedFolder> =
+        registry.snapshot.ofAnime(source.id, anime.url)
+            .groupBy { it.sourceDirName to it.folderName }
+            .mapNotNull { (names, locations) ->
+                val sourceDir = downloadsDir?.findFile(names.first) ?: return@mapNotNull null
+                val dir = sourceDir.findFile(names.second) ?: return@mapNotNull null
+                RecordedFolder(sourceDir, dir, locations)
+            }
+
+    /**
+     * Moves [file] from [from] into [to].
+     *
+     * The provider's own move first, which is metadata-only and so costs
+     * nothing for a file that may be gigabytes; copy-then-delete for the
+     * providers that do not support it, which is slow but is the difference
+     * between a download that lands and one that does not.
+     */
+    fun move(file: UniFile, from: UniFile, to: UniFile): Boolean {
+        val moved = runCatching {
+            if (!DocumentsContract.isDocumentUri(context, file.uri)) return@runCatching null
+            DocumentsContract.moveDocument(context.contentResolver, file.uri, from.uri, to.uri)
+        }.getOrNull()
+        if (moved != null) return true
+
+        val name = file.name ?: return false
+        val target = to.createFile(name) ?: return false
+        return runCatching {
+            file.openInputStream().use { input -> target.openOutputStream().use(input::copyTo) }
+            file.delete()
+            true
+        }.getOrElse { e ->
+            logcat(LogPriority.ERROR, e) { "Could not move a download" }
+            target.delete()
+            false
+        }
+    }
+    /** Deletes [dir] if nothing is left in it, and whether it did. */
+    fun deleteIfEmpty(dir: UniFile): Boolean = dir.listFiles()?.isEmpty() == true && dir.delete()
+    // <-- AM (ENCRYPTED_DOWNLOADS)
 
     /**
      * The `<source>/<folder>/<name>` path of an episode's download, as trash rows
@@ -88,10 +196,27 @@ class DownloadProvider(
     fun findDownload(sourceId: Long, episodeKey: Long): UniFile? =
         registry.snapshot.locateKey(sourceId, episodeKey)?.let { resolve(it) }
 
+    // AM (OPEN_ENCRYPTED_FILE)
+    /** What is recorded of the download at [segments], its path from the downloads folder on. */
+    fun recordOf(segments: List<String>): DownloadRegistry.Location? {
+        val (sourceDirName, folderName, entryName) = segments.takeIf { it.size >= 3 } ?: return null
+        return registry.snapshot.all().firstOrNull {
+            it.folderName == folderName && it.sourceDirName.equals(sourceDirName, ignoreCase = true) &&
+                (it.name == entryName || it.name == entryName.substringBeforeLast('.'))
+        }
+    }
+
     /** The download a [location] records, if it is still on disk. */
     fun resolve(location: DownloadRegistry.Location): UniFile? {
         val folder = downloadsDir?.findFile(location.sourceDirName)?.findFile(location.folderName) ?: return null
         return findEpisodeEntry(folder, listOf(location.name))
+    }
+
+    // AM (ENCRYPTED_DOWNLOADS)
+    /** The folder of the source and that of the entry that [location] is in. */
+    fun foldersOf(location: DownloadRegistry.Location): Pair<UniFile, UniFile>? {
+        val sourceDir = downloadsDir?.findFile(location.sourceDirName) ?: return null
+        return sourceDir.findFile(location.folderName)?.let { sourceDir to it }
     }
 
     /** The folder [anime]'s downloads are in, recorded or by title. */
@@ -263,11 +388,18 @@ class DownloadProvider(
      */
     fun findEpisodeDirs(episodes: List<Episode>, anime: Anime, source: AnimeSource): Pair<UniFile?, List<UniFile>> {
         // AM (DOWNLOAD_REGISTRY): the entry's recorded folder, falling back to
-        // the one its title gives.
-        val animeDir = findAnimeDir(anime, source)
-            // AM (CUSTOM_INFORMATION)
-            ?: findAnimeDir(anime.ogTitle, source)
-            ?: return null to emptyList()
+        // the one its title gives. Not the only one it can have downloads in:
+        // AM (ENCRYPTED_DOWNLOADS), so having neither is not having none.
+        val recordedDir = findAnimeDir(anime, source)
+        // AM (CUSTOM_INFORMATION)
+        val animeDir = recordedDir ?: findAnimeDir(anime.ogTitle, source)
+        val folders = HashMap<Pair<String, String>, UniFile?>()
+        folders[folderNamesOf(anime, source)] = recordedDir
+        fun folderOf(location: DownloadRegistry.Location): UniFile? {
+            val names = location.sourceDirName to location.folderName
+            if (names !in folders) folders[names] = downloadsDir?.findFile(names.first)?.findFile(names.second)
+            return folders[names]
+        }
         // AM (EPISODE_FILE_DOWNLOADS): each folder is listed once for the whole
         // batch rather than once per name per episode.
         val listings = HashMap<String, Map<String?, UniFile>>()
@@ -277,17 +409,13 @@ class DownloadProvider(
         return animeDir to episodes.mapNotNull { episode ->
             // AM (DOWNLOAD_REGISTRY): recorded copies first, in whichever folder
             // they were recorded in.
-            val location = registry.snapshot.locate(source.id, episode.url)
-            val recorded = location?.let { loc ->
-                val folder = if (loc.folderName == animeDir.name) {
-                    animeDir
-                } else {
-                    downloadsDir?.findFile(loc.sourceDirName)?.findFile(loc.folderName)
-                }
-                folder?.let { episodeEntryIn(listing(it), loc.name) }
+            val recorded = registry.snapshot.locate(source.id, episode.url)?.let { location ->
+                folderOf(location)?.let { episodeEntryIn(listing(it), location.name) }
             }
-            recorded ?: getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url)
-                .firstNotNullOfOrNull { episodeEntryIn(listing(animeDir), it) }
+            recorded ?: animeDir?.let { dir ->
+                getValidEpisodeDirNames(episode.name, episode.scanlator, episode.url)
+                    .firstNotNullOfOrNull { episodeEntryIn(listing(dir), it) }
+            }
         }
     }
 
@@ -375,7 +503,12 @@ class DownloadProvider(
 
     companion object {
         /** The video files the download index counts as an episode on their own. */
-        val EPISODE_FILE_EXTENSIONS = setOf("mp4", "mkv")
+        val EPISODE_FILE_EXTENSIONS = setOf(
+            "mp4",
+            "mkv",
+            // AM (ENCRYPTED_DOWNLOADS)
+            AgeFile.EXTENSION,
+        )
     }
     // <-- AM (EPISODE_FILE_DOWNLOADS)
 

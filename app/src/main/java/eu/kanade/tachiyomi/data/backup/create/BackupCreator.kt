@@ -33,6 +33,9 @@ import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
+import eu.kanade.tachiyomi.data.vault.AgeFile
+import eu.kanade.tachiyomi.data.vault.BackupPasswordException
+import eu.kanade.tachiyomi.data.vault.VaultBackups
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import okio.buffer
@@ -50,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.time.Clock
+import tachiyomi.i18n.animiru.AMMR
 
 @AssistedInject
 class BackupCreator(
@@ -78,6 +82,8 @@ class BackupCreator(
     private val savedSearchBackupCreator: SavedSearchBackupCreator,
     // AM (KOMIKKU_BROWSE)
     private val feedBackupCreator: FeedBackupCreator,
+    // AM (ENCRYPTED_BACKUPS)
+    private val vaultBackups: VaultBackups,
 ) {
     @AssistedFactory
     fun interface Factory {
@@ -87,6 +93,15 @@ class BackupCreator(
     suspend fun backup(uri: Uri, options: BackupOptions): String {
         var file: UniFile? = null
         try {
+            // AM (ENCRYPTED_BACKUPS): never one that is not in its place, nor the oldest
+            // deleted for nothing.
+            val key = if (vaultBackups.isOn) {
+                vaultBackups.key()
+                    ?: throw BackupPasswordException(context.stringResource(AMMR.strings.am_backup_needs_password))
+            } else {
+                null
+            }
+
             file = if (isAutoBackup) {
                 // Get dir of file and create
                 val dir = UniFile.fromUri(context, uri)
@@ -99,7 +114,7 @@ class BackupCreator(
                     .forEach { it.delete() }
 
                 // Create new file to place backup
-                dir?.createFile(getFilename())
+                dir?.createFile(getFilename(isEncrypted = key != null))
             } else {
                 UniFile.fromUri(context, uri)
             }
@@ -127,6 +142,8 @@ class BackupCreator(
                     // Force overwrite old file
                     (it as? FileOutputStream)?.channel?.truncate(0)
                 }
+                // AM (ENCRYPTED_BACKUPS)
+                .let { key?.encrypting(it) ?: it }
                 .sink().gzip().buffer().use { sink ->
                     if (options.libraryEntries) {
                         val session = animeBackupCreator.session(options)
@@ -207,6 +224,8 @@ class BackupCreator(
                         backupSavedSearches = backupSavedSearches(options),
                         // AM (KOMIKKU_BROWSE)
                         backupFeeds = backupFeeds(options),
+                        // AM (ENCRYPTED_BACKUPS)
+                        backupPasswords = key?.passwords.orEmpty(),
                         // <-- AM (JS_PROJECT_SOURCES)
                     )
                     val metaBytes = parser.encodeToByteArray(Backup.serializer(), backup)
@@ -342,11 +361,11 @@ class BackupCreator(
         // is not a query per entry, small enough that a batch is never the
         // allocation the streaming exists to avoid.
         private const val SEEN_ENTRY_BATCH_SIZE: Long = 200
-        private val FILENAME_REGEX = """${BuildConfig.APPLICATION_ID}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}.tachibk""".toRegex()
+        private val FILENAME_REGEX = """${BuildConfig.APPLICATION_ID}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}.tachibk(\.age)?""".toRegex()
 
-        fun getFilename(): String {
+        fun getFilename(isEncrypted: Boolean): String {
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.ENGLISH).format(Date())
-            return "${BuildConfig.APPLICATION_ID}_$date.tachibk"
+            return "${BuildConfig.APPLICATION_ID}_$date.tachibk" + if (isEncrypted) ".${AgeFile.EXTENSION}" else ""
         }
     }
 }

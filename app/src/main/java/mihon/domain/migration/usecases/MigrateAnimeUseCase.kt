@@ -212,14 +212,14 @@ class MigrateAnimeUseCase(
 
             // Update custom cover (recheck if custom cover exists)
             if (MigrationFlag.CUSTOM_COVER in flags && current.hasCustomCover()) {
-                coverCache.setCustomCoverToCache(target, coverCache.getCustomCoverFile(current.id).inputStream())
+                coverCache.setCustomCoverToCache(target, coverCache.openCustomCover(current.id))
             }
 
             // Update custom background (recheck if custom background exists)
             if (MigrationFlag.CUSTOM_BACKGROUND in flags && current.hasCustomBackground()) {
                 backgroundCache.setCustomBackgroundToCache(
                     target,
-                    backgroundCache.getCustomBackgroundFile(current.id).inputStream(),
+                    backgroundCache.openCustomBackground(current.id),
                 )
             }
 

@@ -6,6 +6,7 @@ import animiru.domain.player.model.ControlAnchor
 import animiru.domain.player.model.ControlInput
 import animiru.domain.player.model.ControlSurface
 import animiru.domain.player.service.ControlBindingPreferences
+import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 
 // AM (SESSION_OWNS_ITS_CONTROLS) -->
 /**
@@ -100,7 +101,10 @@ fun mediaSessionCallbackFor(
     }
 
     return object : MediaSession.Callback() {
+        // AM (LOCK_FOLLOWS_USE): a command that can start playback settles the app
+        // lock first. Nothing changes while the app is already in use.
         override fun onPlay() {
+            SecureActivityDelegate.onPlaybackCommand()
             val action = actionFor(ControlAnchor.MediaPlayPause)
             if (action == ControlAction.PlayPause) super.onPlay()
             run(action, playing = true)
@@ -113,10 +117,12 @@ fun mediaSessionCallbackFor(
         }
 
         override fun onSkipToPrevious() {
+            SecureActivityDelegate.onPlaybackCommand()
             run(actionFor(ControlAnchor.MediaPrevious), playing = null)
         }
 
         override fun onSkipToNext() {
+            SecureActivityDelegate.onPlaybackCommand()
             run(actionFor(ControlAnchor.MediaNext), playing = null)
         }
 

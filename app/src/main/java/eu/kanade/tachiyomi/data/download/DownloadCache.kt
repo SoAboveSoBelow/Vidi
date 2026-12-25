@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.data.download.DownloadRegistry.Companion.key
 import eu.kanade.tachiyomi.data.download.DownloadRegistry.Location
 // AM (A_A_A_QUALITY_IS_A_RUNG_NOT_A_PIXEL_COUNT)
 import eu.kanade.tachiyomi.data.media.RenditionTimeline
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.util.storage.size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.system.logcat
@@ -71,6 +73,8 @@ class DownloadCache(
     private val animeRepository: AnimeRepository,
     private val episodeRepository: EpisodeRepository,
     // <-- AM (DOWNLOAD_REGISTRY)
+    // AM (ENCRYPTED_DOWNLOADS)
+    private val encryptedDownloadFinder: EncryptedDownloadFinder,
 ) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -263,7 +267,18 @@ class DownloadCache(
         renewCache()
 
         val root = storageManager.getDownloadsDirectory() ?: return 0L
-        val sourceDirNames = registry.snapshot.sourceDirNames.values.mapTo(HashSet()) { it.lowercase() }
+        // AM (DUMMY_PASSWORD): a source's folder can have hidden downloads in it as well.
+        if (Decoy.isActive(context)) {
+            return registry.snapshot.all().distinctBy { it.path }.groupBy { it.sourceDirName to it.folderName }
+                .entries
+                .sumOf { (dirs, locations) ->
+                    val folder = root.findFile(dirs.first)?.findFile(dirs.second) ?: return@sumOf 0L
+                    locations.sumOf { provider.findEpisodeEntry(folder, listOf(it.name))?.size() ?: 0L }
+                }
+        }
+        // AM (ENCRYPTED_DOWNLOADS): the folders downloads are in, which are not only the
+        // sources' own.
+        val sourceDirNames = registry.snapshot.all().mapTo(HashSet()) { it.sourceDirName.lowercase() }
         return root.listFiles().orEmpty()
             .filter { dir -> dir.isDirectory && dir.name?.lowercase()?.let { it in sourceDirNames } == true }
             .sumOf { it.size() }
@@ -287,7 +302,7 @@ class DownloadCache(
             .entries
             .sumOf { (dirs, locations) ->
                 val folder = root.findFile(dirs.first)?.findFile(dirs.second) ?: return@sumOf 0L
-                if (!snapshot.isShared(anime.source, dirs.second)) {
+                if (!snapshot.isShared(anime.source, dirs.first, dirs.second, anime.url)) {
                     folder.size()
                 } else {
                     locations.sumOf { provider.findEpisodeEntry(folder, listOf(it.name))?.size() ?: 0L }
@@ -412,7 +427,18 @@ class DownloadCache(
             return
         }
         registry.apply(
-            listOf(DownloadRegistry.Put(sourceId, sourceDirName, folderName, key(anime.url), key(episode.url), name)),
+            listOf(
+                DownloadRegistry.Put(
+                    sourceId = sourceId,
+                    sourceDirName = sourceDirName,
+                    folderName = folderName,
+                    animeKey = key(anime.url),
+                    episodeKey = key(episode.url),
+                    name = name,
+                    // AM (ENCRYPTED_DOWNLOADS)
+                    isEncrypted = provider.isEncryptedAt(sourceDirName, folderName, name),
+                ),
+            ),
         )
     }
 
@@ -439,6 +465,8 @@ class DownloadCache(
         // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
         /** The rendition label it was fetched at; empty where there was none. */
         quality: String = "",
+        // AM (ENCRYPTED_DOWNLOADS)
+        isEncrypted: Boolean,
     ) {
         registry.apply(
             listOf(
@@ -451,6 +479,7 @@ class DownloadCache(
                     name = name,
                     // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
                     quality = quality,
+                    isEncrypted = isEncrypted,
                 ),
             ),
         )
@@ -467,11 +496,9 @@ class DownloadCache(
         registry.flush()
     }
 
-    /** Whether another entry also has downloads in [anime]'s folder. */
-    fun isFolderShared(anime: Anime): Boolean {
-        val folder = registry.snapshot.folderOf(anime.source, anime.url) ?: return false
-        return registry.snapshot.isShared(anime.source, folder.folderName)
-    }
+    /** Whether an entry other than [anime] has downloads in this folder. */
+    fun isFolderShared(anime: Anime, sourceDirName: String, folderName: String): Boolean =
+        registry.snapshot.isShared(anime.source, sourceDirName, folderName, anime.url)
     // <-- AM (DOWNLOAD_REGISTRY)
 
     /**
@@ -507,6 +534,18 @@ class DownloadCache(
     suspend fun removeSource(source: AnimeSource) {
         registry.apply(listOf(DownloadRegistry.RemoveSource(source.id)))
     }
+
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    /** A folder that was found empty and is gone. */
+    suspend fun removeFolder(sourceDirName: String, folderName: String) {
+        registry.apply(listOf(DownloadRegistry.RemoveFolder(sourceDirName, folderName)))
+    }
+
+    /** [source]'s own folder has been renamed to [dirName]. */
+    suspend fun renameSource(source: AnimeSource, dirName: String) {
+        registry.apply(listOf(DownloadRegistry.RenameSource(source.id, dirName)))
+    }
+    // <-- AM (ENCRYPTED_DOWNLOADS)
 
     /**
      * Reconciles now, with the indexing banner up.
@@ -549,7 +588,9 @@ class DownloadCache(
     private suspend fun load(reconcile: Boolean) {
         val found = registry.load()
         loaded = true
-        if (found && !reconcile) {
+        // AM (ENCRYPTED_DOWNLOADS)
+        encryptedDownloadFinder.start()
+        if (found && !reconcile && registry.saysEncrypted) {
             lastRenew = System.currentTimeMillis()
             notifyObservers()
         } else {
@@ -575,6 +616,8 @@ class DownloadCache(
         val name: String,
         /** Entry folder name to the download names in it; a null value is a folder that could not be listed. */
         val folders: Map<String, Set<String>?>?,
+        // AM (ENCRYPTED_DOWNLOADS): the paths of those in it that are.
+        val encrypted: Set<String>,
     )
 
     /**
@@ -608,7 +651,12 @@ class DownloadCache(
             adoptUnrecorded(snapshot, walked, ops)
             // AM (A_A_WHAT_QUALITY_IS_ON_DISK_IS_PART_OF_THE_RECORD)
             labelQualities(root, snapshot, ops)
+            // AM (ENCRYPTED_DOWNLOADS)
+            noteWhichAreEncrypted(snapshot, walked, ops)
             registry.apply(ops, ensureFile = true)
+            // AM (ENCRYPTED_DOWNLOADS): what this cannot tell by its name, or could, but
+            // has no key to yet.
+            noticeEncrypted(snapshot, walked)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -620,6 +668,43 @@ class DownloadCache(
         }
     }
 
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    /** Corrects what is recorded where the disk shows otherwise: by another build, or a file put there. */
+    private fun noteWhichAreEncrypted(
+        snapshot: DownloadRegistry.Snapshot,
+        walked: Map<String, WalkedSource>,
+        ops: MutableList<DownloadRegistry.Op>,
+    ) {
+        snapshot.all().forEach {
+            val source = walked[it.sourceDirName.lowercase()] ?: return@forEach
+            if (it.name !in source.folders?.get(it.folderName).orEmpty()) return@forEach
+            val path = EncryptedDownloadFinder.pathOf(it.sourceDirName, it.folderName, it.name)
+            val isEncrypted = path in source.encrypted
+            if (isEncrypted == it.isEncrypted) return@forEach
+            ops += DownloadRegistry.Put(
+                sourceId = it.sourceId,
+                sourceDirName = it.sourceDirName,
+                folderName = it.folderName,
+                animeKey = it.animeKey,
+                episodeKey = it.episodeKey,
+                name = it.name,
+                quality = it.quality,
+                isEncrypted = isEncrypted,
+            )
+        }
+        if (!registry.saysEncrypted) ops += DownloadRegistry.SaysEncrypted
+    }
+
+    private fun noticeEncrypted(snapshot: DownloadRegistry.Snapshot, walked: Map<String, WalkedSource>) {
+        val encrypted = walked.values.flatMapTo(HashSet()) { it.encrypted }
+        if (encrypted.isEmpty()) return
+        snapshot.all().forEach {
+            encrypted -= EncryptedDownloadFinder.pathOf(it.sourceDirName, it.folderName, it.name)
+        }
+        encryptedDownloadFinder.notice(encrypted)
+    }
+    // <-- AM (ENCRYPTED_DOWNLOADS)
+
     /** The downloads folder's source folders and what is in them, or null when it cannot be listed. */
     private suspend fun walk(root: UniFile): Map<String, WalkedSource>? {
         val sourceDirs = root.listFiles() ?: return null
@@ -628,6 +713,7 @@ class DownloadCache(
                 .filter { it.isDirectory && !it.name.isNullOrBlank() }
                 .map { dir ->
                     async {
+                        val encrypted = HashSet<String>()
                         val folders = dir.listFiles()
                             ?.filter { it.isDirectory && !it.name.isNullOrBlank() }
                             ?.associate { folder ->
@@ -635,11 +721,17 @@ class DownloadCache(
                                 // or a bare video file - spelled by the provider,
                                 // so the lookups that act on a download find
                                 // exactly what this counts as one.
-                                folder.name!! to folder.listFiles()?.mapNotNullTo(HashSet()) {
-                                    provider.episodeIndexName(it)
+                                folder.name!! to folder.listFiles()?.mapNotNullTo(HashSet()) { file ->
+                                    provider.episodeIndexName(file)?.also { name ->
+                                        // AM (ENCRYPTED_DOWNLOADS)
+                                        if (VaultFiles.isEncrypted(file)) {
+                                            encrypted +=
+                                                EncryptedDownloadFinder.pathOf(dir.name!!, folder.name!!, name)
+                                        }
+                                    }
                                 }
                             }
-                        dir.name!!.lowercase() to WalkedSource(dir.name!!, folders)
+                        dir.name!!.lowercase() to WalkedSource(dir.name!!, folders, encrypted)
                     }
                 }
                 .awaitAll()
@@ -711,6 +803,8 @@ class DownloadCache(
         }
 
         snapshot.all().forEach { location ->
+            // AM (ENCRYPTED_DOWNLOADS): nothing to read a quality out of.
+            if (location.isEncrypted) return@forEach
             if (RenditionTimeline.isQualityLabel(location.quality)) return@forEach
             val quality = probe(location.sourceDirName, location.folderName, location.name)
                 ?: return@forEach
@@ -722,6 +816,8 @@ class DownloadCache(
                 episodeKey = location.episodeKey,
                 name = location.name,
                 quality = quality,
+                // AM (ENCRYPTED_DOWNLOADS)
+                isEncrypted = false,
             )
         }
     }
@@ -814,6 +910,9 @@ class DownloadCache(
                             animeKey = animeKey,
                             episodeKey = key(episode.url),
                             name = name,
+                            // AM (ENCRYPTED_DOWNLOADS)
+                            isEncrypted =
+                            EncryptedDownloadFinder.pathOf(source.name, folder, name) in source.encrypted,
                         )
                     }
                 }

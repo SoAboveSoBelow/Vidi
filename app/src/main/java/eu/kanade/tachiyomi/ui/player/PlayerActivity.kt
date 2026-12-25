@@ -67,6 +67,7 @@ import coil3.size.Size
 import dev.icerock.moko.resources.StringResource
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.connection.service.ConnectionPreferences
+import eu.kanade.presentation.more.VaultDialogHost
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.animesource.model.SerializableHoster.Companion.serialize
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
@@ -1115,6 +1116,8 @@ class PlayerActivity : BaseActivity() {
 
         setContent {
             TachiyomiTheme {
+                // AM (ENCRYPTED_DOWNLOADS)
+                VaultDialogHost(graph.vault)
                 PlayerScreen(
                     viewModel = viewModel,
                     onBack = {
@@ -1212,7 +1215,7 @@ class PlayerActivity : BaseActivity() {
         // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
         // Safety net: onPictureInPictureModeChanged(false, ...) normally clears this, but
         // isn't guaranteed to fire if the activity is destroyed directly out of PIP.
-        SecureActivityDelegate.setPipActive(this, false)
+        SecureActivityDelegate.setPipActive(false)
         // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
 
         // AM (DUPLICATE_INSTANCE_SELF_TERMINATE) -->
@@ -1337,13 +1340,13 @@ class PlayerActivity : BaseActivity() {
         // since the notification is now always-on while playing. This is just the
         // exemption toggle now; setBackgroundServiceActive is idempotent, so no guard
         // is needed against calling it more than once.
-        SecureActivityDelegate.setBackgroundServiceActive(this, true)
+        SecureActivityDelegate.setBackgroundServiceActive(true)
         // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
     }
 
     private fun stopBackgroundPlayback() {
         // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-        SecureActivityDelegate.setBackgroundServiceActive(this, false)
+        SecureActivityDelegate.setBackgroundServiceActive(false)
         // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
     }
 
@@ -1384,13 +1387,11 @@ class PlayerActivity : BaseActivity() {
         if (playerPreferences.backgroundPlayback.get() && (force || !viewModel.playbackData.value.paused)) {
             startBackgroundPlayback()
             // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-            // Use the handoff clear here, not setPipActive(false) - the service
-            // start above is async, so isBackgroundServiceActive isn't true yet.
-            SecureActivityDelegate.clearPipForBackgroundHandoff()
+            SecureActivityDelegate.setPipActive(false)
             // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
         } else {
             viewModel.pause()
-            SecureActivityDelegate.setPipActive(this, false)
+            SecureActivityDelegate.setPipActive(false)
         }
     }
     // <-- AM (ENTER_BACKGROUND_CONSOLIDATION)
@@ -1629,21 +1630,12 @@ class PlayerActivity : BaseActivity() {
         }
         // <-- AM (DUPLICATE_INSTANCE_SELF_TERMINATE)
         // AM (RESUME_LOCK_RACE_FIX) -->
-        // Deferred via post(), not called inline. onStart() always fully completes
-        // before onResume() runs, and SecureActivityDelegateImpl's onResume observer
-        // (the app-lock check) fires only after THIS Activity's own onResume() has
-        // fully returned too - AppCompatActivity's lifecycle dispatch is driven by a
-        // ReportFragment that resumes after its host Activity, not nested inside it.
-        // Clearing the exemption here inline meant it was already gone by the time
-        // that check ran, on every single resume from genuine background playback -
-        // not a notification/back-stack-specific issue, just this ordering. Posting
-        // defers the clear until after the current lifecycle dispatch (onStart,
-        // onResume, and the observer's onResume) has settled, mirroring
-        // SecureActivityDelegate.deferredApplicationStoppedCheck()'s identical fix for
-        // the same class of problem on the other side of this same exemption.
+        // Deferred via post(), not called inline: createPipParams() just below reads
+        // the flag this clears, and a reopen from background play must still see it
+        // set there - see AUTO_PIP_LOOP_FIX.
         Handler(Looper.getMainLooper()).post {
-            // Foreground again - the app-lock "user is away while playback continues"
-            // exemption no longer applies. The notification itself is untouched here -
+            // Foreground again - the session is this window's, not the background's.
+            // The notification itself is untouched here -
             // it stays up regardless of foreground/background state since step 4b.
             stopBackgroundPlayback()
             // AM (REOPEN_AUTOENTER_STALE_FIX) -->
@@ -1843,7 +1835,7 @@ class PlayerActivity : BaseActivity() {
         // onPictureInPictureModeChanged() - setPipActive() is idempotent for the
         // same value.
         // <-- AM (PIP_LOCK_RACE_FIX)
-        SecureActivityDelegate.setPipActive(this, true)
+        SecureActivityDelegate.setPipActive(true)
         if (params != null) {
             enterPictureInPictureMode(params)
         } else {
@@ -2038,7 +2030,7 @@ class PlayerActivity : BaseActivity() {
         // both flags are false and a concurrently-firing ProcessLifecycleOwner stop can
         // wrongly consume the exemption.
         if (isInPictureInPictureMode) {
-            SecureActivityDelegate.setPipActive(this, true)
+            SecureActivityDelegate.setPipActive(true)
             // AM (PIP_ENTRY_CANCELLED_FIX) -->
             isPipEntryPending = false
             // <-- AM (PIP_ENTRY_CANCELLED_FIX)
@@ -2056,7 +2048,7 @@ class PlayerActivity : BaseActivity() {
 
             if (isIntentionalBackgroundTransition) {
                 isIntentionalBackgroundTransition = false
-                SecureActivityDelegate.setPipActive(this, false)
+                SecureActivityDelegate.setPipActive(false)
             } else if (lifecycle.currentState == Lifecycle.State.CREATED) {
                 // AM (PIP_ENTRY_CANCELLED_FIX) -->
                 // If a PIP entry attempt was just made (isPipEntryPending, set right
@@ -2177,7 +2169,7 @@ class PlayerActivity : BaseActivity() {
                                     }
                                     // <-- AM (PIP_DISMISS_RECENTS_HIDE_FIX)
                                 } else {
-                                    SecureActivityDelegate.setPipActive(this, false)
+                                    SecureActivityDelegate.setPipActive(false)
                                     viewModel.player.release()
                                     finish()
                                 }
@@ -2193,7 +2185,7 @@ class PlayerActivity : BaseActivity() {
                 }
             } else {
                 // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-                SecureActivityDelegate.setPipActive(this, false)
+                SecureActivityDelegate.setPipActive(false)
                 // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
                 window.attributes = window.attributes.apply {
                     val brightness = viewModel.playbackData.value.currentBrightness

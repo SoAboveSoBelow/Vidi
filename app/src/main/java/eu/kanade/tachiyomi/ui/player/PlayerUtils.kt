@@ -38,7 +38,9 @@ internal fun Uri.openContentFd(context: Context): String? {
         context.contentResolver.openFileDescriptor(this, "r")?.use { descriptor ->
             val fd = descriptor.detachFd()
             val realPath = try {
-                Utils.findRealPath(fd)
+                // AM (ENCRYPTED_DOWNLOADS): served through the descriptor and
+                // nothing else, whatever path it seems to have.
+                if (authority == "${context.packageName}.vault") null else Utils.findRealPath(fd)
             } catch (e: Exception) {
                 ParcelFileDescriptor.adoptFd(fd).close()
                 throw e

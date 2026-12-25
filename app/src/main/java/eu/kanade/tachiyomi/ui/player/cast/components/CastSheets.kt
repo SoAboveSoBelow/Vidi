@@ -43,6 +43,8 @@ fun CastSheets(
     // Playlist sheet
     // AM (PLAYBACK_QUEUE)
     episodeDisplayModeOf: (Episode) -> Long?,
+    // AM (QUEUE_STAYS_OPEN)
+    hiddenNameOf: (Episode) -> String?,
     currentEpisodeIndex: Int,
     episodeList: List<Episode>,
     dateRelativeTime: Boolean,
@@ -115,6 +117,8 @@ fun CastSheets(
         CastSheet.Playlist -> {
             CastPlaylistSheet(
                 displayModeOf = episodeDisplayModeOf,
+                // AM (QUEUE_STAYS_OPEN)
+                hiddenNameOf = hiddenNameOf,
                 currentEpisodeIndex = currentEpisodeIndex,
                 episodeList = episodeList,
                 dateRelativeFormat = dateRelativeTime,

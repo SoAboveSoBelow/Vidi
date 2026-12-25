@@ -31,6 +31,7 @@ import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.components.LazyColumnWithAction
@@ -77,7 +78,10 @@ class CreateBackupScreen : Screen() {
                 onClickAction = {
                     if (!BackupCreateJob.isManualJobRunning(context)) {
                         try {
-                            chooseBackupDir.launch(BackupCreator.getFilename())
+                            chooseBackupDir.launch(
+                                // AM (ENCRYPTED_BACKUPS)
+                                BackupCreator.getFilename(isEncrypted = context.appGraph.vaultBackups.isOn),
+                            )
                         } catch (_: ActivityNotFoundException) {
                             context.toast(MR.strings.file_picker_error)
                         }

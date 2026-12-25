@@ -405,13 +405,13 @@ class TransferMergedEntryState(
         }
 
         groups.firstOrNull { it.hasCustomCover(coverCache) }?.let { group ->
-            coverCache.getCustomCoverFile(group.id).inputStream().use {
+            coverCache.openCustomCover(group.id).use {
                 coverCache.setCustomCoverToCache(newParent, it)
             }
             updateAnime.awaitUpdateCoverLastModified(newParent.id)
         }
         groups.firstOrNull { it.hasCustomBackground(backgroundCache) }?.let { group ->
-            backgroundCache.getCustomBackgroundFile(group.id).inputStream().use {
+            backgroundCache.openCustomBackground(group.id).use {
                 backgroundCache.setCustomBackgroundToCache(newParent, it)
             }
             updateAnime.awaitUpdateBackgroundLastModified(newParent.id)

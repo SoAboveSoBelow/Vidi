@@ -2,13 +2,13 @@ package tachiyomi.core.common.preference
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.preference.PreferenceManager
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.preference.AndroidPreference.BooleanPrimitive
 import tachiyomi.core.common.preference.AndroidPreference.FloatPrimitive
 import tachiyomi.core.common.preference.AndroidPreference.IntPrimitive
@@ -22,7 +22,8 @@ import tachiyomi.core.common.preference.AndroidPreference.StringSetPrimitive
 @ContributesBinding(AppScope::class)
 class AndroidPreferenceStore(private val sharedPreferences: SharedPreferences) : PreferenceStore {
 
-    @Inject constructor(context: Context) : this(PreferenceManager.getDefaultSharedPreferences(context))
+    // AM (DUMMY_PASSWORD)
+    @Inject constructor(context: Context) : this(Decoy.preferences(context))
 
     private val keyFlow = sharedPreferences.keyFlow
 

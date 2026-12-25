@@ -31,6 +31,7 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.MergeRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
 import eu.kanade.tachiyomi.data.download.DownloadCache
+import eu.kanade.tachiyomi.data.vault.VaultBackups
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -84,6 +85,8 @@ class BackupRestorer(
     private val getAnimeByUrlAndSourceId: GetAnimeByUrlAndSourceId,
     private val getEpisodesByAnimeId: GetEpisodesByAnimeId,
     // <-- AM
+    // AM (ENCRYPTED_BACKUPS)
+    private val vaultBackups: VaultBackups,
 ) {
 
     @AssistedFactory
@@ -129,6 +132,8 @@ class BackupRestorer(
 
     private suspend fun restoreFromFile(uri: Uri, options: RestoreOptions) {
         val backup = backupDecoder.decode(uri)
+        // AM (ENCRYPTED_BACKUPS)
+        vaultBackups.adopt(backup.backupPasswords)
 
         // Store source mapping for error messages
         val backupMaps = backup.backupSources

@@ -21,6 +21,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
 import mihon.app.di.appGraph
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.util.system.logcat
 import java.io.File
 
@@ -234,6 +235,15 @@ internal object ExtensionLoader {
         val appInfo = pkgInfo.applicationInfo!!
         val pkgName = pkgInfo.packageName
 
+        val isNsfw = appInfo.metaData.getInt(METADATA_CONTENT_WARNING) > 0 ||
+            appInfo.metaData.getInt(METADATA_NSFW) == 1
+
+        // AM (DUMMY_PASSWORD): before anything is said about it, untrusted or not.
+        Decoy.hidden(context)?.let { hidden ->
+            val isHidden = pkgName in hidden.extensions || isNsfw && pkgName !in hidden.safeExtensions
+            if (isHidden) return LoadResult.Error
+        }
+
         val extName = appInfo.metaData.getString(METADATA_NAME)
             ?: pkgManager.getApplicationLabel(appInfo).toString().substringAfter("Aniyomi: ")
         val versionName = pkgInfo.versionName
@@ -274,9 +284,7 @@ internal object ExtensionLoader {
             return LoadResult.Untrusted(extension)
         }
 
-        val isNsfw = appInfo.metaData.getInt(METADATA_CONTENT_WARNING) > 0 ||
-            appInfo.metaData.getInt(METADATA_NSFW) == 1
-        if (!loadNsfwSource && isNsfw) {
+        if (!loadNsfwSource && isNsfw && !Decoy.isActive(context)) {
             logcat(LogPriority.WARN) { "NSFW extension $pkgName not allowed" }
             return LoadResult.Error
         }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.util.system.logcat
 
 /**
@@ -38,7 +39,7 @@ import tachiyomi.core.common.util.system.logcat
 @Inject
 @SingleIn(AppScope::class)
 class JsProjectRepository(
-    context: Context,
+    private val context: Context,
     private val network: NetworkHelper,
 ) {
 
@@ -69,7 +70,12 @@ class JsProjectRepository(
 
     /** Re-reads the directory. Blocking; call it off the main thread. */
     fun refresh() {
-        _entries.value = store.listAll()
+        // AM (DUMMY_PASSWORD)
+        val hidden = Decoy.hidden(context)
+        _entries.value = store.listAll().filter { entry ->
+            hidden == null || entry is JsProjectEntry.Readable && !entry.project.manifest.nsfw &&
+                entry.project.id !in hidden.sources
+        }
     }
 
     fun createSource(project: JsProject): JsProjectSource = store.sourceFor(project, network)

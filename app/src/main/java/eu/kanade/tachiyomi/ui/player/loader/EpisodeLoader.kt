@@ -9,11 +9,15 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.animesource.online.ParsedAnimeHttpSource
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.ui.player.PlayerViewModel
 import eu.kanade.tachiyomi.ui.player.components.HosterState
 import kotlinx.coroutines.CancellationException
+import logcat.LogPriority
 import tachiyomi.core.common.util.lang.withIOContext
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.io.LocalSourceFileSystem
 
@@ -50,12 +54,15 @@ class EpisodeLoader(
          */
         ignoreDownloaded: Boolean = false,
         // <-- AM (A_A_A_REPLACEMENT_ASKS_THE_SOURCE)
+        // AM (ENCRYPTED_DOWNLOADS)
+        /** Whether to ask for the password of an encrypted copy, for however long that takes. */
+        mayAsk: Boolean = true,
     ): List<Hoster> {
         val isDownloaded = !ignoreDownloaded && isDownload(episode, anime)
         return when {
-            isDownloaded -> getHostersOnDownloaded(episode, anime, source)
+            isDownloaded -> getHostersOnDownloaded(episode, anime, source, mayAsk)
             source is AnimeHttpSource -> getHostersOnHttp(episode, source)
-            source is LocalSource -> getHostersOnLocal(episode)
+            source is LocalSource -> getHostersOnLocal(episode, mayAsk)
             else -> error("source not supported")
         }
     }
@@ -134,15 +141,19 @@ class EpisodeLoader(
      * @param anime the anime of the episode.
      * @param source the source of the anime.
      */
-    private fun getHostersOnDownloaded(
+    private suspend fun getHostersOnDownloaded(
         episode: Episode,
         anime: Anime,
         source: AnimeSource,
+        mayAsk: Boolean,
     ): List<Hoster> {
+        // AM (ENCRYPTED_DOWNLOADS): asks for the password where that is what is missing.
+        if (!downloadManager.awaitReadable(source, anime, episode, mayAsk)) throw stillLocked()
         return try {
             val video = downloadManager.buildVideo(source, anime, episode)
             listOf(video).toHosterList()
         } catch (e: Throwable) {
+            logcat(LogPriority.ERROR, e) { "Could not play the download of ${episode.url}" }
             emptyList()
         }
     }
@@ -152,8 +163,9 @@ class EpisodeLoader(
      *
      * @param episode the episode being parsed.
      */
-    private fun getHostersOnLocal(
+    private suspend fun getHostersOnLocal(
         episode: Episode,
+        mayAsk: Boolean,
     ): List<Hoster> {
         return try {
             // AM (EXTRA_LOCAL_FOLDERS) -->
@@ -170,7 +182,8 @@ class EpisodeLoader(
             val episodeName = episode.url.substringAfterLast('/')
             val videoFile = fileSystem.getAnimeDirectory(animeDirName)
                 ?.findFile(episodeName)
-            val videoUri = videoFile!!.uri
+            // AM (ENCRYPTED_DOWNLOADS): asks for the password where that is what is missing.
+            val videoUri = downloadManager.awaitLocalAddress(videoFile!!, mayAsk) ?: throw stillLocked()
             // <-- AM (EXTRA_LOCAL_FOLDERS)
 
             val video = Video(
@@ -179,9 +192,16 @@ class EpisodeLoader(
             )
             listOf(video).toHosterList()
         } catch (e: Exception) {
+            // AM (ENCRYPTED_DOWNLOADS)
+            if (e is CancellationException || e is PlayerViewModel.ExceptionWithStringResource) throw e
+            logcat(LogPriority.ERROR, e) { "Could not play the local file ${episode.url}" }
             emptyList()
         }
     }
+
+    // AM (ENCRYPTED_DOWNLOADS): which is not there being nothing to play.
+    private fun stillLocked() =
+        PlayerViewModel.ExceptionWithStringResource("Still encrypted", AMMR.strings.am_vault_still_locked)
 
     /**
      * Returns a list of videos of a [hoster] based on the type of [source] used.

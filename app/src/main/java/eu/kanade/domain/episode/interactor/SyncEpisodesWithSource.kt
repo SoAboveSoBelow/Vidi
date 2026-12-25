@@ -143,7 +143,10 @@ class SyncEpisodesWithSource(
                             fillermark = sourceEpisode.fillermark,
                         )
                     }
-                    if (toChangeEpisode.previewUrl.isNullOrBlank()) {
+                    // AM (THUMBNAIL_ON_DEMAND): a local scan always knows what an
+                    // episode's thumbnail is now - an image that was added, or the
+                    // video's own frame once one is removed.
+                    if (toChangeEpisode.previewUrl.isNullOrBlank() || source.isLocal()) {
                         toChangeEpisode = toChangeEpisode.copy(
                             previewUrl = sourceEpisode.previewUrl,
                         )
@@ -187,7 +190,8 @@ class SyncEpisodesWithSource(
                 if (!toChangeEpisode.fillermark) {
                     toChangeEpisode = toChangeEpisode.copy(fillermark = episode.fillermark)
                 }
-                if (toChangeEpisode.previewUrl.isNullOrBlank()) {
+                // AM (THUMBNAIL_ON_DEMAND): see the same test above.
+                if (toChangeEpisode.previewUrl.isNullOrBlank() || source.isLocal()) {
                     toChangeEpisode = toChangeEpisode.copy(previewUrl = episode.previewUrl)
                 }
                 // <-- AY

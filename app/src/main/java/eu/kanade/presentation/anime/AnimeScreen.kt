@@ -2019,6 +2019,15 @@ private fun SharedAnimeBottomActionMenu(
     fillFraction: Float,
     modifier: Modifier = Modifier,
 ) {
+    // AM (ENCRYPTED_DOWNLOADS): which no other app can open.
+    val downloadManager = LocalContext.current.appGraph.downloadManager
+    val getAnime = LocalContext.current.appGraph.getAnime
+    val single = selected.singleOrNull()?.episode
+    val isEncrypted by produceState(false, single?.id) {
+        value = single != null && withIOContext {
+            getAnime.await(single.animeId)?.let { downloadManager.isEncrypted(it.source, single.url) } == true
+        }
+    }
     AnimeBottomActionMenu(
         visible = selected.isNotEmpty(),
         modifier = modifier.fillMaxWidth(fillFraction),
@@ -2058,7 +2067,7 @@ private fun SharedAnimeBottomActionMenu(
         // AY -->
         onExternalClicked = {
             onEpisodeClicked(selected.fastMap { it.episode }.first(), true)
-        }.takeIf { !alwaysUseExternalPlayer && selected.size == 1 },
+        }.takeIf { !alwaysUseExternalPlayer && selected.size == 1 && !isEncrypted },
         onInternalClicked = {
             onEpisodeClicked(selected.fastMap { it.episode }.first(), true)
         }.takeIf { alwaysUseExternalPlayer && selected.size == 1 },
@@ -2379,7 +2388,10 @@ private fun LazyGridScope.sharedEpisodeItems(
                         if (item.singleEpisodeSource) {
                             item.thumbnailUrl
                         } else {
-                            item.thumbnailUrl ?: item.episode.previewUrl
+                            item.thumbnailUrl
+                                ?: item.episode.previewUrl?.takeIf { it.isNotBlank() }
+                                // AM (THUMBNAIL_ON_DEMAND)
+                                ?: item.downloadFrameUrl
                         }
                         )
                         .takeIf { !it.isNullOrBlank() && showPreviews },

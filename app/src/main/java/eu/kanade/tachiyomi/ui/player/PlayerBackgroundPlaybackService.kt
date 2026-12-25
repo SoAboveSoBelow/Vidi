@@ -23,6 +23,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.ui.main.MainActivity
 // AM (BACKGROUND_SKIP_FIX) -->
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
@@ -181,6 +183,30 @@ class PlayerBackgroundPlaybackService : Service() {
                 .onEach { idle -> if (idle) armIdleReclaim() else cancelIdleReclaim() }
                 .launchIn(serviceScope)
             // <-- AM (IDLE_RECLAIM_GRACE)
+
+            // AM (LOCK_FOLLOWS_USE) -->
+            // What the app lock counts as playing. mpv's pause alone is not it:
+            // every load is held paused until the file is ready, so an episode
+            // following another in the background would read as the user having
+            // stopped. While paused, the session's own answer to "will this play"
+            // decides, and is watched for as long as the pause lasts.
+            serviceScope.launch {
+                holder.state
+                    .map { it.paused }
+                    .distinctUntilChanged()
+                    .collectLatest { paused ->
+                        val viewModel = holder.viewModel
+                        when {
+                            !paused -> SecureActivityDelegate.onPlaybackActiveChanged(true)
+                            viewModel == null -> SecureActivityDelegate.onPlaybackActiveChanged(false)
+                            else -> viewModel.uiData
+                                .map { it.isLoadingEpisode && it.previousPauseState == false }
+                                .distinctUntilChanged()
+                                .collect { SecureActivityDelegate.onPlaybackActiveChanged(it) }
+                        }
+                    }
+            }
+            // <-- AM (LOCK_FOLLOWS_USE)
         }
     }
     val mediaHolder: PlayerMediaHolder by mediaHolderLazy
@@ -686,6 +712,8 @@ class PlayerBackgroundPlaybackService : Service() {
             // hasExternalScreenConsumer). Bringing the app up to resume is a
             // trade-off, but it is strictly better than a button that lies.
             ACTION_TOGGLE_PLAY_PAUSE -> {
+                // AM (LOCK_FOLLOWS_USE)
+                SecureActivityDelegate.onPlaybackCommand()
                 val hasLivePlayer = PlayerMediaHolder.current?.hasAdoptedPlayer == true
                 val toggle = onTogglePlayPause
                 if (hasLivePlayer && toggle != null) {
@@ -719,9 +747,8 @@ class PlayerBackgroundPlaybackService : Service() {
         // AM (BACKGROUND_SKIP_FIX) -->
         serviceScope.cancel()
         // <-- AM (BACKGROUND_SKIP_FIX)
-        // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-        // Step 4a: no longer this Service's job - see the comment in start() above.
-        // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
+        // AM (LOCK_FOLLOWS_USE): the session ends with this Service.
+        SecureActivityDelegate.onPlaybackActiveChanged(false)
         // AM (SERVICE_OWNED_PLAYER) -->
         // Step 1 only: this Service's onDestroy is still driven by the existing
         // bind/unbind lifecycle (tied to backgrounding), not by "playback ended".

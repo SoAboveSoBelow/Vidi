@@ -41,4 +41,17 @@
         <item quantity="one">+%d more</item>
         <item quantity="other">+%d more</item>
     </plurals>
+    <!-- AM (ENCRYPTED_DOWNLOADS) -->
+    <plurals name="am_vault_downloads_locked">
+        <item quantity="one">%1$d download needs its pass key</item>
+        <item quantity="other">%1$d downloads need their pass key</item>
+    </plurals>
+    <plurals name="am_vault_update_library_left">
+        <item quantity="one">%1$d download left to change</item>
+        <item quantity="other">%1$d downloads left to change</item>
+    </plurals>
+    <plurals name="am_vault_forget_after_days">
+        <item quantity="one">After %1$d day without unlocking Vidi</item>
+        <item quantity="other">After %1$d days without unlocking Vidi</item>
+    </plurals>
 </resources>

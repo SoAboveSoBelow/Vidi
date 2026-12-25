@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.data.download
 
 import android.content.Context
+import android.net.Uri
+import androidx.core.net.toUri
 import animiru.domain.download.model.PlannedDownloadOrigin
 import animiru.domain.download.repository.PlannedDownloadRepository
 import com.hippo.unifile.UniFile
@@ -14,8 +16,15 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
 // AM (TRASH)
 import eu.kanade.tachiyomi.data.trash.TrashManager
+import eu.kanade.tachiyomi.data.vault.AgeFile
+import eu.kanade.tachiyomi.data.vault.Vault
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.util.storage.size
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emitAll
@@ -26,7 +35,9 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.core.common.storage.nameWithoutExtension
 import tachiyomi.core.common.util.lang.launchIO
+import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.model.Anime
@@ -37,7 +48,9 @@ import tachiyomi.domain.episode.interactor.GetEpisode
 import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
+import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.isLocal
@@ -74,6 +87,12 @@ class DownloadManager(
     // <-- AM (PLANNED_DOWNLOADS)
     // AM (TRASH)
     private val trashManager: TrashManager,
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    private val vault: Vault,
+    private val vaultFiles: VaultFiles,
+    private val encryptedDownloadFinder: EncryptedDownloadFinder,
+    private val registry: DownloadRegistry,
+    // <-- AM (ENCRYPTED_DOWNLOADS)
 ) {
 
     val isRunning: Boolean
@@ -318,10 +337,18 @@ class DownloadManager(
             throw Exception(context.stringResource(AYMR.strings.video_list_empty_error))
         }
 
+        // AM (ENCRYPTED_DOWNLOADS): the address it can be read at in the clear, which
+        // for any other download is its own.
+        val address = if (VaultFiles.isEncrypted(file)) {
+            vaultFiles.addressOf(file, VaultFiles.Part.Video)
+        } else {
+            file.uri
+        }
+
         // AY -->
         return Video(
-            videoUrl = file.uri.toString(),
-            videoTitle = "download: " + file.uri.toString(),
+            videoUrl = address.toString(),
+            videoTitle = "download: $address",
             initialized = true,
         ).apply { status = Video.State.READY }
         // <-- AY
@@ -338,12 +365,106 @@ class DownloadManager(
         // AM (CUSTOM_INFORMATION)
         val episodeDir = provider.findEpisodeDir(episode.name, episode.scanlator, episode.url, anime.ogTitle, source)
             ?: return null
-        val name = provider.videoFileOf(episodeDir)?.name ?: return null
+        // AM (ENCRYPTED_DOWNLOADS): both streams are in the one file.
+        val video = provider.videoFileOf(episodeDir) ?: return null
+        if (VaultFiles.isEncrypted(video)) {
+            return vaultFiles.takeIf { it.hasSeparateAudio(video) }
+                ?.addressOf(video, VaultFiles.Part.Audio)
+                ?.toString()
+        }
+        val name = video.name ?: return null
         if (!name.endsWith(Downloader.VIDEO_SUFFIX)) return null
         val audioName = name.removeSuffix(Downloader.VIDEO_SUFFIX) + Downloader.AUDIO_SUFFIX
         return episodeDir.findFile(audioName)?.takeIf { it.length() > 0L }?.uri?.toString()
     }
     // <-- AM (DOWNLOADED_CLIP_PLAYS_FROM_DISK)
+
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    /**
+     * Whether [episode]'s download can be opened, asking for the password if that is
+     * all it needs and [mayAsk]. True for a download that is not encrypted.
+     */
+    suspend fun awaitReadable(source: AnimeSource, anime: Anime, episode: Episode, mayAsk: Boolean = true): Boolean {
+        val file = provider
+            // AM (CUSTOM_INFORMATION)
+            .findEpisodeDir(episode.name, episode.scanlator, episode.url, anime.ogTitle, source)
+            ?.let(provider::videoFileOf)
+            ?.takeIf(VaultFiles::isEncrypted)
+            ?: return true
+        return awaitReadable(file.uri, episode.name, isDownload = true, mayAsk)
+    }
+
+    private suspend fun awaitReadable(file: Uri, name: String, isDownload: Boolean, mayAsk: Boolean): Boolean {
+        if (vaultFiles.awaitReadable(file, name, isDownload, mayAsk)) return true
+        if (mayAsk && vaultFiles.needsMoreThanPassword(file)) {
+            withUIContext { context.toast(AMMR.strings.am_vault_not_a_password) }
+        }
+        return false
+    }
+
+    /** The address a file of the local source plays at, or null if it is encrypted and stays so. */
+    suspend fun awaitLocalAddress(file: UniFile, mayAsk: Boolean): Uri? = when {
+        !VaultFiles.isEncrypted(file) -> file.uri
+        awaitReadable(file.uri, file.nameWithoutExtension.orEmpty(), isDownload = false, mayAsk) ->
+            vaultFiles.addressOf(file, VaultFiles.Part.Whole)
+        else -> null
+    }
+
+    // AM (OPEN_ENCRYPTED_FILE)
+    /**
+     * Whether [file], which came from outside of Vidi, can be opened, having asked for its
+     * password if it takes one.
+     */
+    suspend fun awaitReadable(file: Uri, name: String): Boolean =
+        awaitReadable(file, name, isDownload = false, mayAsk = true)
+
+    // AM (OPEN_ENCRYPTED_FILE)
+    /**
+     * Waits until there is someone to ask for the password of [file], unless it can be opened
+     * as it is: another app can hand it over with Vidi locked, or not yet on screen.
+     */
+    suspend fun awaitSomeoneFor(file: Uri) {
+        if (!vaultFiles.awaitReadable(file, name = "", isDownload = false, mayAsk = false)) vault.awaitSomeone()
+    }
+
+    /** [anime] is what the user is looking at, so what is known of its downloads is wanted first. */
+    fun showing(anime: Anime) = encryptedDownloadFinder.showing(anime.source, anime.url)
+
+    /** See [EncryptedDownloadFinder.awaitLockedCopy]. */
+    suspend fun awaitLockedCopy(source: AnimeSource, anime: Anime, episode: Episode): Boolean =
+        encryptedDownloadFinder.awaitLockedCopy(source, anime, episode)
+
+    /** Emits at once, and when what is recorded of the downloads changes. */
+    val recordChanges: Flow<Unit> get() = registry.changes.onStart { emit(Unit) }
+
+    /** Whether the download of an episode is encrypted, as recorded. */
+    fun isEncrypted(sourceId: Long, episodeUrl: String): Boolean =
+        if (sourceId == LocalSource.ID) {
+            episodeUrl.endsWith(".${AgeFile.EXTENSION}")
+        } else {
+            registry.snapshot.locate(sourceId, episodeUrl)?.isEncrypted == true
+        }
+
+    /** Whether [video] is an encrypted file of this phone, which no other app can open. */
+    fun isEncrypted(video: Video): Boolean = vaultFiles.fileAt(video.videoUrl.toUri()) != null
+
+    /** Emits when the vault opens or closes. */
+    val isVaultOpen: StateFlow<Boolean> get() = vault.isOpen
+
+    /** Sets aside the keys to those of [episodes] - source and url - that are encrypted, to play behind the lock. */
+    suspend fun keepForPlayback(episodes: List<Pair<Long, String>>) {
+        // Nothing is opened without one, and the folders need not be listed.
+        if (!vault.hasPassword) return
+        val local = episodes.filter { (sourceId, _) -> sourceId == LocalSource.ID }
+            .mapNotNull { (_, url) -> url.takeIf { it.endsWith(".${AgeFile.EXTENSION}") }?.let(::findLocalFile) }
+        (provider.findEncryptedDownloads(episodes) + local).forEach { file ->
+            currentCoroutineContext().ensureActive()
+            vaultFiles.keepForPlayback(file)
+        }
+    }
+
+    fun forgetPlayback() = vault.forgetPlayback()
+    // <-- AM (ENCRYPTED_DOWNLOADS)
 
     /**
      * Returns true if the episode is downloaded.
@@ -548,14 +669,27 @@ class DownloadManager(
             }
             // <-- AM (TRASH)
 
+            // AM (ENCRYPTED_DOWNLOADS): found before the record of them goes.
+            val folders = provider.recordedFoldersOf(anime, source)
+
             val (animeDir, episodeDirs) = provider.findEpisodeDirs(filteredEpisodes, anime, source)
             episodeDirs.forEach { it.delete() }
             cache.removeEpisodes(filteredEpisodes, anime)
 
-            // Delete anime directory if empty
-            if (animeDir?.listFiles()?.isEmpty() == true) {
-                deleteAnime(anime, source, removeQueued = false)
+            // AM (ENCRYPTED_DOWNLOADS) -->
+            // Whichever of its folders this emptied, and nothing more: one being empty
+            // says nothing about the entry's others.
+            folders.forEach { folder ->
+                if (provider.deleteIfEmpty(folder.dir)) {
+                    cache.removeFolder(folder.sourceDirName, folder.name)
+                    provider.deleteIfEmpty(folder.sourceDir)
+                }
             }
+            // One that nothing was recorded in.
+            if (animeDir != null && folders.none { it.dir.uri == animeDir.uri } && provider.deleteIfEmpty(animeDir)) {
+                provider.findSourceDir(source)?.let(provider::deleteIfEmpty)
+            }
+            // <-- AM (ENCRYPTED_DOWNLOADS)
         }
     }
 
@@ -599,10 +733,23 @@ class DownloadManager(
             }
             // <-- AM (TRASH)
 
+            // AM (ENCRYPTED_DOWNLOADS) -->
+            // Every folder it has: see recordedFoldersOf.
+            provider.recordedFoldersOf(anime, source).forEach { folder ->
+                if (cache.isFolderShared(anime, folder.sourceDirName, folder.name)) {
+                    folder.downloads.forEach { provider.findEpisodeEntry(folder.dir, listOf(it.name))?.delete() }
+                } else {
+                    folder.dir.delete()
+                }
+                provider.deleteIfEmpty(folder.sourceDir)
+            }
+            // <-- AM (ENCRYPTED_DOWNLOADS)
+
             // AM (DOWNLOAD_REGISTRY): the entry's recorded folder - and when
             // another entry's downloads share it, only this entry's own
             // downloads in it, since the folder is not this entry's alone.
-            if (cache.isFolderShared(anime)) {
+            val (sourceDirName, animeDirName) = provider.folderNamesOf(anime, source)
+            if (cache.isFolderShared(anime, sourceDirName, animeDirName)) {
                 provider.findEpisodeDirs(getEpisodesByAnimeId.await(anime.id), anime, source)
                     .second
                     .forEach { it.delete() }
@@ -697,7 +844,10 @@ class DownloadManager(
 
         if (!oldFolder.renameTo(newName)) {
             logcat(LogPriority.ERROR) { "Failed to rename source download folder: ${oldFolder.name}" }
+            return
         }
+        // AM (ENCRYPTED_DOWNLOADS)
+        launchIO { cache.renameSource(newSource, newName) }
     }
 
     // AM (STABLE_EPISODE_IDENTITY)

@@ -7,7 +7,10 @@ import aniyomi.domain.merge.model.MERGED_SOURCE_ID
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 
 /**
  * The one place that decides whether an entry is 18+.
@@ -41,6 +44,17 @@ class IsAdultContent(
     suspend fun await(animeId: Long): Boolean {
         return resolve(animeId, useOwnOverride = true) || isInAdultMerge(animeId)
     }
+
+    // AM (QUEUE_STAYS_OPEN) -->
+    /** Which of [animeIds] are not 18+, again whenever the user changes an entry's or a source's answer. */
+    fun subscribeNotAdult(animeIds: Set<Long>): Flow<Set<Long>> {
+        return combine(
+            repository.overrideChanges(),
+            securityPreferences.adultSourceOverrides.changes(),
+        ) { _, _ -> }
+            .mapLatest { animeIds.filterNot { await(it) }.toSet() }
+    }
+    // <-- AM (QUEUE_STAYS_OPEN)
 
     /** What [await] would answer with no override on the entry itself, for the 18+ toggle. */
     suspend fun automatic(animeId: Long): Boolean {

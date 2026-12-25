@@ -75,6 +75,9 @@ fun EpisodeListItem(
     date: String?,
     /** Optional parent label; the rest remains the ordinary episode row. */
     groupTitle: String? = null,
+    // AM (QUEUE_STAYS_OPEN)
+    /** False for an episode the lock hides, whose scanlator can name what it is. */
+    showScanlator: Boolean = true,
     onBookmarkClicked: (Long?, Boolean) -> Unit,
     onFillermarkClicked: (Long?, Boolean) -> Unit,
     onEpisodeClicked: (Long?) -> Unit,
@@ -340,13 +343,13 @@ fun EpisodeListItem(
                         fontWeight = textWeight,
                         fontStyle = textStyle,
                     )
-                    if (episode.scanlator != null) {
+                    if (showScanlator && episode.scanlator != null) {
                         DotSeparatorText(
                             modifier = Modifier.alpha(textAlpha),
                         )
                     }
                 }
-                if (episode.scanlator != null) {
+                if (showScanlator && episode.scanlator != null) {
                     Text(
                         text = episode.scanlator!!,
                         style = MaterialTheme.typography.labelMedium,

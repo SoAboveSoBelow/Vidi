@@ -6,7 +6,7 @@ import tachiyomi.core.common.storage.extension
 
 object Format {
 
-    private val SUPPORTED_FORMATS_TYPES = listOf("avi", "flv", "mkv", "mov", "mp4", "webm", "wmv", "torrent")
+    private val SUPPORTED_FORMATS_TYPES = listOf("avi", "flv", "mkv", "mov", "mp4", "webm", "wmv", "torrent", "age")
 
     fun isSupported(file: UniFile): Boolean {
         return file.extension?.lowercase() in SUPPORTED_FORMATS_TYPES

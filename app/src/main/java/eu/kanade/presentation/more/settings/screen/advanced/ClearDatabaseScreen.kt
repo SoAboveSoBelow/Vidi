@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.collectLatest
 // AM (A_A_SOURCE_HAS_LIBRARY_DATA_TOO)
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchUI
 import tachiyomi.core.common.util.lang.toLong
@@ -699,7 +700,7 @@ class ClearDatabaseViewModel(
             bytes = selected.sumOf { it.estimatedBytes },
             // Read after the delete, so the figure above can be read against
             // something real.
-            databaseSize = context.getDatabasePath(DATABASE_NAME).length(),
+            databaseSize = context.getDatabasePath(Decoy.nameOf(context, DATABASE_NAME)).length(),
         )
         state.update { old ->
             if (old !is State.Ready) return@update old

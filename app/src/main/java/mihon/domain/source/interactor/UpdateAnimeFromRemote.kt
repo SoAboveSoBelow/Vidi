@@ -20,17 +20,14 @@ import kotlinx.coroutines.async
 import logcat.LogPriority
 import mihon.domain.source.interactor.models.RemoteAnimeEpisodeUpdate
 import mihon.domain.source.interactor.models.RemoteAnimeSeasonUpdate
-import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeUpdate
 import tachiyomi.domain.anime.repository.AnimeRepository
 import tachiyomi.domain.episode.model.Episode
-import tachiyomi.domain.episode.model.EpisodeUpdate
 import tachiyomi.domain.episode.repository.EpisodeRepository
 import tachiyomi.domain.source.service.SourceManager
-import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.isLocal
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
@@ -49,12 +46,9 @@ class UpdateAnimeFromRemote(
     private val coverCache: CoverCache,
     private val backgroundCache: BackgroundCache,
 ) {
-    // AM (PARTIAL_EPISODE_SYNC) -->
-    // Long-lived scope for the LocalSource background thumbnail fill below - this
-    // interactor is a singleton, not screen-scoped, so a per-call scope would get
-    // cancelled with the suspend function that created it before the work finishes.
+    // AM (FETCH_SINGLE_FLIGHT): what the shared fetches below run in, so one
+    // caller leaving does not cancel it for the others that joined it.
     private val scope = CoroutineScope(Dispatchers.IO)
-    // <-- AM (PARTIAL_EPISODE_SYNC)
 
     // AM (FETCH_SINGLE_FLIGHT) -->
     // Every fetch path in the app funnels through this interactor - the anime
@@ -175,44 +169,6 @@ class UpdateAnimeFromRemote(
                 }
             }
             // <-- AM (MERGE_MARK_TRANSFER)
-
-            // AM (PARTIAL_EPISODE_SYNC) -->
-            // LocalSource returns episodes with thumbnails left empty so a big folder
-            // shows up immediately (see LocalSource.getOldEpisodeList). Fill them in
-            // chunk by chunk in the background instead of blocking this refresh on
-            // every ffmpeg extraction.
-            if (fetchEpisodes && source is LocalSource) {
-                scope.launchNonCancellable {
-                    // AM (A_THUMBNAIL_FILL_IS_NOT_QUADRATIC) -->
-                    // Read once, keyed by url, outside the chunk callback.
-                    //
-                    // It used to re-query the entry's entire episode list for
-                    // every chunk and then scan that list linearly for each
-                    // episode in the chunk, so a folder of N files cost N/chunk
-                    // full episode reads and N^2 url comparisons - on the one
-                    // source where a single entry plausibly holds thousands of
-                    // episodes, since each file is one.
-                    //
-                    // Safe to hoist: the writes below set previewUrl only, which
-                    // changes neither an episode's id nor its url, so one
-                    // mapping is correct for every chunk. Nothing adds episodes
-                    // here either - sync has already run by this point.
-                    val dbEpisodeIdByUrl = episodeRepository.getEpisodeByAnimeId(anime.id)
-                        .associate { it.url to it.id }
-                    source.generateMissingThumbnails(update.anime, update.episodes) { chunk ->
-                        val thumbnailUpdates = chunk.mapNotNull { sEpisode ->
-                            dbEpisodeIdByUrl[sEpisode.url]?.let { dbEpisodeId ->
-                                EpisodeUpdate(id = dbEpisodeId, previewUrl = sEpisode.preview_url)
-                            }
-                        }
-                        if (thumbnailUpdates.isNotEmpty()) {
-                            episodeRepository.updateAll(thumbnailUpdates)
-                        }
-                    }
-                    // <-- AM (A_THUMBNAIL_FILL_IS_NOT_QUADRATIC)
-                }
-            }
-            // <-- AM (PARTIAL_EPISODE_SYNC)
 
             val updatedAnime = animeRepository.getAnimeById(anime.id)
             Result.success(RemoteAnimeEpisodeUpdate(anime = updatedAnime, newEpisodes = newEpisodes))

@@ -477,6 +477,8 @@ fun PlayerScreen(
                     )
                 },
                 episodeDisplayModeOf = stateData::displayModeOf,
+                // AM (QUEUE_STAYS_OPEN)
+                hiddenNameOf = { episode -> stateData.hiddenName.takeIf { stateData.isHidden(episode) } },
                 currentEpisodeIndex = stateData.currentPlaylistIndex,
                 episodeList = stateData.currentPlaylist,
                 dateRelativeTime = relativeTime,
@@ -1326,17 +1328,23 @@ fun PlayerScreen(
                         }
                     },
                     // AM (EPISODE_NAMES) -->
-                    displayNameOf = stateData::displayNameOf,
+                    displayNameOf = stateData::queueNameOf,
                     // <-- AM (EPISODE_NAMES)
                     // AM (EPISODE_TAG_SEARCH) -->
-                    searchFieldsOf = stateData::searchFieldsOf,
+                    searchFieldsOf = stateData::queueSearchFieldsOf,
                     // AM (PLAYLIST_LIBRARY_BADGE)
                     isFromLibraryEntry = stateData::isFromLibraryEntry,
                     // AM (QUEUE_GROUPED_PLAYLIST) -->
                     blockOf = { episode -> episode.id?.let { stateData.playlistBlockByEpisodeId[it] } },
-                    sourceTitleOf = { episode ->
-                        episode.id?.let { stateData.playlistQueuedEntryByEpisodeId[it] }?.title
-                            ?: stateData.currentAnime?.title
+                    sourceTitleOf = stateData::queueSourceOf,
+                    // AM (QUEUE_STAYS_OPEN)
+                    hiddenEpisodeIds = remember(
+                        stateData.hidesAdult,
+                        stateData.entriesNotAdult,
+                        stateData.playlistUnscoped,
+                        stateData.playlistQueuedEntryByEpisodeId,
+                    ) {
+                        stateData.playlistUnscoped.filter(stateData::isHidden).mapNotNull { it.id }.toSet()
                     },
                     // AM (QUEUE_SOURCE_TOTALS)
                     sourceIdOf = { episode ->

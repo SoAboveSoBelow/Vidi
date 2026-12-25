@@ -181,9 +181,8 @@ object ScrollerSession {
      * The lock is the other bound because what is being held is decoded video
      * of what the user was watching. Once the app is locked that is behind an
      * authentication prompt, so holding it past the lock would keep the one
-     * thing the lock exists to put away. Read from the setting rather than
-     * timed against SecurityPreferences.lastAppClosed: the stop that writes
-     * that value is this same stop, so the delay from here is the whole of it,
+     * thing the lock exists to put away. Read from the setting: the lock is
+     * timed from this same stop, so the delay from here is the whole of it,
      * and a lock that never arms (authenticator off, "never", or background
      * playback keeping the app alive - see SecureActivityDelegate) imposes no
      * bound at all.
@@ -206,9 +205,9 @@ object ScrollerSession {
     private fun graceMillis(): Long {
         val preferences = appContext?.appGraph?.securityPreferences ?: return BACKGROUND_GRACE_MS
         if (!preferences.useAuthenticator.get()) return BACKGROUND_GRACE_MS
-        // The lock timer does not arm while PIP or notification playback keeps
-        // the player alive, so neither does this bound.
-        if (SecureActivityDelegate.isBackgroundPlaybackActive) return BACKGROUND_GRACE_MS
+        // The lock is not timed while something is playing with the phone's screen
+        // on, so neither is this.
+        if (SecureActivityDelegate.isPlaybackInUse) return BACKGROUND_GRACE_MS
         return when (val lockAfterMinutes = preferences.lockAppAfter.get()) {
             -1 -> BACKGROUND_GRACE_MS // Never
             0 -> 0L // Always: locked the moment it is in the background
@@ -227,6 +226,14 @@ object ScrollerSession {
      */
     private const val BACKGROUND_GRACE_MS = 300_000L
     // <-- AM (A_LEAVING_THE_FEED_IS_NOT_LOSING_IT)
+
+    // AM (DUMMY_PASSWORD)
+    /** Forgets everything now, as another Vidi is about to open. On the main thread. */
+    fun forget() {
+        pendingClear?.cancel()
+        pendingClear = null
+        clear()
+    }
 
     private fun clear() {
         playbackStates.values.forEach { it.releaseAll() }

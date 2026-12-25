@@ -658,6 +658,8 @@ private fun VideoList(
                     // external row is not offered for a replacement - see
                     // QualityOptions, which is where it is left out.
                     showExternalDownload = !replaceExisting,
+                    // AM (ENCRYPTED_DOWNLOADS): which no other app can open.
+                    showExternalPlayer = !downloadManager.isEncrypted(currentVideo),
                     onDownloadClicked = { startDownload(useExternalDownloader) },
                     onExtDownloadClicked = { startDownload(!useExternalDownloader) },
                     onCopyClicked = {
@@ -787,6 +789,8 @@ private fun QualityOptions(
      */
     showExternalDownload: Boolean = true,
     // <-- AM (A_A_AN_EXTERNAL_DOWNLOAD_CANNOT_REPLACE_A_COPY)
+    // AM (ENCRYPTED_DOWNLOADS)
+    showExternalPlayer: Boolean = true,
     onDownloadClicked: () -> Unit = {},
     onExtDownloadClicked: () -> Unit = {},
     onCopyClicked: () -> Unit = {},
@@ -821,14 +825,16 @@ private fun QualityOptions(
             )
         }
 
-        ClickableRow(
-            text = stringResource(AYMR.strings.action_play_externally),
-            icon = Icons.Outlined.OpenInNew,
-            onClick = {
-                onExtPlayerClicked()
-                closeMenu()
-            },
-        )
+        if (showExternalPlayer) {
+            ClickableRow(
+                text = stringResource(AYMR.strings.action_play_externally),
+                icon = Icons.Outlined.OpenInNew,
+                onClick = {
+                    onExtPlayerClicked()
+                    closeMenu()
+                },
+            )
+        }
 
         ClickableRow(
             text = stringResource(AYMR.strings.action_play_internally),

@@ -6,6 +6,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import logcat.LogPriority
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.util.system.logcat
 
 @Inject
@@ -15,7 +16,7 @@ class DelayedTrackingStore(context: Context) {
     /**
      * Preference file where queued tracking updates are stored.
      */
-    private val preferences = context.getSharedPreferences("tracking_queue", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences(Decoy.nameOf(context, STORE), Context.MODE_PRIVATE)
 
     fun add(trackId: Long, lastEpisodeSeen: Double) {
         val previousLastEpisodeSeen = preferences.getFloat(trackId.toString(), 0f)
@@ -46,4 +47,9 @@ class DelayedTrackingStore(context: Context) {
         val trackId: Long,
         val lastEpisodeSeen: Float,
     )
+
+    // AM (DUMMY_PASSWORD)
+    companion object {
+        const val STORE = "tracking_queue"
+    }
 }

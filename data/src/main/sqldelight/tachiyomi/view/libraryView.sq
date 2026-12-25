@@ -59,36 +59,42 @@ FROM animes A
 -- aggregated, never how, and these two are read solely by the fetch_type = 1
 -- branches above - a seasons parent takes its numbers from ASS, which still
 -- aggregates over its children unrestricted.
+-- AM (THE_LIBRARY_COUNTS_FROM_INDEXES) -->
+-- Driven from the favorites and grouped by them in the order they come, so nothing
+-- has to be sorted, and answered from indexes alone. episodes_library_stats_index
+-- holds every column counted here, which spares reading whole episodes - summaries
+-- and all - to add up a few flags. The history index is named because SQLite takes
+-- the UNIQUE one by itself, which finds the row but does not hold last_seen.
 LEFT JOIN (
     SELECT
-        EP.anime_id,
+        FA._id AS anime_id,
         count(*) AS total,
         sum(EP.seen) AS seenCount,
         coalesce(max(EP.date_upload), 0) AS latestUpload,
         coalesce(max(EP.date_fetch), 0) AS fetchedAt,
         sum(EP.bookmark) AS bookmarkCount,
         sum(EP.fillermark) AS fillermarkCount
-    FROM episodes EP
-    JOIN animes FA
-        ON FA._id = EP.anime_id AND FA.favorite = 1
+    FROM animes FA
+    CROSS JOIN episodes EP ON EP.anime_id = FA._id
     LEFT JOIN excluded_scanlators X
         ON EP.anime_id = X.anime_id AND EP.scanlator = X.scanlator
-    WHERE X.scanlator IS NULL
-    GROUP BY EP.anime_id
+    WHERE FA.favorite = 1
+    AND X.scanlator IS NULL
+    GROUP BY FA._id
 ) AS ES
 ON A._id = ES.anime_id
 LEFT JOIN (
     SELECT
-        EP.anime_id,
+        FA._id AS anime_id,
         max(H.last_seen) AS lastSeen
-    FROM episodes EP
-    JOIN animes FA
-        ON FA._id = EP.anime_id AND FA.favorite = 1
-    LEFT JOIN history H
-        ON EP._id = H.episode_id
-    GROUP BY EP.anime_id
+    FROM animes FA
+    CROSS JOIN episodes EP ON EP.anime_id = FA._id
+    CROSS JOIN history H INDEXED BY idx_history_episode_last_seen ON H.episode_id = EP._id
+    WHERE FA.favorite = 1
+    GROUP BY FA._id
 ) AS HS
 ON A._id = HS.anime_id
+-- <-- AM (THE_LIBRARY_COUNTS_FROM_INDEXES)
 -- <-- AM (A_LIBRARY_STATS_ARE_SCOPED_TO_THE_LIBRARY)
 -- <-- AY
 LEFT JOIN (

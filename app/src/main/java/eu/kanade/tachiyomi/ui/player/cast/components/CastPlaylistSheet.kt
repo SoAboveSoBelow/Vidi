@@ -27,6 +27,9 @@ fun CastPlaylistSheet(
     // AM (PLAYBACK_QUEUE): per episode, not per session - see
     // PlayerStateData.displayModeOf.
     displayModeOf: (Episode) -> Long?,
+    // AM (QUEUE_STAYS_OPEN)
+    /** What an episode the lock hides is called, or null for one it does not. */
+    hiddenNameOf: (Episode) -> String?,
     currentEpisodeIndex: Int,
     episodeList: List<Episode>,
     dateRelativeFormat: Boolean,
@@ -55,7 +58,9 @@ fun CastPlaylistSheet(
         header = { TrackSheetTitle(stringResource(AYMR.strings.episodes)) },
         track = { episode ->
             val isCurrentEpisode = episode.id == episodeList[currentEpisodeIndex].id
-            val title = if (displayModeOf(episode) == Anime.EPISODE_DISPLAY_NUMBER) {
+            // AM (QUEUE_STAYS_OPEN)
+            val hiddenName = hiddenNameOf(episode)
+            val title = hiddenName ?: if (displayModeOf(episode) == Anime.EPISODE_DISPLAY_NUMBER) {
                 stringResource(
                     AYMR.strings.display_mode_episode,
                     formatEpisodeNumber(episode.episode_number.toDouble()),
@@ -85,6 +90,8 @@ fun CastPlaylistSheet(
                 isCurrentEpisode = isCurrentEpisode,
                 title = title,
                 date = date,
+                // AM (QUEUE_STAYS_OPEN)
+                showScanlator = hiddenName == null,
                 // AM (PLAYER_MARK_BADGES) -->
                 isBookmarked = episodeMarks.bookmarked,
                 isFillermarked = episodeMarks.fillermarked,

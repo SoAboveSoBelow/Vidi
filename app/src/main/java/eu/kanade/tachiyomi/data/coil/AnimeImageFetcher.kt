@@ -26,12 +26,13 @@ import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 import okio.Source
 import okio.buffer
-import okio.sink
 import okio.source
+import tachiyomi.core.common.cache.CacheFiles
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeCover
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.source.local.image.VideoFrameUrl
 import java.io.File
 import java.io.IOException
 
@@ -55,6 +56,10 @@ class AnimeImageFetcher(
     private val sourceLazy: Lazy<AnimeHttpSource?>,
     private val callFactoryLazy: Lazy<Call.Factory>,
     private val imageLoader: ImageLoader,
+    // AM (ENCRYPTED_CACHE)
+    private val cacheFiles: CacheFiles,
+    // AM (THUMBNAIL_ON_DEMAND)
+    private val videoFrameFactory: VideoFrameFetcher.Factory,
 ) : Fetcher {
 
     private val diskCacheKey: String
@@ -65,7 +70,8 @@ class AnimeImageFetcher(
         val useCustomCover = options.extras.getOrDefault(USE_CUSTOM_COVER_KEY)
         if (useCustomCover) {
             val customCoverFile = customCoverFileLazy.value
-            if (customCoverFile.exists()) {
+            // AM (ENCRYPTED_CACHE): the url is what there is without a key to it.
+            if (cacheFiles.isReadable(customCoverFile)) {
                 return fileLoader(customCoverFile)
             }
         }
@@ -76,6 +82,8 @@ class AnimeImageFetcher(
             Type.File -> fileLoader(File(url.substringAfter("file://")))
             Type.URI -> fileUriLoader(url)
             Type.URL -> httpLoader()
+            // AM (THUMBNAIL_ON_DEMAND)
+            Type.VideoFrame -> videoFrameFactory.create(url, options).fetch()
             null -> error("Invalid image")
         }
     }
@@ -84,7 +92,8 @@ class AnimeImageFetcher(
         return SourceFetchResult(
             source = ImageSource(
                 file = file.toOkioPath(),
-                fileSystem = FileSystem.SYSTEM,
+                // AM (ENCRYPTED_CACHE)
+                fileSystem = cacheFiles.fileSystem,
                 diskCacheKey = diskCacheKey,
             ),
             mimeType = "image/*",
@@ -111,7 +120,9 @@ class AnimeImageFetcher(
         } else {
             null
         }
-        if (libraryCoverCacheFile?.exists() == true && options.diskCachePolicy.readEnabled) {
+        // AM (ENCRYPTED_CACHE)
+        val isKept = libraryCoverCacheFile?.let(cacheFiles::isReadable) == true
+        if (libraryCoverCacheFile != null && isKept && options.diskCachePolicy.readEnabled) {
             return fileLoader(libraryCoverCacheFile)
         }
 
@@ -236,7 +247,8 @@ class AnimeImageFetcher(
         cacheFile.parentFile?.mkdirs()
         cacheFile.delete()
         try {
-            cacheFile.sink().buffer().use { output ->
+            // AM (ENCRYPTED_CACHE)
+            cacheFiles.fileSystem.sink(cacheFile.toOkioPath()).buffer().use { output ->
                 output.writeAll(input)
             }
         } catch (e: Exception) {
@@ -275,7 +287,8 @@ class AnimeImageFetcher(
     private fun DiskCache.Snapshot.toImageSource(): ImageSource {
         return ImageSource(
             file = data,
-            fileSystem = FileSystem.SYSTEM,
+            // AM (ENCRYPTED_CACHE)
+            fileSystem = cacheFiles.disposableFileSystem,
             diskCacheKey = diskCacheKey,
             closeable = this,
         )
@@ -287,6 +300,8 @@ class AnimeImageFetcher(
             cover.startsWith("http", true) || cover.startsWith("Custom-", true) -> Type.URL
             cover.startsWith("/") || cover.startsWith("file://") -> Type.File
             cover.startsWith("content") -> Type.URI
+            // AM (THUMBNAIL_ON_DEMAND)
+            VideoFrameUrl.isFrameUrl(cover) -> Type.VideoFrame
             else -> null
         }
     }
@@ -295,15 +310,22 @@ class AnimeImageFetcher(
         File,
         URI,
         URL,
+
+        // AM (THUMBNAIL_ON_DEMAND)
+        VideoFrame,
     }
 
     class AnimeFactory(
         private val callFactoryLazy: Lazy<Call.Factory>,
         private val coverCache: CoverCache,
+        // AM (ENCRYPTED_CACHE)
+        private val cacheFiles: CacheFiles,
         // AY -->
         private val backgroundCache: BackgroundCache,
         // <-- AY
         private val sourceManager: SourceManager,
+        // AM (THUMBNAIL_ON_DEMAND)
+        private val videoFrameFactory: VideoFrameFetcher.Factory,
     ) : Fetcher.Factory<Anime> {
 
         override fun create(data: Anime, options: Options, imageLoader: ImageLoader): Fetcher {
@@ -334,6 +356,10 @@ class AnimeImageFetcher(
                 sourceLazy = lazy { sourceManager.get(data.source) as? AnimeHttpSource },
                 callFactoryLazy = callFactoryLazy,
                 imageLoader = imageLoader,
+                // AM (ENCRYPTED_CACHE)
+                cacheFiles = cacheFiles,
+                // AM (THUMBNAIL_ON_DEMAND)
+                videoFrameFactory = videoFrameFactory,
             )
         }
     }
@@ -341,7 +367,11 @@ class AnimeImageFetcher(
     class AnimeCoverFactory(
         private val callFactoryLazy: Lazy<Call.Factory>,
         private val coverCache: CoverCache,
+        // AM (ENCRYPTED_CACHE)
+        private val cacheFiles: CacheFiles,
         private val sourceManager: SourceManager,
+        // AM (THUMBNAIL_ON_DEMAND)
+        private val videoFrameFactory: VideoFrameFetcher.Factory,
     ) : Fetcher.Factory<AnimeCover> {
 
         override fun create(data: AnimeCover, options: Options, imageLoader: ImageLoader): Fetcher {
@@ -355,6 +385,10 @@ class AnimeImageFetcher(
                 sourceLazy = lazy { sourceManager.get(data.sourceId) as? AnimeHttpSource },
                 callFactoryLazy = callFactoryLazy,
                 imageLoader = imageLoader,
+                // AM (ENCRYPTED_CACHE)
+                cacheFiles = cacheFiles,
+                // AM (THUMBNAIL_ON_DEMAND)
+                videoFrameFactory = videoFrameFactory,
             )
         }
     }

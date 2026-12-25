@@ -33,14 +33,18 @@ import eu.kanade.tachiyomi.App
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.backup.create.BackupCreateJob
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
+import eu.kanade.tachiyomi.data.cache.CacheEncryption
+import eu.kanade.tachiyomi.data.cache.VideoFrameCache
 import eu.kanade.tachiyomi.data.connection.ConnectionManager
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.syncmiru.SyncDataJob
 import eu.kanade.tachiyomi.data.connection.syncmiru.service.GoogleDriveService
+import eu.kanade.tachiyomi.data.decoy.DecoySwitch
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadJob
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.download.EncryptedDownloadFinder
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
 import eu.kanade.tachiyomi.data.library.MetadataUpdateJob
 import eu.kanade.tachiyomi.data.queue.QueueFillJob
@@ -52,6 +56,11 @@ import eu.kanade.tachiyomi.data.track.TrackerManager
 // AM (TRASH)
 import eu.kanade.tachiyomi.data.trash.TrashCleanupJob
 import eu.kanade.tachiyomi.data.updater.AppUpdateChecker
+import eu.kanade.tachiyomi.data.vault.AppPassword
+import eu.kanade.tachiyomi.data.vault.PasswordAdvice
+import eu.kanade.tachiyomi.data.vault.Vault
+import eu.kanade.tachiyomi.data.vault.VaultBackups
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.ExtensionInstallActivity
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -75,6 +84,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import mihon.core.metro.IsDebugBuild
 import mihon.domain.extension.interactor.GetExtensionStoreCountAsFlow
 import mihon.domain.source.interactor.UpdateAnimeFromRemote
+import tachiyomi.core.common.cache.CacheFiles
 import tachiyomi.core.common.storage.AndroidStorageFolderProvider
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.episode.interactor.GetEpisode
@@ -208,6 +218,21 @@ interface AppGraph : ViewModelGraph {
     val connectionManager: ConnectionManager
     val storageManager: StorageManager
     val downloadProvider: DownloadProvider
+
+    // AM (THUMBNAIL_ON_DEMAND)
+    val videoFrameCache: VideoFrameCache
+
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    val vault: Vault
+    val vaultFiles: VaultFiles
+    val vaultBackups: VaultBackups
+    val appPassword: AppPassword
+    val passwordAdvice: PasswordAdvice
+    val decoySwitch: DecoySwitch
+    val cacheFiles: CacheFiles
+    val cacheEncryption: CacheEncryption
+    val encryptedDownloadFinder: EncryptedDownloadFinder
+    // <-- AM (ENCRYPTED_DOWNLOADS)
     val googleDriveService: GoogleDriveService
     val torrentServerApi: TorrentServerApi
     val getAnime: GetAnime

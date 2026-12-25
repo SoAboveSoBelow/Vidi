@@ -5,6 +5,7 @@ import android.net.Uri
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.LegacyBackup
+import eu.kanade.tachiyomi.data.vault.VaultBackups
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.protobuf.ProtoBuf
 import okio.buffer
@@ -18,12 +19,17 @@ import java.io.IOException
 class BackupDecoder(
     private val context: Context,
     private val parser: ProtoBuf,
+    // AM (ENCRYPTED_BACKUPS)
+    private val vaultBackups: VaultBackups,
 ) {
     /**
      * Decode a potentially-gzipped backup.
+     *
+     * AM (ENCRYPTED_BACKUPS): and potentially encrypted, for which the user must have been
+     * asked already - see [VaultBackups.awaitReadable].
      */
     fun decode(uri: Uri): Backup {
-        return context.contentResolver.openInputStream(uri)!!.use { inputStream ->
+        return vaultBackups.open(context.contentResolver.openInputStream(uri)!!).use { inputStream ->
             val source = inputStream.source().buffer()
 
             val peeked = source.peek().apply {

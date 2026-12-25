@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import animiru.domain.download.repository.PlannedDownloadRepository
 // AM (REDOWNLOAD)
@@ -12,10 +11,8 @@ import aniyomi.core.common.torrent.TorrentPreferences
 import aniyomi.core.common.torrent.TorrentServerApi
 import aniyomi.core.common.torrent.TorrentServerUtils
 import aniyomi.player.clip.ClipVideoResolver
-import com.arthenica.ffmpegkit.AbstractSession
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
-import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.Level
 import com.arthenica.ffmpegkit.LogCallback
 import com.arthenica.ffmpegkit.StatisticsCallback
@@ -30,6 +27,7 @@ import eu.kanade.tachiyomi.animesource.model.HttpServer
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.core.security.SecurityPreferences.HiddenName
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
 // AM (REDOWNLOAD)
@@ -41,6 +39,11 @@ import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import eu.kanade.tachiyomi.data.media.ResolvedVideoCache
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.torrent.service.TorrentServerService
+import eu.kanade.tachiyomi.data.vault.AgeFile
+import eu.kanade.tachiyomi.data.vault.EncryptedDownload
+import eu.kanade.tachiyomi.data.vault.EpisodeDetails
+import eu.kanade.tachiyomi.data.vault.Vault
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -67,6 +70,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
@@ -91,6 +96,7 @@ import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -129,6 +135,11 @@ class Downloader(
     // <-- AM (PLANNED_DOWNLOADS)
     // AM (REDOWNLOAD)
     private val trashManager: TrashManager,
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    private val vault: Vault,
+    private val vaultFiles: VaultFiles,
+    private val encrypter: DownloadEncrypter,
+    // <-- AM (ENCRYPTED_DOWNLOADS)
 ) {
 
     /**
@@ -180,6 +191,12 @@ class Downloader(
             val episodes = async { store.restore() }
             addAllToQueue(episodes.await())
         }
+        // AM (ENCRYPTED_DOWNLOADS)
+        queueState
+            .onEach { queue ->
+                vault.expect(queue.count { it.encrypted == null && it.localSourceTarget == null })
+            }
+            .launchIn(scope)
     }
 
     /**
@@ -475,7 +492,20 @@ class Downloader(
         // recorded in, so a retitled entry keeps filling the folder it has
         // rather than starting another - worked out once, because the record
         // they come from changes when the copy this replaces is set aside.
-        val folderNames = provider.folderNamesOf(download.anime, download.source)
+        // AM (ENCRYPTED_DOWNLOADS) -->
+        // Not for one saved into the local source, which is a folder of videos to be
+        // read by anything. Waits here for the password after a restart, there being
+        // no key until then - and nothing is written before there is one.
+        val encrypted = if (vault.encryptsDownloads && download.localSourceTarget == null) {
+            vault.takeKeys()?.let(::EncryptedDownload)
+        } else {
+            null
+        }
+        download.encrypted = encrypted
+        // Read once, so that a download is not split between the two.
+        val hides = if (encrypted != null) vault.hiddenDownloadNames else emptySet()
+        val folderNames = provider.folderNamesOf(download.anime, download.source, hides)
+        // <-- AM (ENCRYPTED_DOWNLOADS)
         val animeDir = (
             download.localSourceTarget
                 ?.let { provider.getLocalSourceDir(it) }
@@ -497,12 +527,19 @@ class Downloader(
             return
         }
 
-        val episodeDirname = provider.getEpisodeDirName(
+        // AM (ENCRYPTED_DOWNLOADS): the leftovers of attempts that were cut short, whose
+        // names nothing remembers.
+        if (encrypted != null) {
+            encrypter.begin(encrypted)
+            encrypter.sweepLeftovers(animeDir)
+        }
+        val episodeDirname = encrypted?.name?.takeIf { HiddenName.EPISODE in hides } ?: provider.getEpisodeDirName(
             download.episode.name,
             download.episode.scanlator,
             download.episode.url,
         )
-        val tmpDir = animeDir.createDirectory(episodeDirname + TMP_DIR_SUFFIX)!!
+        // AM (ENCRYPTED_DOWNLOADS): an encrypted one is worked on under a name of its own.
+        val tmpDir = animeDir.createDirectory((encrypted?.name ?: episodeDirname) + TMP_DIR_SUFFIX)!!
         // AM (TMP_DIR_IS_SCRATCH) -->
         // Emptied on entry, every time. Nothing used to clear this directory on a
         // failure - downloadVideo()'s catch deletes only "$filename.tmp" - so
@@ -546,6 +583,8 @@ class Downloader(
                     // without this a replacement resolves to the very file it
                     // is replacing.
                     ignoreDownloaded = download.replaceExisting,
+                    // AM (ENCRYPTED_DOWNLOADS)
+                    mayAsk = false,
                 )
                 if (hosters.isEmpty()) {
                     throw Exception(context.stringResource(AYMR.strings.video_list_empty_error))
@@ -573,6 +612,9 @@ class Downloader(
             // AY -->
             tmpDir.findFile("${filename}_tmp.mkv")?.delete()
             // <-- AY
+
+            // AM (ENCRYPTED_DOWNLOADS): complete before the old copy is given up.
+            val encryptedFile = encrypted?.let { withIOContext { encrypt(download, it, animeDir, tmpDir) } }
 
             // AM (REDOWNLOAD) -->
             // The last moment the old copy can be given up: the new files are
@@ -612,7 +654,17 @@ class Downloader(
             }
             // <-- AM (REDOWNLOAD)
 
-            tmpDir.renameTo(episodeDirname)
+            // AM (ENCRYPTED_DOWNLOADS) -->
+            if (encryptedFile != null) {
+                if (!encryptedFile.renameTo("$episodeDirname.${AgeFile.EXTENSION}")) {
+                    throw IOException("Could not name the encrypted file")
+                }
+                encrypted?.let { vault.noteFinished(it.ready) }
+                tmpDir.delete()
+            } else {
+                tmpDir.renameTo(episodeDirname)
+            }
+            // <-- AM (ENCRYPTED_DOWNLOADS)
 
             // AM (LOCAL_SOURCE_DOWNLOAD) -->
             // The library path below is exactly what it was. A local source
@@ -641,6 +693,8 @@ class Downloader(
                     quality = download.video
                         ?.let { RenditionTimeline.qualityLabelOf(it.videoTitle, it.resolution) }
                         .orEmpty(),
+                    // AM (ENCRYPTED_DOWNLOADS)
+                    isEncrypted = encryptedFile != null,
                 )
             } else {
                 flattenIntoLocalSource(animeDir, episodeDirname)
@@ -662,7 +716,8 @@ class Downloader(
             // AM (LOCAL_SOURCE_DOWNLOAD): skipped for a local source download -
             // .nomedia would hide the entry from the device's media scanner,
             // and the directory it would be written to no longer exists.
-            if (localTarget == null) {
+            // AM (ENCRYPTED_DOWNLOADS): nor for an encrypted one, which is no media.
+            if (localTarget == null && encrypted == null) {
                 DiskUtil.createNoMediaFile(tmpDir, context)
             }
 
@@ -679,8 +734,65 @@ class Downloader(
             logcat(LogPriority.ERROR, error)
             download.status = Download.State.ERROR
             notifier.onDownloadError(error.message, download)
+        } finally {
+            // AM (ENCRYPTED_DOWNLOADS) -->
+            if (encrypted != null) {
+                encrypter.end(encrypted, animeDir, isDone = download.status == Download.State.DOWNLOADED)
+            }
+            // <-- AM (ENCRYPTED_DOWNLOADS)
         }
     }
+
+    // AM (ENCRYPTED_DOWNLOADS) -->
+    /** Writes the finished download in [tmpDir] as one encrypted file beside it, under a name not yet final. */
+    private suspend fun encrypt(
+        download: Download,
+        encrypted: EncryptedDownload,
+        animeDir: UniFile,
+        tmpDir: UniFile,
+    ): UniFile {
+        val files = tmpDir.listFiles().orEmpty()
+        val audio = files.firstOrNull { it.name.orEmpty().endsWith(AUDIO_SUFFIX) }
+        val video = files.firstOrNull {
+            it.name.orEmpty().endsWith(VIDEO_SUFFIX) || it.name.orEmpty().endsWith(".mkv")
+        } ?: throw IOException("Nothing was downloaded")
+
+        val details = EpisodeDetails(
+            sourceId = download.source.id,
+            sourceName = download.source.name,
+            // AM (CUSTOM_INFORMATION)
+            animeTitle = download.anime.ogTitle,
+            animeUrl = download.anime.url,
+            episodeName = download.episode.name,
+            episodeNumber = download.episode.episodeNumber,
+            episodeUrl = download.episode.url,
+            scanlator = download.episode.scanlator,
+            quality = download.video
+                ?.let { RenditionTimeline.qualityLabelOf(it.videoTitle, it.resolution) }
+                .orEmpty(),
+            separateAudio = audio != null,
+        )
+        return encrypter.encrypt(
+            encrypted = encrypted,
+            video = DownloadEncrypter.Input(video, checkNotNull(encrypted.video)),
+            audio = audio?.let { DownloadEncrypter.Input(it, checkNotNull(encrypted.audio)) },
+            details = details,
+            animeDir = animeDir,
+            tmpDir = tmpDir,
+            // Before the next copy is written, so that there are never three.
+            onMuxed = {
+                video.delete()
+                audio?.delete()
+            },
+        )
+    }
+
+    /** Where ffmpeg writes [file]: straight to it, or through what encrypts it. */
+    private fun outputFor(download: Download, file: UniFile, isAudio: Boolean): String {
+        val encrypted = download.encrypted ?: return file.toFFmpegString(context)
+        return vaultFiles.scratchAddress(file, encrypted.newCipher(isAudio)).toFFmpegString(context)
+    }
+    // <-- AM (ENCRYPTED_DOWNLOADS)
 
     // AM (LOCAL_SOURCE_DOWNLOAD) -->
 
@@ -731,37 +843,9 @@ class Downloader(
                 n++
             }
             if (candidate != name) file.renameTo(candidate)
-            moveUp(file, episodeDir, entryDir)
+            provider.move(file, episodeDir, entryDir)
         }
         episodeDir.delete()
-    }
-
-    /**
-     * Moves [file] from [from] into [to].
-     *
-     * The provider's own move first, which is metadata-only and so costs
-     * nothing for a file that may be gigabytes; copy-then-delete for the
-     * providers that do not support it, which is slow but is the difference
-     * between a download that lands and one that does not.
-     */
-    private fun moveUp(file: UniFile, from: UniFile, to: UniFile): Boolean {
-        val moved = runCatching {
-            if (!DocumentsContract.isDocumentUri(context, file.uri)) return@runCatching null
-            DocumentsContract.moveDocument(context.contentResolver, file.uri, from.uri, to.uri)
-        }.getOrNull()
-        if (moved != null) return true
-
-        val name = file.name ?: return false
-        val target = to.createFile(name) ?: return false
-        return runCatching {
-            file.openInputStream().use { input -> target.openOutputStream().use(input::copyTo) }
-            file.delete()
-            true
-        }.getOrElse { e ->
-            logcat(LogPriority.ERROR, e) { "LOCAL_SOURCE_DOWNLOAD copy into local source failed" }
-            target.delete()
-            false
-        }
     }
     // <-- AM (LOCAL_SOURCE_DOWNLOAD)
 
@@ -785,7 +869,8 @@ class Downloader(
         var httpServer: HttpServer? = null
 
         // Get filename from download info
-        val filename = DiskUtil.buildValidFilename(download.episode.name)
+        // AM (ENCRYPTED_DOWNLOADS)
+        val filename = download.encrypted?.name ?: DiskUtil.buildValidFilename(download.episode.name)
 
         // Delete temp file if it exists
         tmpDir.findFile("$filename.tmp")?.delete()
@@ -815,7 +900,10 @@ class Downloader(
                     notifier.onProgressChange(download, hideContent.get())
 
                     // If videoFile is not existing then download it
-                    if (downloadPreferences.useExternalDownloader.get() == download.changeDownloader) {
+                    // AM (ENCRYPTED_DOWNLOADS): another app would write it in the clear.
+                    if (download.encrypted != null ||
+                        downloadPreferences.useExternalDownloader.get() == download.changeDownloader
+                    ) {
                         progressJob = scope.launch {
                             // AM (ADULT_NOTIFICATIONS): a child of the progress job, so
                             // it ends with it on every path that cancels that.
@@ -1060,6 +1148,8 @@ class Downloader(
                 // replacement must not re-resolve onto the copy on disk, which
                 // would finish instantly and replace that copy with itself.
                 ignoreDownloaded = download.replaceExisting,
+                // AM (ENCRYPTED_DOWNLOADS)
+                mayAsk = false,
             )
             if (hosters.isEmpty()) return
             // AM (RESOLVE_LINK_ON_TURN) -->
@@ -1126,7 +1216,8 @@ class Downloader(
     ) {
         val video = download.video!!
 
-        val ffmpegFilename = { videoFile.uri.toFFmpegString(context) }
+        // AM (ENCRYPTED_DOWNLOADS)
+        val ffmpegFilename = { outputFor(download, videoFile, isAudio = false) }
 
         val headers = video.headers ?: download.source.headers
         val headerOptions = headers.joinToString("", "-headers '", "'") {
@@ -1238,7 +1329,7 @@ class Downloader(
                 // given - exactly where the muxed path writes - and renamed
                 // once both streams are on disk. The audio is its own run
                 // below, into its own scratch file.
-                getStreamFFmpegOptions(headerOptions, sourceUrl, videoFile, audio = false)
+                getStreamFFmpegOptions(headerOptions, sourceUrl, ffmpegFilename(), audio = false)
             } else {
                 getFFmpegOptions(
                     video,
@@ -1533,7 +1624,8 @@ class Downloader(
     private fun getStreamFFmpegOptions(
         headerOptions: String,
         sourceUrl: String,
-        output: UniFile,
+        // AM (ENCRYPTED_DOWNLOADS): as ffmpeg is given it - see outputFor.
+        output: String,
         audio: Boolean,
     ): Array<String> {
         val command = listOf(
@@ -1541,7 +1633,7 @@ class Downloader(
             "-i", "\"" + sourceUrl + "\"",
             if (audio) "-map 0:a -c:a copy -vn -sn" else "-map 0:v -c:v copy -an -sn",
             "-f mp4 -movflags +faststart",
-            "\"" + output.toFFmpegString(context) + "\" -y",
+            "\"$output\" -y",
         )
             .filter(String::isNotBlank)
             .joinToString(" ")
@@ -1582,7 +1674,8 @@ class Downloader(
                     getStreamFFmpegOptions(
                         headerOptions = headerOptions,
                         sourceUrl = proxied?.second ?: audioTrack.url,
-                        output = output,
+                        // AM (ENCRYPTED_DOWNLOADS)
+                        output = outputFor(download, output, isAudio = true),
                         audio = true,
                     ),
                     {
@@ -1692,49 +1785,8 @@ class Downloader(
     }
     // <-- AM (SEPARATE_AUDIO_DOWNLOAD)
 
-    private suspend fun getDuration(videoUrl: String, headerOptions: String): Float? {
-        // AM (A_PROBE_SAYS_WHY) -->
-        // Through ffmpeg-kit's media information session, which reads ffprobe's
-        // JSON from the session itself, rather than ffprobe's -o into a file.
-        //
-        // -o is what failed. ffmpeg-kit runs each async probe on one of a fixed
-        // pool of threads and resets ffprobe's per-thread globals at the start
-        // of every run, but output_filename is not among them (fftools_ffprobe.c,
-        // ffprobe_execute's reset block, jmir1/ffmpeg-kit 1.18). So the first
-        // probe on each pool thread worked and every later one on that thread
-        // refused its -o - "provided as output filename, but '...' was already
-        // specified", the '...' being a pointer into the previous run's freed
-        // arguments. Which probes failed depended only on which thread they
-        // landed on: early downloads worked, later ones failed on every retry,
-        // and under -v quiet they failed with no reason at all.
-        //
-        // Errors only: the reason a probe fails is thrown with it, and the JSON
-        // is read from the session's stderr-level output, which -v error leaves
-        // as the only thing there.
-        val command = listOf(
-            headerOptions,
-            "-v error -hide_banner -print_format json -show_format",
-            "-i \"$videoUrl\"",
-        ).joinToString(" ")
-
-        return suspendCancellableCoroutine<String?> { continuation ->
-            val session = FFprobeKit.getMediaInformationFromCommandAsync(
-                command,
-                {
-                    if (it.returnCode.isValueSuccess) {
-                        continuation.resume(it.mediaInformation?.duration)
-                    } else {
-                        val reason = it.output?.trim().orEmpty().ifEmpty { "return code ${it.returnCode}" }
-                        continuation.resumeWithException(Exception("Duration probe failed: $reason"))
-                    }
-                },
-                null,
-                AbstractSession.DEFAULT_TIMEOUT_FOR_ASYNCHRONOUS_MESSAGES_IN_TRANSMIT,
-            )
-            continuation.invokeOnCancellation { session.cancel() }
-        }?.toFloatOrNull()
-        // <-- AM (A_PROBE_SAYS_WHY)
-    }
+    private suspend fun getDuration(videoUrl: String, headerOptions: String): Float? =
+        probeDuration(videoUrl, headerOptions)
 
     /**
      * Returns the observable which downloads the video with an external downloader.
@@ -1979,6 +2031,9 @@ class Downloader(
         // <-- AM (VERIFY_DOWNLOAD_COMPLETE)
 
         const val TMP_DIR_SUFFIX = "_tmp"
+
+        // AM (ENCRYPTED_DOWNLOADS)
+        /** An encrypted file still being written, which the index does not count. */
 
         // AM (SEPARATE_AUDIO_DOWNLOAD) -->
         /**

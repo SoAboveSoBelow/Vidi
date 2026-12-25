@@ -6,6 +6,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.util.storage.DiskUtil
+import tachiyomi.core.common.cache.CacheFiles
 import tachiyomi.domain.anime.model.Anime
 import java.io.File
 import java.io.IOException
@@ -21,7 +22,11 @@ import java.io.InputStream
  */
 @Inject
 @SingleIn(AppScope::class)
-class BackgroundCache(private val context: Context) {
+class BackgroundCache(
+    private val context: Context,
+    // AM (ENCRYPTED_CACHE)
+    private val cacheFiles: CacheFiles,
+) {
 
     companion object {
         private const val BACKGROUNDS_DIR = "backgrounds"
@@ -57,6 +62,14 @@ class BackgroundCache(private val context: Context) {
         return File(customBackgroundCacheDir, DiskUtil.hashKeyForDisk(animeId.toString()))
     }
 
+    // AM (ENCRYPTED_CACHE) -->
+    /** The custom background of the anime, which can be encrypted: its file is not to be read otherwise. */
+    @Throws(IOException::class)
+    fun openCustomBackground(animeId: Long): InputStream = cacheFiles.inputStream(getCustomBackgroundFile(animeId))
+
+    internal val directories: List<File> get() = listOf(cacheDir, customBackgroundCacheDir)
+    // <-- AM (ENCRYPTED_CACHE)
+
     /**
      * Saves the given stream as the anime's custom background to cache.
      *
@@ -66,7 +79,8 @@ class BackgroundCache(private val context: Context) {
      */
     @Throws(IOException::class)
     fun setCustomBackgroundToCache(anime: Anime, inputStream: InputStream) {
-        getCustomBackgroundFile(anime.id).outputStream().use {
+        // AM (ENCRYPTED_CACHE)
+        cacheFiles.outputStream(getCustomBackgroundFile(anime.id)).use {
             inputStream.copyTo(it)
         }
     }
