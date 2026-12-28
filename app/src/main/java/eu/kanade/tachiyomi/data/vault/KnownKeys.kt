@@ -45,6 +45,12 @@ internal class KnownKeys(private val file: File) {
         }
     }
 
+    @Synchronized
+    fun clear() {
+        sealed.clear()
+        file.delete()
+    }
+
     private fun nameOf(position: ByteArray) = Base64.getEncoder().encodeToString(position)
 
     private companion object {

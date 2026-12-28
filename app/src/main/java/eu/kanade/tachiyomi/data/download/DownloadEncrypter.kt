@@ -23,6 +23,7 @@ import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -47,6 +48,53 @@ class DownloadEncrypter(
     fun begin(encrypted: EncryptedDownload) {
         workNamesInUse += encrypted.name
     }
+
+    // AM (ENCRYPT_ONE) -->
+    /**
+     * Has [write] fill a file in [dir] under a name not yet final, that [sweepLeftovers] knows
+     * for one of its own. Null if it says it did not, and there is nothing left of it then.
+     */
+    internal suspend fun workOn(dir: UniFile, name: String, write: suspend (UniFile) -> Boolean): UniFile? {
+        workNamesInUse += name
+        var isDone = false
+        try {
+            sweepLeftovers(dir)
+            val file = dir.createFile(name + ENCRYPTING_SUFFIX) ?: throw IOException("Could not create a file")
+            isDone = write(file)
+            return file.takeIf { isDone }
+        } finally {
+            if (!isDone) dir.findFile(name + ENCRYPTING_SUFFIX)?.delete()
+            workNamesInUse -= name
+        }
+    }
+
+    /** As [encrypt], but of one file as it is. */
+    internal suspend fun encryptAsItIs(
+        encrypted: EncryptedDownload,
+        file: UniFile,
+        dir: UniFile,
+        onBytes: (Long) -> Unit,
+    ): UniFile? {
+        try {
+            return workOn(dir, encrypted.name) { target ->
+                vaultFiles.encryptAsItIs(target, encrypted, file, thumbnailOf(file.uri), onBytes)
+                true
+            }
+        } finally {
+            encrypted.keys.wipe()
+        }
+    }
+
+    /** The file is worth having without its picture. */
+    private suspend fun thumbnailOf(video: Uri): ByteArray? = try {
+        videoFrameReader.read(video)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logcat(LogPriority.WARN, e) { "ENCRYPTED_DOWNLOADS no thumbnail" }
+        null
+    }
+    // <-- AM (ENCRYPT_ONE)
 
     /** Clears up after [encrypted] in [animeDir]. */
     fun end(encrypted: EncryptedDownload, animeDir: UniFile, isDone: Boolean) {
@@ -81,6 +129,7 @@ class DownloadEncrypter(
      * final, by way of [tmpDir]. [onMuxed] is when they are not needed any more, should
      * there be no need for them otherwise. With [isOnlyCopy] they are not to be given up for
      * less than all of what they are: ffmpeg can stop early and say that it is done.
+     * [onBytes] is told of all that is gone through, which is three times the video.
      */
     suspend fun encrypt(
         encrypted: EncryptedDownload,
@@ -91,16 +140,10 @@ class DownloadEncrypter(
         tmpDir: UniFile,
         isOnlyCopy: Boolean = false,
         onMuxed: () -> Unit = {},
+        // AM (ENCRYPT_ONE)
+        onBytes: (Long) -> Unit = {},
     ): UniFile {
-        val thumbnail = try {
-            videoFrameReader.read(addressOf(video))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // The download is worth having without its picture.
-            logcat(LogPriority.WARN, e) { "ENCRYPTED_DOWNLOADS no thumbnail" }
-            null
-        }
+        val thumbnail = thumbnailOf(addressOf(video))
         val cover = thumbnail?.let { bytes ->
             val cipher = encrypted.newCipher()
             Input(scratchFile(tmpDir, "cover"), cipher).also { vaultFiles.writeScratch(it.file, cipher, bytes) }
@@ -116,6 +159,7 @@ class DownloadEncrypter(
                 details = details,
                 output = pathOf(whole),
             ),
+            onBytes,
         )
         if (isOnlyCopy) {
             val expected = listOfNotNull(video, audio).maxOf { lengthOf(it) }
@@ -128,7 +172,7 @@ class DownloadEncrypter(
 
         val target = animeDir.createFile(encrypted.name + ENCRYPTING_SUFFIX)
             ?: throw IOException("Could not create the encrypted file")
-        vaultFiles.encrypt(target, encrypted, whole.file to cipher, thumbnail)
+        vaultFiles.encrypt(target, encrypted, whole.file to cipher, thumbnail, onBytes)
         return target
     }
 
@@ -144,11 +188,20 @@ class DownloadEncrypter(
     private fun pathOf(input: Input): String =
         if (input.cipher != null) addressOf(input).toFFmpegString(context) else input.file.toFFmpegString(context)
 
-    private suspend fun runMux(arguments: Array<String>) = suspendCancellableCoroutine { continuation ->
+    private suspend fun runMux(
+        arguments: Array<String>,
+        // AM (ENCRYPT_ONE)
+        onBytes: (Long) -> Unit,
+    ) = suspendCancellableCoroutine { continuation ->
+        var written = 0L
+        val stopped = AtomicReference<EncryptionChoices.Stopped>()
         val session = FFmpegKit.executeWithArgumentsAsync(
             arguments,
             {
-                if (it.returnCode.isValueSuccess) {
+                // AM (ENCRYPT_ONE)
+                if (stopped.get() != null) {
+                    continuation.resumeWithException(stopped.get())
+                } else if (it.returnCode.isValueSuccess) {
                     continuation.resume(Unit)
                 } else {
                     continuation.resumeWithException(IOException("Error in ffmpeg: " + it.output))
@@ -159,7 +212,19 @@ class DownloadEncrypter(
                     log.message?.let { logcat(LogPriority.WARN) { it } }
                 }
             },
-            { },
+            { statistics ->
+                // AM (ENCRYPT_ONE): how much there is of it by now.
+                val size = statistics.size.toLong()
+                if (size > written && stopped.get() == null) {
+                    try {
+                        onBytes(size - written)
+                    } catch (e: EncryptionChoices.Stopped) {
+                        stopped.set(e)
+                        FFmpegKit.cancel(statistics.sessionId)
+                    }
+                    written = size
+                }
+            },
         )
         continuation.invokeOnCancellation { session.cancel() }
     }

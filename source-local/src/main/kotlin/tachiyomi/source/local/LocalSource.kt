@@ -679,7 +679,8 @@ class LocalSource(
             .map { episodeFile ->
                 SEpisode.create().apply {
                     url = "${anime.url}/${episodeFile.name}"
-                    name = episodeFile.nameWithoutExtension.orEmpty()
+                    // AM (ENCRYPT_ONE)
+                    name = Format.titleOf(episodeFile)
                     val lastModified = episodeFile.lastModified()
                     date_upload = lastModified
 

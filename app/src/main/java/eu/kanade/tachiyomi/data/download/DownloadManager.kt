@@ -16,7 +16,6 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
 // AM (TRASH)
 import eu.kanade.tachiyomi.data.trash.TrashManager
-import eu.kanade.tachiyomi.data.vault.AgeFile
 import eu.kanade.tachiyomi.data.vault.Vault
 import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.util.storage.size
@@ -93,6 +92,10 @@ class DownloadManager(
     private val encryptedDownloadFinder: EncryptedDownloadFinder,
     private val registry: DownloadRegistry,
     // <-- AM (ENCRYPTED_DOWNLOADS)
+    // AM (ENCRYPT_ONE)
+    /** What is to be encrypted or decrypted, by the episode or by the entry. */
+    val encryption: EncryptionChoices,
+    private val localFiles: LocalFileEncrypter,
 ) {
 
     val isRunning: Boolean
@@ -440,13 +443,23 @@ class DownloadManager(
     /** Whether the download of an episode is encrypted, as recorded. */
     fun isEncrypted(sourceId: Long, episodeUrl: String): Boolean =
         if (sourceId == LocalSource.ID) {
-            episodeUrl.endsWith(".${AgeFile.EXTENSION}")
+            // AM (ENCRYPT_ONE)
+            LocalFileEncrypter.isEncrypted(localFiles.currentUrlOf(episodeUrl))
         } else {
             registry.snapshot.locate(sourceId, episodeUrl)?.isEncrypted == true
         }
 
     /** Whether [video] is an encrypted file of this phone, which no other app can open. */
-    fun isEncrypted(video: Video): Boolean = vaultFiles.fileAt(video.videoUrl.toUri()) != null
+    fun isEncrypted(video: Video): Boolean =
+        vaultFiles.fileAt(currentAddressOf(video.videoUrl.toUri())) != null
+
+    // AM (ENCRYPT_ONE) -->
+    /** Where to open what was at [address], which can have been encrypted since. */
+    fun currentAddressOf(address: Uri): Uri = vaultFiles.currentAddressOf(address)
+
+    /** What the local episode is at that was at [url]. */
+    fun currentLocalUrlOf(url: String): String = localFiles.currentUrlOf(url)
+    // <-- AM (ENCRYPT_ONE)
 
     /** Emits when the vault opens or closes. */
     val isVaultOpen: StateFlow<Boolean> get() = vault.isOpen
@@ -456,7 +469,7 @@ class DownloadManager(
         // Nothing is opened without one, and the folders need not be listed.
         if (!vault.hasPassword) return
         val local = episodes.filter { (sourceId, _) -> sourceId == LocalSource.ID }
-            .mapNotNull { (_, url) -> url.takeIf { it.endsWith(".${AgeFile.EXTENSION}") }?.let(::findLocalFile) }
+            .mapNotNull { (sourceId, url) -> url.takeIf { isEncrypted(sourceId, it) }?.let(::findLocalFile) }
         (provider.findEncryptedDownloads(episodes) + local).forEach { file ->
             currentCoroutineContext().ensureActive()
             vaultFiles.keepForPlayback(file)
@@ -777,9 +790,9 @@ class DownloadManager(
      * an app folder included - and the rest is the file's name in it.
      */
     private fun findLocalFile(url: String): UniFile? {
-        val parent = url.substringBeforeLast('/', "")
-        if (parent.isEmpty()) return null
-        return localSourceFileSystem.getAnimeDirectory(parent)?.findFile(url.substringAfterLast('/'))
+        if (url.substringBeforeLast('/', "").isEmpty()) return null
+        // AM (ENCRYPT_ONE)
+        return localFiles.fileOf(url)
     }
     // <-- AM (TRASH)
 

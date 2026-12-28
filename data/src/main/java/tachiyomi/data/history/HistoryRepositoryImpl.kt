@@ -37,43 +37,30 @@ class HistoryRepositoryImpl(
         // The local QueryPagingSource, not the one in
         // app.cash.sqldelight:androidx-paging3-extensions: that factory takes a
         // Transacter and executes synchronously, which this module's
-        // generateAsync queries are not. The local one awaits them, and it
-        // reports itemsBefore/itemsAfter, which is what lets the count below be
-        // used for bounds.
-        return QueryPagingSource(
-            countQuery = {
-                // AM (HISTORY_ORIGIN): query first here. historyCount names it
-                // before :playerOnly, which is what decides the generated
-                // argument order - the opposite way round from historyPaged.
-                // AM (A_A_GLANCE_IS_NOT_A_VIEWING): and :minSecondsSeen after
-                // both, which is where the query names it.
-                database.historyViewQueries.historyCount(
-                    query,
-                    if (playerOnly) 1L else 0L,
-                    minSecondsSeen.toLong(),
-                    // AM (A_HISTORY_FILTERS_ON_WHAT_IT_KNOWS): last, which is
-                    // where both queries name it.
-                    if (watchedOnly) 1L else 0L,
-                )
-            },
-            queryProvider = { limit, offset ->
-                // AM (A_HISTORY_PICKS_THE_LATEST_IN_ONE_PASS): playerOnly first
-                // - the rewritten query names it inside its CTE.
-                // AM (A_A_GLANCE_IS_NOT_A_VIEWING): and :minSecondsSeen next,
-                // named in the same CTE just after it.
+        // generateAsync queries are not. The local one awaits them.
+        return QueryPagingSource { limit, offset ->
+            // AM (A_HISTORY_PAGE_COSTS_A_PAGE): see there for why these are two.
+            if (query.isEmpty()) {
                 database.historyViewQueries.historyPaged(
-                    if (playerOnly) 1L else 0L,
-                    minSecondsSeen.toLong(),
-                    // AM (A_HISTORY_FILTERS_ON_WHAT_IT_KNOWS): named inside the
-                    // CTE after :minSecondsSeen and before the outer :query.
-                    if (watchedOnly) 1L else 0L,
-                    query,
-                    limit,
-                    offset,
-                    HistoryMapper::mapHistoryWithRelations,
+                    playerOnly = if (playerOnly) 1L else 0L,
+                    minSecondsSeen = minSecondsSeen.toLong(),
+                    watchedOnly = if (watchedOnly) 1L else 0L,
+                    limit = limit,
+                    offset = offset,
+                    mapper = HistoryMapper::mapHistoryWithRelations,
                 )
-            },
-        )
+            } else {
+                database.historyViewQueries.historySearch(
+                    query = query,
+                    playerOnly = if (playerOnly) 1L else 0L,
+                    minSecondsSeen = minSecondsSeen.toLong(),
+                    watchedOnly = if (watchedOnly) 1L else 0L,
+                    limit = limit,
+                    offset = offset,
+                    mapper = HistoryMapper::mapHistoryWithRelations,
+                )
+            }
+        }
     }
     // <-- AM (A_HISTORY_IS_READ_A_PAGE_AT_A_TIME)
 

@@ -10,7 +10,7 @@ import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import animiru.core.sqlite.EncryptedSqliteDriver
 import animiru.feature.cast.CastProxyServerService
 import aniyomi.domain.merge.model.MERGED_SOURCE_ID
 import aniyomi.source.js.JsProjectEntry
@@ -106,6 +106,9 @@ class DecoySwitch(
 
     // Not the screen's: once begun, leaving Vidi does not stop it half way.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // AM (ENCRYPTED_DATABASE)
+    private val driver = EncryptedSqliteDriver(context)
     private val crossing = Mutex()
     private var clearing: Job? = null
 
@@ -131,7 +134,7 @@ class DecoySwitch(
                 val start = SystemClock.elapsedRealtime()
                 val shownSources = findSources().shown
                 val downloads = findDownloads()
-                val watch = BundledSQLiteDriver().open(context.getDatabasePath(AppBindings.DATABASE_NAME).path)
+                val watch = driver.open(context.getDatabasePath(AppBindings.DATABASE_NAME).path)
                 try {
                     val version = watch.dataVersion()
                     val made = makeDatabase(shownSources, downloads) { isActive }
@@ -223,7 +226,6 @@ class DecoySwitch(
         there.appPasswordIsPin.set(securityPreferences.appPasswordOtherIsPin.get())
         there.appPasswordOther.set(securityPreferences.appPasswordLock.get())
         there.appPasswordOtherIsPin.set(securityPreferences.appPasswordIsPin.get())
-        there.appPasswordOtherVault.set(securityPreferences.vaultLock.get())
         forgetting.join()
         finish(unlocked, store, toDecoy = true)
         logcat { "DUMMY_PASSWORD crossed in ${SystemClock.elapsedRealtime() - start} ms, prepared: $isUpToDate" }
@@ -368,7 +370,7 @@ class DecoySwitch(
     ): Set<DownloadRegistry.Location> = coroutineScope {
         val (hidden, others) = downloads.partition { it.isEncrypted }
         // Listing every folder takes long, and is only for a record from before it said.
-        if (registry.saysEncrypted || !securityPreferences.vaultLock.isSet()) return@coroutineScope hidden.toSet()
+        if (registry.saysEncrypted) return@coroutineScope hidden.toSet()
         val sourceDirs = storageManager.getDownloadsDirectory()?.listFiles().orEmpty()
             .associateBy { it.name.orEmpty().lowercase() }
         val found = others.groupBy { it.sourceDirName.lowercase() }.map { (sourceDirName, inSource) ->
@@ -396,9 +398,10 @@ class DecoySwitch(
         val target = context.getDatabasePath(Decoy.decoyNameOf(AppBindings.DATABASE_NAME))
         // With the driver Vidi's own connections use: two of them on a file at once would
         // not know of each other's locks.
-        return BundledSQLiteDriver().open(target.path).use {
+        val whole = context.getDatabasePath(AppBindings.DATABASE_NAME).path
+        return driver.open(target.path).use {
             DecoyDatabase(it, shownSources, downloads, DownloadRegistry::key, isWanted)
-                .fillFrom(context.getDatabasePath(AppBindings.DATABASE_NAME).path)
+                .fillFrom(whole, driver.isEncrypted(whole))
         }
     }
 

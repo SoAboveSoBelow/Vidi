@@ -27,6 +27,7 @@ import eu.kanade.presentation.anime.components.AnimeBottomActionMenu
 import eu.kanade.presentation.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.components.encryptionOptionsOf
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.ui.updates.UpdatesItem
 import eu.kanade.tachiyomi.ui.updates.UpdatesViewModel
@@ -172,7 +173,11 @@ fun UpdatesBottomBar(
     onMultiMarkAsSeenClicked: (List<UpdatesItem>, seen: Boolean) -> Unit,
     onMultiDeleteClicked: (List<UpdatesItem>) -> Unit,
     onOpenEpisode: (UpdatesItem, altPlayer: Boolean) -> Unit,
+    // AM (ENCRYPT_ONE)
+    onClearSelection: () -> Unit,
 ) {
+    // AM (ENCRYPT_ONE)
+    val encryptionOptions = encryptionOptionsOf(selected.map { it.update.episodeId })
     val context = LocalContext.current
     val playerPreferences: PlayerPreferences = remember { context.appGraph.playerPreferences }
     // AM (ENCRYPTED_DOWNLOADS)
@@ -218,6 +223,12 @@ fun UpdatesBottomBar(
         onInternalClicked = {
             onOpenEpisode(selected[0], true)
         }.takeIf { playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 },
+        // AM (ENCRYPT_ONE)
+        encryptionOptions = encryptionOptions,
+        onEncryptionChosen = { isToEncrypt ->
+            context.appGraph.downloadManager.encryption.apply(selected.map { it.update.episodeId }, isToEncrypt)
+            onClearSelection()
+        },
     )
 }
 

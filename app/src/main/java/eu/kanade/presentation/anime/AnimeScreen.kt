@@ -89,6 +89,8 @@ import eu.kanade.presentation.anime.components.MissingEpisodeCountListItem
 import eu.kanade.presentation.anime.components.NextEpisodeAiringListItem
 import eu.kanade.presentation.anime.components.TagVisibilityDialog
 import eu.kanade.presentation.anime.components.rememberEpisodeReorder
+import eu.kanade.presentation.components.encryptionOptionsOf
+import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -834,6 +836,8 @@ private fun AnimeScreenSmallImpl(
                     },
                     // <-- AM (MERGE_SEASONS)
                     // <-- AM (CUSTOM_INFORMATION)
+                    // AM (ENCRYPT_ONE)
+                    animeId = state.anime.id,
                     onClickEditNotes = onEditNotesClicked,
                     // AM (LOCAL_THUMBNAIL_LOOKUP) -->
                     episodeViewMode = state.anime.episodeViewMode(),
@@ -897,6 +901,8 @@ private fun AnimeScreenSmallImpl(
                 // <-- AM (CUSTOM_EPISODE_ORDER)
                 SharedAnimeBottomActionMenu(
                     selected = selectedEpisodes,
+                    // AM (ENCRYPT_ONE)
+                    onClearSelection = { onAllEpisodeSelected(false) },
                     // AY -->
                     onEpisodeClicked = onEpisodeClicked,
                     alwaysUseExternalPlayer = alwaysUseExternalPlayer,
@@ -1584,6 +1590,8 @@ fun AnimeScreenLargeImpl(
                     },
                     // <-- AM (MERGE_SEASONS)
                     // <-- AM (CUSTOM_INFORMATION)
+                    // AM (ENCRYPT_ONE)
+                    animeId = state.anime.id,
                     onClickEditNotes = onEditNotesClicked,
                     // AM (LOCAL_THUMBNAIL_LOOKUP) -->
                     episodeViewMode = state.anime.episodeViewMode(),
@@ -1648,6 +1656,8 @@ fun AnimeScreenLargeImpl(
                     // <-- AM (CUSTOM_EPISODE_ORDER)
                     SharedAnimeBottomActionMenu(
                         selected = selectedEpisodes,
+                        // AM (ENCRYPT_ONE)
+                        onClearSelection = { onAllEpisodeSelected(false) },
                         // AY -->
                         onEpisodeClicked = onEpisodeClicked,
                         alwaysUseExternalPlayer = alwaysUseExternalPlayer,
@@ -2016,9 +2026,13 @@ private fun SharedAnimeBottomActionMenu(
     // AM (CUSTOM_EPISODE_ORDER) -->
     onChangeSeason: () -> Unit,
     // <-- AM (CUSTOM_EPISODE_ORDER)
+    // AM (ENCRYPT_ONE)
+    onClearSelection: () -> Unit,
     fillFraction: Float,
     modifier: Modifier = Modifier,
 ) {
+    // AM (ENCRYPT_ONE)
+    val encryptionOptions = encryptionOptionsOf(selected.fastMap { it.episode.id })
     // AM (ENCRYPTED_DOWNLOADS): which no other app can open.
     val downloadManager = LocalContext.current.appGraph.downloadManager
     val getAnime = LocalContext.current.appGraph.getAnime
@@ -2081,6 +2095,12 @@ private fun SharedAnimeBottomActionMenu(
         onChangeSeasonClicked = onChangeSeason.takeIf { selected.isNotEmpty() },
         // AM (QUEUE_EPISODE_SELECTION)
         onAddToQueueClicked = onAddEpisodesToQueue,
+        // AM (ENCRYPT_ONE)
+        encryptionOptions = encryptionOptions,
+        onEncryptionChosen = { isToEncrypt ->
+            downloadManager.encryption.apply(selected.map { it.episode.id }, isToEncrypt)
+            onClearSelection()
+        },
     )
 }
 
@@ -2488,6 +2508,8 @@ private fun LazyGridScope.sharedEpisodeItems(
                     // device, so there is no hoster to pick another quality
                     // from and holding the indicator offers nothing.
                     canRedownload = !anime.isLocal(),
+                    // AM (ENCRYPT_ONE)
+                    encryption = fileEncryptionOf(item.episode.id),
                     // AM (MINIMAL_EPISODE_LIST) -->
                     // AM (EPISODE_VIEW_MODE) -->
                     minimalView = anime.showPreviews(),

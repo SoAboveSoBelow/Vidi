@@ -178,8 +178,10 @@ class EpisodeLoader(
             // two-segment url, so everything up to the last '/' is the entry
             // and only the final segment is the file. Splitting at the first
             // asked findFile for a path, which resolves to nothing.
-            val animeDirName = episode.url.substringBeforeLast('/')
-            val episodeName = episode.url.substringAfterLast('/')
+            // AM (ENCRYPT_ONE)
+            val url = downloadManager.currentLocalUrlOf(episode.url)
+            val animeDirName = url.substringBeforeLast('/')
+            val episodeName = url.substringAfterLast('/')
             val videoFile = fileSystem.getAnimeDirectory(animeDirName)
                 ?.findFile(episodeName)
             // AM (ENCRYPTED_DOWNLOADS): asks for the password where that is what is missing.

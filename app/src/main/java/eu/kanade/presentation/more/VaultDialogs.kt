@@ -124,7 +124,7 @@ private fun VaultDialog(vault: Vault, request: Vault.Request) {
         onDismissRequest = { if (!isWorking) vault.answer(request, done = false) },
         title = {
             DialogTitle(
-                canWipe = isPassKeyChange && vault.isOnDevice,
+                canWipe = isPassKeyChange,
                 isEnabled = !isWorking,
                 onWipe = { isWiping = true },
                 text = stringResource(

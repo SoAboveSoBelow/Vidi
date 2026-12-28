@@ -24,7 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import animiru.domain.player.model.slotCapacity
+import eu.kanade.presentation.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.anime.components.EpisodeDownloadIndicator
+import eu.kanade.presentation.components.EncryptionMenu
+import eu.kanade.presentation.components.FileEncryption
+import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.i18n.MR
@@ -174,13 +178,28 @@ fun ScrollerListingDownloadButton(
 ) {
     val download by remember(playback, anime.id) { playback.downloadState(anime) }
         .collectAsState(initial = ScrollerPlaybackState.CardDownload.None)
+    // AM (ENCRYPT_ONE)
+    var isEncryptionShown by remember { mutableStateOf(false) }
     EpisodeDownloadIndicator(
         enabled = enabled,
         downloadStateProvider = { download.state },
         downloadProgressProvider = { download.progress },
-        onClick = { action -> playback.runDownloadAction(anime, source, action) },
+        onClick = { action ->
+            // AM (ENCRYPT_ONE): all that holding it can be for here.
+            if (action == EpisodeDownloadAction.SHOW_QUALITIES) {
+                isEncryptionShown = true
+            } else {
+                playback.runDownloadAction(anime, source, action)
+            }
+        },
         fileSize = null,
         canRedownload = false,
+        // AM (ENCRYPT_ONE)
+        encryption = download.episodeId?.let { fileEncryptionOf(it) } ?: FileEncryption(),
     )
+    // AM (ENCRYPT_ONE)
+    download.episodeId?.let { episodeId ->
+        if (isEncryptionShown) EncryptionMenu(episodeId, onDismissRequest = { isEncryptionShown = false })
+    }
 }
 // <-- AM (SCROLLER_CARD_ACTIONS_ROW)

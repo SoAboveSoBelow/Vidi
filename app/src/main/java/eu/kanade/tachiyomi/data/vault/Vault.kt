@@ -163,6 +163,9 @@ class Vault(
     /** The same until Vidi closes, for a user with no password of their own to keep them with. */
     private val borrowed = ConcurrentHashMap<String, ByteArray>()
 
+    /** Held while changing what is noted about files, which is read, added to and written back. */
+    private val notes = Any()
+
     private val _onResumed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Emits when the user may be there to ask, and when there is another password to try. */
@@ -198,6 +201,12 @@ class Vault(
         get() = preferences.useAuthenticator.get() && SecureActivityDelegate.isLocked.value
 
     init {
+        // A wipe that was cut short, as [forgetStored] takes the lock last. Or one from when
+        // the lock was left there.
+        if (hasPassword && preferences.vaultPassword.get().isEmpty()) {
+            forgetStored()
+            scope.launch { transitions.withLock { if (!hasPassword) forgetSeals() } }
+        }
         // What this phone keeps follows what unlocks Vidi.
         merge(
             preferences.useAuthenticator.changes(),
@@ -219,8 +228,10 @@ class Vault(
         get() = preferences.hideDownloadNames.get().let { chosen -> HiddenName.entries.filter { it.name in chosen } }
             .toSet()
 
-    private val lock: PasswordLock
-        get() = PasswordLock.fromByteArray(Base64.decode(preferences.vaultLock.get(), Base64.NO_WRAP))
+    /** Null while there is no password. */
+    private val lock: PasswordLock?
+        get() = preferences.vaultLock.get().takeIf { it.isNotEmpty() }
+            ?.let { PasswordLock.fromByteArray(Base64.decode(it, Base64.NO_WRAP)) }
 
     private suspend fun setUp(password: String) = withContext(Dispatchers.Default) {
         check(!hasPassword) { "There is a password already, and files that need it" }
@@ -243,23 +254,12 @@ class Vault(
      * Vidi is enough to watch what is in it, and not to take it over.
      */
     private suspend fun change(current: String, password: String): Boolean = withContext(Dispatchers.Default) {
-        val key = withBytesOf(current) { lock.open(it) } ?: return@withContext false
+        val key = withBytesOf(current) { lock?.open(it) } ?: return@withContext false
         val created = withBytesOf(password) { PasswordLock.create(key, it) }
-        isChanging = true
-        try {
-            // What is ready for the next downloads is locked with the old one.
-            preparing.withLock {
-                // The lock last: VaultBackups takes it as saying that the password is there.
-                withBytesOf(password) { keepPassword(key, it) }
-                preferences.vaultLock.set(Base64.encodeToString(created.toByteArray(), Base64.NO_WRAP))
-                while (true) {
-                    val old = ready.tryReceive().getOrNull() ?: break
-                    readyCount.decrementAndGet()
-                    old.keys.wipe()
-                }
-            }
-        } finally {
-            isChanging = false
+        discardReady {
+            // The lock last: VaultBackups takes it as saying that the password is there.
+            withBytesOf(password) { keepPassword(key, it) }
+            preferences.vaultLock.set(Base64.encodeToString(created.toByteArray(), Base64.NO_WRAP))
         }
         transitions.withLock {
             open(key)
@@ -278,6 +278,23 @@ class Vault(
 
     @Volatile
     private var isChanging = false
+
+    /** What is ready for the next downloads is locked with the password there was before [change]. */
+    private suspend inline fun discardReady(change: () -> Unit) {
+        isChanging = true
+        try {
+            preparing.withLock {
+                change()
+                while (true) {
+                    val old = ready.tryReceive().getOrNull() ?: break
+                    readyCount.decrementAndGet()
+                    old.keys.wipe()
+                }
+            }
+        } finally {
+            isChanging = false
+        }
+    }
 
     /**
      * Stops encrypting, and has every download there is decrypted in the background. False
@@ -301,10 +318,12 @@ class Vault(
     /** Whether [password] was the one. */
     private suspend fun open(password: String): Boolean = withContext(Dispatchers.Default) {
         val key = withBytesOf(password) { bytes ->
-            lock.open(bytes)?.also { keepPassword(it, bytes) }
+            lock?.open(bytes)?.also { keepPassword(it, bytes) }
         } ?: return@withContext false
         // It being asked for means that what this phone kept did not open.
         transitions.withLock {
+            // Wiped meanwhile.
+            if (!hasPassword) return@withContext false
             open(key)
             keepOnDevice(renew = true)
         }
@@ -312,9 +331,9 @@ class Vault(
     }
 
     /**
-     * Clears the master key from this phone, stored and in memory, so that the next thing
-     * to need it asks for the password. What is already playing or downloading has keys of
-     * its own and is not interrupted.
+     * Clears the password and all that came of it from this phone, stored and in memory: it
+     * is as if none had been chosen. Downloads locked with it are like any made elsewhere.
+     * What is already playing or downloading has keys of its own and is not interrupted.
      */
     suspend fun forgetOnDevice() = transitions.withLock { forget() }
 
@@ -342,21 +361,40 @@ class Vault(
     /** Whether [asWorker] has a key to work with. */
     internal val canWork: Boolean get() = isOpen.value || background.value != null
 
-    /** Whether there is a master key on this phone to forget. */
-    val isOnDevice: Boolean
-        get() = preferences.vaultOnDevice.get().isNotEmpty() || isOpen.value
-
     private suspend fun forget() {
         setAside = null
         release()
         close()
-        preferences.vaultOnDevice.delete()
-        preferences.vaultPassword.delete()
+        forgetStored()
+        // The next password comes with a master key of its own, and so with another queue.
+        discardReady { queue = null }
+        borrowed.keys.toList().forEach { id -> borrowed.remove(id)?.fill(0) }
+        // What there is no answer to any more.
+        _request.value?.takeIf { it.kind in NEEDING_PASSWORD }?.let { answer(it, done = false) }
+        forgetSeals()
         withContext(Dispatchers.IO) {
-            device.forget()
             // Those there are now are what the next password is entered in front of.
             if (preferences.forgetsVaultOn(ForgetVaultOn.NEW_FINGERPRINT)) device.noteFingerprints()
         }
+        _onResumed.tryEmit(Unit)
+    }
+
+    private suspend fun forgetSeals() {
+        // It is held with one of them, and is what the next password is to be kept with.
+        val held = appKey?.use { key -> MasterKey(key.use { it.copyOf() }) }
+        withContext(Dispatchers.IO) { device.forget() }
+        held?.let(::holdAppKey)
+    }
+
+    /** VaultBackups does the same with what it keeps, once the lock is gone. */
+    private fun forgetStored() {
+        known.clear()
+        synchronized(notes) { preferences.ofPassword.forEach { it.delete() } }
+        // They are to be found again, for the user to unlock if they choose to. Not by being
+        // asked for what they have just wiped.
+        preferences.hasAskedForDownloads.set(true)
+        preferences.encryptedDownloadsToFind.set(preferences.encryptedDownloadsToFind.get() + 1)
+        preferences.vaultLock.delete()
     }
 
     private inline fun <T> withBytesOf(password: String, block: (ByteArray) -> T): T {
@@ -563,10 +601,6 @@ class Vault(
                 },
             ),
         )
-
-    /** Another password than the app password opens Vidi too, if it is forgotten. */
-    val canUnlockWithEncryption: Boolean
-        get() = hasPassword || preferences.appPasswordOtherVault.isSet()
     // <-- AM (DUMMY_PASSWORD)
 
     /** The phone's own lock, or none, from here on. */
@@ -609,33 +643,20 @@ class Vault(
      * who has forgotten the other. Tries at it are tries at that.
      */
     suspend fun unlockAppWithEncryption(password: String): AppPassword.Outcome {
-        val outcome = appPassword.attempt {
-            openMaster(password)?.let { AppPassword.Outcome.Right(it) } ?: openOtherVault(password)
-        }
+        val outcome = appPassword.attempt { openMaster(password)?.let { AppPassword.Outcome.Right(it) } }
         forgetIfDue(outcome)
-        crossIfOther(outcome)
         val key = (outcome as? AppPassword.Outcome.Right)?.key ?: return outcome
-        transitions.withLock { open(key) }
+        transitions.withLock { if (hasPassword) open(key) }
         return AppPassword.Outcome.Right(null)
     }
 
-    // AM (DUMMY_PASSWORD)
-    private fun openOtherVault(password: String): AppPassword.Outcome.Right? {
-        val other = preferences.appPasswordOtherVault.get().takeIf { it.isNotEmpty() } ?: return null
-        withBytesOf(password) { PasswordLock.fromByteArray(Base64.decode(other, Base64.NO_WRAP)).open(it) }
-            ?.wipe() ?: return null
-        return AppPassword.Outcome.Right(null, isOther = true)
-    }
-
-    private fun openMaster(password: String): MasterKey? {
-        if (!hasPassword) return null
-        return withBytesOf(password) { bytes -> lock.open(bytes)?.also { keepPassword(it, bytes) } }
-    }
+    private fun openMaster(password: String): MasterKey? =
+        withBytesOf(password) { bytes -> lock?.open(bytes)?.also { keepPassword(it, bytes) } }
 
     private suspend fun forgetIfDue(outcome: AppPassword.Outcome) {
         val tries = (outcome as? AppPassword.Outcome.Wrong)?.tries ?: return
         if (!preferences.forgetsVaultOn(ForgetVaultOn.WRONG_APP_PASSWORDS)) return
-        if (tries < preferences.forgetVaultWrongTries.get() || preferences.vaultOnDevice.get().isEmpty()) return
+        if (tries < preferences.forgetVaultWrongTries.get() || !hasPassword) return
         logcat(LogPriority.INFO) { "APP_PASSWORD forgetting the password, as set" }
         forgetOnDevice()
     }
@@ -673,7 +694,7 @@ class Vault(
 
     @Synchronized
     private fun open(key: MasterKey) {
-        // One queue for the life of the process: downloads already waiting on it
+        // One queue for as long as there is this master key: downloads already waiting on it
         // are not to be left holding the end of another.
         if (queue == null) queue = KeyQueue(key)
         master.value?.wipe()
@@ -885,6 +906,24 @@ class Vault(
         return taken.also { it.takenAt = unencryptions.get() }
     }
 
+    // AM (ENCRYPT_ONE)
+    /**
+     * Keys for a file the user has asked to have encrypted, whether or not new downloads
+     * are. Null while the vault is closed.
+     */
+    internal suspend fun newKeys(): ReadyKeys? = withContext(Dispatchers.Default) {
+        preparing.withLock {
+            val password = key?.use(::passwordBehind) ?: return@withLock null
+            try {
+                val keys = queue?.take() ?: return@withLock null
+                ReadyKeys(keys, AgeFile.headerOf(keys.content, password, Scrypt()), preferences.vaultLock.get())
+                    .also { it.takenAt = unencryptions.get() }
+            } finally {
+                password.fill(0)
+            }
+        }
+    }
+
     private suspend fun receiveKeys(): ReadyKeys? = coroutineScope {
         val isOff = async { preferences.encryptDownloads.changes().first { !it } }
         try {
@@ -949,9 +988,6 @@ class Vault(
             }
             isOpened
         }
-
-    /** Held while changing what is noted about files, which is read, added to and written back. */
-    private val notes = Any()
 
     /** Whether [password], which is erased, is [file]'s. */
     private fun unlock(file: AgeFile, password: ByteArray, scrypt: Scrypt): Boolean {
@@ -1143,6 +1179,8 @@ class Vault(
 
     companion object {
         const val MIN_PASSWORD_LENGTH = 12
+
+        private val NEEDING_PASSWORD = setOf(Request.Kind.Change, Request.Kind.Unencrypt, Request.Kind.Open)
 
         /** Ready beyond what is queued, for what a library update adds behind the lock. */
         private const val SPARE_KEYS = 4

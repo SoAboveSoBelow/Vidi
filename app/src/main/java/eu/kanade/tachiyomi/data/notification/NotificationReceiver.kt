@@ -81,6 +81,8 @@ class NotificationReceiver : BroadcastReceiver() {
             // <-- AM (DISCORD_RPC)
             // Cancel library update and dismiss notification
             ACTION_CANCEL_LIBRARY_UPDATE -> cancelLibraryUpdate(context)
+            // AM (ENCRYPT_ONE)
+            ACTION_STOP_ENCRYPTING -> downloadManager.encryption.stopEverything()
             // Open player activity
             ACTION_OPEN_EPISODE -> {
                 openEpisode(
@@ -223,6 +225,9 @@ class NotificationReceiver : BroadcastReceiver() {
         // <-- AM (DISCORD_RPC)
 
         private const val ACTION_CANCEL_LIBRARY_UPDATE = "$ID.$NAME.CANCEL_LIBRARY_UPDATE"
+
+        // AM (ENCRYPT_ONE)
+        private const val ACTION_STOP_ENCRYPTING = "$ID.$NAME.STOP_ENCRYPTING"
 
         private const val ACTION_MARK_AS_SEEN = "$ID.$NAME.MARK_AS_SEEN"
         private const val ACTION_OPEN_EPISODE = "$ID.$NAME.ACTION_OPEN_EPISODE"
@@ -405,6 +410,18 @@ class NotificationReceiver : BroadcastReceiver() {
                 context,
                 animeId.hashCode(),
                 newIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        internal fun stopEncryptingPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_STOP_ENCRYPTING
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                0,
+                intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }

@@ -32,13 +32,15 @@ internal class DecoyDatabase(
 
     private class Entry(val source: Long, val url: String, val isInLibrary: Boolean)
 
-    fun fillFrom(path: String): Made {
+    fun fillFrom(path: String, isEncrypted: Boolean): Made {
         copy.execSQL("PRAGMA journal_mode = OFF")
         copy.execSQL("PRAGMA synchronous = OFF")
         copy.execSQL("PRAGMA foreign_keys = OFF")
         // What is deleted again below is not to be left lying in the file.
         copy.execSQL("PRAGMA secure_delete = ON")
-        copy.prepare("ATTACH DATABASE ? AS whole").use {
+        // AM (ENCRYPTED_DATABASE): with the key that this one has, unless told that there is none.
+        val key = if (isEncrypted) "" else " KEY ''"
+        copy.prepare("ATTACH DATABASE ? AS whole$key").use {
             it.bindText(1, path)
             it.step()
         }

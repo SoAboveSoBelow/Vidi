@@ -1,7 +1,7 @@
 package mihon.app.di
 
 import android.content.Context
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import animiru.core.sqlite.EncryptedSqliteDriver
 import app.cash.sqldelight.db.SqlDriver
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConfiguration
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteDatabaseType
@@ -38,7 +38,8 @@ object AppBindings {
     @SingleIn(AppScope::class)
     fun providesSqlDriver(context: Context): SqlDriver {
         return AndroidxSqliteDriver(
-            driver = BundledSQLiteDriver(),
+            // AM (ENCRYPTED_DATABASE)
+            driver = EncryptedSqliteDriver(context),
             databaseType = AndroidxSqliteDatabaseType.FileProvider(context, Decoy.nameOf(context, DATABASE_NAME)),
             schema = Database.Schema,
             configuration = AndroidxSqliteConfiguration(

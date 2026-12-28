@@ -568,7 +568,6 @@
     <string name="am_hide_download_names_episode">Episode file</string>
     <string name="am_vault_password_not_set">Not set</string>
     <string name="am_vault_password_set">Set</string>
-    <string name="am_vault_password_wiped">Wiped from this phone</string>
     <string name="am_vault_forget">Wipe pass key</string>
     <string name="am_vault_forget_warning">Your encrypted downloads stay as they are, but only your pass key will open them. If you do not have it, they cannot be recovered.</string>
     <string name="am_vault_forget_after">Wipe pass key automatically</string>
@@ -588,7 +587,7 @@
     <string name="am_vault_set_up_warning">Encrypted downloads open with this pass key and nothing else. If you forget it, they cannot be recovered.</string>
     <string name="am_encrypt_backups">Encrypt backups</string>
     <string name="am_encrypt_backups_summary">Locks new backups with your pass key. They are .age files with a normal backup inside, so other apps need it taken out first.</string>
-    <string name="am_backup_needs_password">Open Vidi and enter your pass key to keep making encrypted backups</string>
+    <string name="am_backup_needs_password">Vidi needs your pass key to make encrypted backups</string>
     <string name="am_backup_locked">This backup needs its pass key</string>
     <string name="am_vault_backup_title">Unlock backup</string>
     <string name="am_vault_backup_info">Enter the pass key this backup was made with.</string>
@@ -625,6 +624,19 @@
     <string name="am_vault_still_locked">Can\'t play this without its pass key</string>
     <string name="am_vault_open_title">Unlock encrypted downloads</string>
     <string name="am_vault_pass_key">Pass key</string>
+    <!-- AM (ENCRYPT_ONE) -->
+    <string name="am_action_encrypt">Encrypt</string>
+    <string name="am_action_decrypt">Decrypt</string>
+    <string name="am_action_encrypt_decrypt">Encrypt/decrypt</string>
+    <string name="am_action_encrypt_all">Encrypt all</string>
+    <string name="am_action_decrypt_all">Decrypt all</string>
+    <string name="am_action_stop_encrypting">Stop encrypting</string>
+    <string name="am_action_stop_decrypting">Stop decrypting</string>
+    <string name="am_encrypting">Encrypting</string>
+    <string name="am_decrypting">Decrypting</string>
+    <string name="am_encrypt_failed">Couldn\'t encrypt %1$s</string>
+    <string name="am_decrypt_failed">Couldn\'t decrypt %1$s</string>
+    <string name="am_no_qualities">No qualities found</string>
     <string name="am_vault_decrypt_library">Decrypt library</string>
     <string name="am_vault_update_library">Update full library</string>
     <string name="am_vault_update_library_confirm">Change all your downloads to match these settings?</string>

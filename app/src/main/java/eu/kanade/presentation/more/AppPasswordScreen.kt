@@ -100,7 +100,7 @@ fun AppPasswordScreen(
 ) {
     var isForgotten by remember { mutableStateOf(false) }
     val entry = rememberPasswordEntry(appPassword, vault::unlockApp, onUnlocked)
-    val onForgotten = { isForgotten = true }.takeIf { vault.canUnlockWithEncryption }
+    val onForgotten = { isForgotten = true }.takeIf { vault.hasPassword }
 
     Surface(Modifier.fillMaxSize()) {
         if (isPin) PinScreen(entry, onForgotten) else PasswordScreen(entry, onForgotten)

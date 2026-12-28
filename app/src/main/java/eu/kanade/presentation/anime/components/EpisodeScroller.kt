@@ -49,6 +49,7 @@ import aniyomi.ui.browse.scroller.cancelHorizontalInset
 import aniyomi.ui.browse.scroller.rememberScrollSpeedTracker
 import aniyomi.ui.browse.scroller.rememberScrollerPlayback
 import eu.kanade.presentation.anime.AnimeScreenItem
+import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
@@ -617,6 +618,8 @@ private fun EpisodeScrollerCard(
                 trashed = item.trashed,
                 // AM (REDOWNLOAD)
                 canRedownload = !card.anime.isLocal(),
+                // AM (ENCRYPT_ONE)
+                encryption = fileEncryptionOf(item.episode.id),
             )
         },
         // <-- AM (SCROLLER_CARD_ACTIONS_ROW)

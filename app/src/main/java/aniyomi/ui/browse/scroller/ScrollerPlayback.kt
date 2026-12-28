@@ -905,7 +905,12 @@ class ScrollerPlaybackState internal constructor(
     private val downloadCache by lazy { context.appGraph.downloadCache }
 
     /** A listing card's download, for the indicator the entry screen's rows draw. */
-    data class CardDownload(val state: Download.State, val progress: Int) {
+    data class CardDownload(
+        val state: Download.State,
+        val progress: Int,
+        // AM (ENCRYPT_ONE)
+        val episodeId: Long? = null,
+    ) {
         companion object {
             val None = CardDownload(Download.State.NOT_DOWNLOADED, 0)
         }
@@ -933,7 +938,7 @@ class ScrollerPlaybackState internal constructor(
                 .flatMapLatest { queued ->
                     if (queued != null) {
                         combine(queued.statusFlow, queued.progressFlow) { status, progress ->
-                            CardDownload(status, progress)
+                            CardDownload(status, progress, episode.id)
                         }
                     } else {
                         flowOf(
@@ -944,6 +949,7 @@ class ScrollerPlaybackState internal constructor(
                                     Download.State.NOT_DOWNLOADED
                                 },
                                 progress = 0,
+                                episodeId = episode.id,
                             ),
                         )
                     }

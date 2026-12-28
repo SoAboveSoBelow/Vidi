@@ -53,10 +53,7 @@ class DeviceSeal(private val context: Context) {
         /** For keeping in memory and nowhere else. */
         Memory("m:"),
 
-        /**
-         * Opens whenever Vidi asks, for making backups. Outlives [forget], as the password
-         * being wiped is no reason to stop making them or to stop encrypting them.
-         */
+        /** Opens whenever Vidi asks, for making backups. */
         Backup("b:"),
     }
 
@@ -108,7 +105,7 @@ class DeviceSeal(private val context: Context) {
         }
     }
 
-    /** Nothing sealed before this opens again, copies of it included. But for [Kind.Backup]. */
+    /** Nothing sealed before this opens again, copies of it included. */
     fun forget() {
         try {
             keyStore().run {
@@ -116,6 +113,7 @@ class DeviceSeal(private val context: Context) {
                 deleteEntry(CHIP_KEY)
                 deleteEntry(PHONE_KEY)
                 deleteEntry(MEMORY_KEY)
+                deleteEntry(BACKUP_KEY)
             }
         } catch (e: GeneralSecurityException) {
             logcat(LogPriority.WARN, e) { "ENCRYPTED_DOWNLOADS could not delete the phone's keys" }

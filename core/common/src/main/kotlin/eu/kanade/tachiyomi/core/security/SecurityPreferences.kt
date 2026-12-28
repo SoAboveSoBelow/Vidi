@@ -49,10 +49,6 @@ class SecurityPreferences(
     val appPasswordOtherIsPin: Preference<Boolean> =
         preferenceStore.getBoolean(Preference.appStateKey("app_password_other_is_pin"), false)
 
-    /** Where the dummy one has opened Vidi, [vaultLock] of the real one, which opens that as well. */
-    val appPasswordOtherVault: Preference<String> =
-        preferenceStore.getString(Preference.appStateKey("app_password_other_vault"), "")
-
     /** A dummy password chosen there. It opens the same again, so nothing tells it from any other. */
     val appPasswordSame: Preference<String> =
         preferenceStore.getString(Preference.appStateKey("app_password_same"), "")
@@ -195,6 +191,11 @@ class SecurityPreferences(
     val vaultToDecrypt: Preference<Set<String>> =
         preferenceStore.getStringSet(Preference.appStateKey("vault_to_decrypt"), emptySet())
 
+    // AM (ENCRYPT_ONE)
+    /** Episodes whose file the user has asked to have encrypted or decrypted - see EncryptionChoices. */
+    val vaultChosen: Preference<Set<String>> =
+        preferenceStore.getStringSet(Preference.appStateKey("vault_chosen"), emptySet())
+
     /** Downloads that no password there is opens, by their position. So as not to try again. */
     val vaultUnopened: Preference<Set<String>> =
         preferenceStore.getStringSet(Preference.appStateKey("vault_unopened"), emptySet())
@@ -222,6 +223,17 @@ class SecurityPreferences(
     val isCacheEncrypted: Preference<Boolean> =
         preferenceStore.getBoolean(Preference.appStateKey("is_cache_encrypted"), false)
 
+    /**
+     * What is kept for the password there is, and goes when that is wiped. Not [vaultLock],
+     * which goes last, nor what backups are made with, which VaultBackups sees to.
+     */
+    val ofPassword: List<Preference<*>>
+        get() = listOf(
+            vaultPassword, vaultOnDevice, vaultKeptUntil, vaultOtherPasswords, vaultOldPasswords,
+            vaultIsPasswordNew, vaultIsUnencrypting, vaultIsUpdatingLibrary, vaultToUpdate, vaultToDecrypt,
+            vaultUnopened, vaultChosen,
+        )
+
     // AM (DUMMY_PASSWORD)
     /** Everything there is about encryption, which would say that there is any. */
     val ofEncryption: List<Preference<*>>
@@ -231,7 +243,7 @@ class SecurityPreferences(
             vaultBackupKey, vaultBackupHeader, vaultBackupPasswords, vaultBackupFor, vaultOtherPasswords,
             vaultOldPasswords, overwritePasswords, vaultIsPasswordNew, vaultIsUnencrypting, vaultToUpdate, vaultToDecrypt,
             vaultIsUpdatingLibrary, vaultReplacing, vaultUnopened, encryptedDownloadsToFind, encryptedDownloadsFound, hasAskedForDownloads,
-            isCacheEncrypted,
+            isCacheEncrypted, vaultChosen,
         )
     // <-- AM (ENCRYPTED_DOWNLOADS)
 

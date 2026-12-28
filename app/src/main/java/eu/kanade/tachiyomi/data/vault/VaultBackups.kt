@@ -87,8 +87,18 @@ class VaultBackups(
             preferences.vaultLock.changes(),
             preferences.vaultOtherPasswords.changes(),
         )
-            .onEach { if (isOn) keepKey() }
+            .onEach { if (!vault.hasPassword) forgetKey() else if (isOn) keepKey() }
             .launchIn(scope)
+    }
+
+    /** The password was wiped, or there never was one. */
+    private suspend fun forgetKey() = making.withLock {
+        // Unless another has been chosen since.
+        if (vault.hasPassword) return@withLock
+        preferences.vaultBackupFor.delete()
+        preferences.vaultBackupKey.delete()
+        preferences.vaultBackupHeader.delete()
+        preferences.vaultBackupPasswords.delete()
     }
 
     /** Before the setting is turned on. False if the user did not enter a password. */

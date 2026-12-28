@@ -16,7 +16,6 @@ import kotlin.properties.Delegates
 // builds one. See the note there for why this and not the SQLDelight paging
 // extension factory.
 class QueryPagingSource<RowType : Any>(
-    val countQuery: () -> Query<Long>,
     val queryProvider: (Long, Long) -> Query<RowType>,
 ) : PagingSource<Long, RowType>(), Query.Listener {
 
@@ -30,7 +29,7 @@ class QueryPagingSource<RowType : Any>(
     // AM (A_A_WRITE_IS_NOT_A_CHANGE) -->
     /**
      * What each loaded page last contained, keyed by the limit and offset it
-     * was loaded with, and the row count beside it.
+     * was loaded with.
      *
      * Kept so that a notification can be checked against the data instead of
      * taken at face value - see [queryResultsChanged]. Bounded, and dropped
@@ -38,7 +37,6 @@ class QueryPagingSource<RowType : Any>(
      * its own pages.
      */
     private val deliveredPages = LinkedHashMap<Pair<Long, Long>, List<RowType>>()
-    private var deliveredCount: Long? = null
     private val deliveredLock = Any()
 
     /**
@@ -58,7 +56,6 @@ class QueryPagingSource<RowType : Any>(
             verifyJob?.cancel()
             synchronized(deliveredLock) {
                 deliveredPages.clear()
-                deliveredCount = null
             }
         }
     }
@@ -67,7 +64,6 @@ class QueryPagingSource<RowType : Any>(
         try {
             val key = params.key ?: 0L
             val loadSize = params.loadSize
-            val count = countQuery().awaitOne()
 
             val (offset, limit) = when (params) {
                 is LoadParams.Prepend -> key - loadSize to loadSize.toLong()
@@ -86,7 +82,6 @@ class QueryPagingSource<RowType : Any>(
             // AM (A_A_WRITE_IS_NOT_A_CHANGE): remembered as delivered, so a
             // later notification can be compared against it.
             synchronized(deliveredLock) {
-                deliveredCount = count
                 deliveredPages[limit to offset] = data
                 while (deliveredPages.size > MAX_TRACKED_PAGES) {
                     deliveredPages.remove(deliveredPages.keys.first())
@@ -96,9 +91,10 @@ class QueryPagingSource<RowType : Any>(
             return LoadResult.Page(
                 data = data,
                 prevKey = if (offset <= 0L || prevKey < 0L) null else prevKey,
-                nextKey = if (offset + loadSize >= count) null else nextKey,
-                itemsBefore = maxOf(0L, offset).toInt(),
-                itemsAfter = maxOf(0L, count - (offset + loadSize)).toInt(),
+                // AM (A_HISTORY_PAGE_COSTS_A_PAGE): a page that is not full is the last.
+                // Counting all there is to know that took longer than reading the page,
+                // and what else it was for is placeholders, which nothing here has.
+                nextKey = if (data.size < limit) null else nextKey,
             )
         } catch (e: Exception) {
             return LoadResult.Error(throwable = e)
@@ -129,8 +125,8 @@ class QueryPagingSource<RowType : Any>(
      * page before that one is dropped and re-indexed. The list moved under the
      * reader, once a second, for writes that changed nothing it was showing.
      *
-     * So the claim is checked: re-run the pages that were delivered and the
-     * count, and invalidate only if something came back different. Cheaper
+     * So the claim is checked: re-run the pages that were delivered, and
+     * invalidate only if something came back different. Cheaper
      * than what it replaces even when it does invalidate - these are the same
      * LIMIT/OFFSET reads the refresh would run, without the rebuild - and it
      * is comparing the mapped rows, so a column that is written but never
@@ -140,10 +136,8 @@ class QueryPagingSource<RowType : Any>(
      * yet, or a query that failed.
      */
     override fun queryResultsChanged() {
-        val (pages, count) = synchronized(deliveredLock) {
-            deliveredPages.toMap() to deliveredCount
-        }
-        if (pages.isEmpty() || count == null) {
+        val pages = synchronized(deliveredLock) { deliveredPages.toMap() }
+        if (pages.isEmpty()) {
             invalidate()
             return
         }
@@ -154,8 +148,6 @@ class QueryPagingSource<RowType : Any>(
             // see should have moved it" cannot be argued down from the source.
             // One line per actual invalidation, nothing on the common path.
             val reason = runCatching {
-                val freshCount = countQuery().awaitOne()
-                if (freshCount != count) return@runCatching "count $count -> $freshCount"
                 pages.entries
                     .firstOrNull { (args, rows) -> queryProvider(args.first, args.second).awaitList() != rows }
                     ?.let { (args, _) -> "rows differ in page limit=${args.first} offset=${args.second}" }

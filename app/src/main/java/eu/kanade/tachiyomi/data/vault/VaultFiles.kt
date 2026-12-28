@@ -27,6 +27,7 @@ import tachiyomi.core.common.util.system.logcat
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.SequenceInputStream
@@ -329,34 +330,101 @@ class VaultFiles(
      * Writes [target] from [video], a finished MKV, and keeps a copy of its cover. Reads it
      * back before it returns, as what it was made from is deleted next.
      */
-    fun encrypt(target: UniFile, download: EncryptedDownload, video: Pair<UniFile, ScratchCipher>, cover: ByteArray?) {
+    fun encrypt(
+        target: UniFile,
+        download: EncryptedDownload,
+        video: Pair<UniFile, ScratchCipher>,
+        cover: ByteArray?,
+        // AM (ENCRYPT_ONE)
+        onBytes: (Long) -> Unit = {},
+    ) {
         val (file, cipher) = video
         val size = descriptorOf(file.uri, "r").use { it.statSize }
         if (size <= 0) throw IOException("${file.name} is empty")
+        val padded = SequenceInputStream(
+            Decrypting(ParcelFileDescriptor.AutoCloseInputStream(descriptorOf(file.uri, "r")), cipher),
+            paddingFor(size),
+        )
+        writeAndReadBack(target, download, padded, cover, onBytes)
+    }
+
+    // AM (ENCRYPT_ONE) -->
+    /**
+     * Writes [target] from [file] byte for byte, so that decrypting it gives back the file it
+     * was. For one of the user's own, which is not to come out as another kind of video.
+     * [onBytes] is told of all that is gone through, which is twice the file.
+     */
+    fun encryptAsItIs(
+        target: UniFile,
+        download: EncryptedDownload,
+        file: UniFile,
+        cover: ByteArray?,
+        onBytes: (Long) -> Unit,
+    ) {
+        val input = ParcelFileDescriptor.AutoCloseInputStream(descriptorOf(file.uri, "r"))
+        val size = descriptorOf(file.uri, "r").use { it.statSize }
+        writeAndReadBack(target, download, input, cover, onBytes)
+        val inside = channelOf(target.uri).use { AgeFile.read(it).open(it, download.keys.content).size() }
+        if (inside != size) throw IOException("Not all of ${file.name} was read")
+    }
+
+    /** Whether [plain] is what is in [encrypted]. Reads all of both. */
+    internal fun holds(encrypted: UniFile, plain: UniFile): Boolean {
+        val inside = contentsOf(encrypted.uri)?.use(::digestOf) ?: return false
+        return channelOf(plain.uri).use(::digestOf).contentEquals(inside)
+    }
+
+    /** Whether there is a key to [file] now. */
+    fun canOpen(file: UniFile): Boolean = headerOf(file)?.let(vault::canOpen) == true
+
+    /** Keeps [cover] as the picture of [file], which has none in it. */
+    internal fun keepThumbnail(file: UniFile, cover: ByteArray) {
+        val age = headerOf(file) ?: return
+        val key = vault.detailsKey(age) ?: return
+        erasing(key) { keepCover(coverFileOf(age.position), key, cover) }
+    }
+    // <-- AM (ENCRYPT_ONE)
+
+    private fun writeAndReadBack(
+        target: UniFile,
+        download: EncryptedDownload,
+        input: InputStream,
+        cover: ByteArray?,
+        onBytes: (Long) -> Unit,
+    ) {
         val keys = download.keys
         val written = MessageDigest.getInstance(DIGEST)
-        target.openOutputStream().use { output ->
-            val padded = SequenceInputStream(
-                Decrypting(ParcelFileDescriptor.AutoCloseInputStream(descriptorOf(file.uri, "r")), cipher),
-                paddingFor(size),
-            )
-            DigestInputStream(padded, written).use { AgeFile.write(output, download.header, keys.content, keys.position, it) }
+        DigestInputStream(Counted(input, onBytes), written).use { contents ->
+            target.openOutputStream().use { output ->
+                AgeFile.write(output, download.header, keys.content, keys.position, contents)
+            }
         }
         val read = channelOf(target.uri).let { channel ->
-            AgeFile.read(channel).open(channel, keys.content).use(::digestOf)
+            AgeFile.read(channel).open(channel, keys.content).use { digestOf(it, onBytes) }
         }
         if (!read.contentEquals(written.digest())) throw IOException("What was written is not what is there")
         if (cover != null) {
             try {
                 keepCover(coverFileOf(keys.position), keys.details, cover)
             } catch (e: IOException) {
-                // It is in the file as well.
+                // It is in the file as well, or can be made again.
                 logcat(LogPriority.WARN, e) { "ENCRYPTED_DOWNLOADS could not keep a cover" }
             }
         }
     }
 
-    private fun digestOf(contents: SeekableByteChannel): ByteArray {
+    // AM (ENCRYPT_ONE)
+    /** Tells [onBytes] of what is read of it. */
+    private class Counted(input: InputStream, private val onBytes: (Long) -> Unit) : FilterInputStream(input) {
+        override fun read(): Int = super.read().also { if (it >= 0) onBytes(1) }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            super.read(b, off, len).also { if (it > 0) onBytes(it.toLong()) }
+    }
+
+    private fun digestOf(contents: SeekableByteChannel): ByteArray = digestOf(contents, onBytes = {})
+
+    private fun digestOf(contents: SeekableByteChannel, onBytes: (Long) -> Unit): ByteArray {
         val digest = MessageDigest.getInstance(DIGEST)
         val buffer = ByteBuffer.allocate(COPY_SIZE)
         while (true) {
@@ -364,6 +432,7 @@ class VaultFiles(
             val count = contents.read(buffer)
             if (count < 0) return digest.digest()
             digest.update(buffer.array(), 0, count)
+            onBytes(count.toLong())
         }
     }
 
@@ -518,7 +587,7 @@ class VaultFiles(
     private val decrypted = ConcurrentHashMap<String, Pair<Uri, Uri>>()
 
     /** Writes [part] of [file] to [target], in the clear. */
-    internal fun decrypt(file: UniFile, part: Part, target: UniFile) {
+    internal fun decrypt(file: UniFile, part: Part, target: UniFile, onBytes: (Long) -> Unit = {}) {
         val contents = contentsOf(file.uri) ?: throw IOException("The vault is locked")
         contents.use {
             val view = viewOf(it, part)
@@ -534,10 +603,11 @@ class VaultFiles(
                     output.write(buffer.array(), 0, count)
                     digest.update(buffer.array(), 0, count)
                     written += count
+                    onBytes(count.toLong())
                 }
             }
             if (written != view.size() || target.length() != written) throw IOException("Not all of it was written")
-            if (!channelOf(target.uri).use(::digestOf).contentEquals(digest.digest())) {
+            if (!channelOf(target.uri).use { digestOf(it, onBytes) }.contentEquals(digest.digest())) {
                 throw IOException("What was written is not what is there")
             }
         }
@@ -555,8 +625,28 @@ class VaultFiles(
         }
     }
 
+    // AM (ENCRYPT_ONE) -->
+    /** The other way around: files that were encrypted while Vidi is open, and where they are read since. */
+    private val encrypted = ConcurrentHashMap<String, Uri>()
+
+    /** [plain] is about to go, and what was in it is [part] of [file]. */
+    internal fun replaced(plain: UniFile, file: UniFile, part: Part) {
+        // It can be back under the name it had before.
+        decrypted -= file.uri.toString()
+        encrypted[plain.uri.toString()] = addressOf(file, part)
+    }
+
+    /**
+     * Where to open what was at [address]. What is open already goes on as it is, as a file
+     * that is deleted is there for as long as something has it open.
+     */
+    fun currentAddressOf(address: Uri): Uri = encrypted[address.toString()] ?: address
+    // <-- AM (ENCRYPT_ONE)
+
     /** [file] is about to go, and [video] and [audio] are there instead. */
     internal fun replaced(file: UniFile, video: UniFile, audio: UniFile) {
+        // AM (ENCRYPT_ONE)
+        encrypted -= setOf(video.uri.toString(), audio.uri.toString())
         decrypted[file.uri.toString()] = video.uri to audio.uri
         headerOf(file)?.let { coverFileOf(it.position).delete() }
     }

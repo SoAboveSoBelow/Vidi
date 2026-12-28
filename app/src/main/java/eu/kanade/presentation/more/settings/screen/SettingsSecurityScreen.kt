@@ -177,8 +177,6 @@ object SettingsSecurityScreen : SearchableSettings {
         val changesLeft by finder.changesLeft.collectAsState()
         val lockedCount by finder.lockedCount.collectAsState()
         val scope = rememberCoroutineScope()
-        val onDevice by securityPreferences.vaultOnDevice.collectAsState()
-        val isOpen by vault.isOpen.collectAsState()
         val encryptsDownloads by securityPreferences.encryptDownloads.collectAsState()
         val hasPassword = securityPreferences.vaultLock.collectAsState().value.isNotEmpty()
         val forgetOn by securityPreferences.forgetVaultOn.collectAsState()
@@ -238,18 +236,16 @@ object SettingsSecurityScreen : SearchableSettings {
             )
         }
 
-        val isOnPhone = onDevice.isNotEmpty() || isOpen
-
         return Preference.PreferenceGroup(
             title = stringResource(AMMR.strings.am_pref_group_encryption),
             preferenceItems = listOf(
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(AMMR.strings.am_vault_set_up_title),
                     subtitle = stringResource(
-                        when {
-                            !hasPassword -> AMMR.strings.am_vault_password_not_set
-                            isOnPhone -> AMMR.strings.am_vault_password_set
-                            else -> AMMR.strings.am_vault_password_wiped
+                        if (hasPassword) {
+                            AMMR.strings.am_vault_password_set
+                        } else {
+                            AMMR.strings.am_vault_password_not_set
                         },
                     ),
                     onClick = {

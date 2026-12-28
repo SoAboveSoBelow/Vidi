@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.components.DropdownMenu
+import eu.kanade.presentation.components.FileEncryption
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.model.Download
 import tachiyomi.i18n.MR
@@ -99,6 +101,8 @@ fun EpisodeDownloadIndicator(
      */
     canRedownload: Boolean = true,
     // <-- AM (REDOWNLOAD)
+    // AM (ENCRYPT_ONE)
+    encryption: FileEncryption = FileEncryption(),
     modifier: Modifier = Modifier,
 ) {
     // AM (TRASH): ahead of the state, because a trashed copy reports itself as
@@ -139,7 +143,9 @@ fun EpisodeDownloadIndicator(
             fileSize = fileSize,
             // <-- AM (FILE_SIZE)
             // AM (REDOWNLOAD)
-            canRedownload = canRedownload,
+            // AM (ENCRYPT_ONE): which a local entry has, if no other quality.
+            canHold = canRedownload || encryption.canChange,
+            encryption = encryption,
         )
         Download.State.ERROR -> ErrorIndicator(
             enabled = enabled,
@@ -215,25 +221,7 @@ private fun DownloadingIndicator(
                 strokeCap = StrokeCap.Butt,
             )
         } else {
-            val animatedProgress by animateFloatAsState(
-                targetValue = downloadProgress / 100f,
-                animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
-                label = "progress",
-            )
-            arrowColor = if (animatedProgress < 0.5f) {
-                strokeColor
-            } else {
-                MaterialTheme.colorScheme.background
-            }
-            CircularProgressIndicator(
-                progress = { animatedProgress },
-                modifier = IndicatorModifier,
-                color = strokeColor,
-                strokeWidth = IndicatorSize / 2,
-                trackColor = Color.Transparent,
-                strokeCap = StrokeCap.Butt,
-                gapSize = 0.dp,
-            )
+            arrowColor = progressPie(downloadProgress)
         }
         DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
             DropdownMenuItem(
@@ -268,6 +256,28 @@ private fun DownloadingIndicator(
     }
 }
 
+// AM (ENCRYPT_ONE)
+/** Fills up with [progress] percent. Returns the color to draw over it with. */
+@Composable
+private fun progressPie(progress: Int): Color {
+    val strokeColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress / 100f,
+        animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
+        label = "progress",
+    )
+    CircularProgressIndicator(
+        progress = { animatedProgress },
+        modifier = IndicatorModifier,
+        color = strokeColor,
+        strokeWidth = IndicatorSize / 2,
+        trackColor = Color.Transparent,
+        strokeCap = StrokeCap.Butt,
+        gapSize = 0.dp,
+    )
+    return if (animatedProgress < 0.5f) strokeColor else MaterialTheme.colorScheme.background
+}
+
 @Composable
 private fun DownloadedIndicator(
     enabled: Boolean,
@@ -277,7 +287,9 @@ private fun DownloadedIndicator(
     fileSize: Long?,
     // <-- AM (FILE_SIZE)
     // AM (REDOWNLOAD)
-    canRedownload: Boolean = true,
+    canHold: Boolean = true,
+    // AM (ENCRYPT_ONE)
+    encryption: FileEncryption = FileEncryption(),
 ) {
     var isMenuExpanded by remember { mutableStateOf(false) }
 
@@ -304,17 +316,41 @@ private fun DownloadedIndicator(
                 // get a different quality of an episode you already have -
                 // before this the answer was to delete it and download again,
                 // which gives the file up before knowing the new one arrives.
-                onLongClick = { if (canRedownload) onClick(EpisodeDownloadAction.SHOW_QUALITIES) },
+                onLongClick = { if (canHold) onClick(EpisodeDownloadAction.SHOW_QUALITIES) },
                 onClick = { isMenuExpanded = true },
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.Filled.CheckCircle,
-            contentDescription = null,
-            modifier = Modifier.size(IndicatorSize),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // AM (ENCRYPT_ONE) -->
+        if (encryption.isChanging) {
+            val strokeColor = MaterialTheme.colorScheme.onSurfaceVariant
+            val lockColor = if (encryption.progress > 0) {
+                progressPie(encryption.progress)
+            } else {
+                CircularProgressIndicator(
+                    modifier = IndicatorModifier,
+                    color = strokeColor,
+                    strokeWidth = IndicatorStrokeWidth,
+                    trackColor = Color.Transparent,
+                    strokeCap = StrokeCap.Butt,
+                )
+                strokeColor
+            }
+            Icon(
+                imageVector = Icons.Outlined.Lock,
+                contentDescription = null,
+                modifier = Modifier.size(IndicatorSize / 2),
+                tint = lockColor,
+            )
+        } else {
+            // <-- AM (ENCRYPT_ONE)
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                modifier = Modifier.size(IndicatorSize),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
             DropdownMenuItem(
                 text = { Text(text = stringResource(MR.strings.action_delete)) },

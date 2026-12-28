@@ -50,7 +50,7 @@ class VideoFrameFetcher(
         // AM (ENCRYPTED_DOWNLOADS): carries its own picture, which is not to be left
         // in a cache anyone could read.
         encryptedDownload()?.let { file ->
-            val thumbnail = withIOContext { vaultFiles.thumbnailOf(file) }
+            val thumbnail = withIOContext { vaultFiles.thumbnailOf(file) ?: frameInside(file) }
                 ?: throw IOException("The vault is closed, or $url has no picture")
             return toFetchResult(thumbnail)
         }
@@ -74,6 +74,17 @@ class VideoFrameFetcher(
                         ?.let { UniFile.fromUri(context, it) }
                 null -> null
             }?.takeIf(VaultFiles::isEncrypted)
+        }
+    }
+
+    // AM (ENCRYPT_ONE)
+    /** For one that is a video as it was, with no picture put in it. Kept encrypted, as those are. */
+    private suspend fun frameInside(file: UniFile): ByteArray? {
+        if (url in unreadable || !vaultFiles.canOpen(file)) return null
+        return extractions.withPermit {
+            val frame = VideoFrameReader(context).read(vaultFiles.addressOf(file, VaultFiles.Part.Whole))
+            if (frame == null) unreadable += url else vaultFiles.keepThumbnail(file, frame)
+            frame
         }
     }
 

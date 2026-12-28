@@ -301,7 +301,8 @@ dependencies {
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
 
-    implementation(libs.androidx.sqlite.bundled)
+    // AM (ENCRYPTED_DATABASE): in place of androidx.sqlite's bundled one.
+    implementation(projects.core.sqlite)
 
     implementation(libs.kotlin.reflect)
 

@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Input
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NavigateNext
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
@@ -61,9 +63,12 @@ import dev.zacsweers.metrox.viewmodel.ManualViewModelAssistedFactoryKey
 import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import eu.kanade.presentation.anime.components.ConfirmQualitySwitchDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
+import eu.kanade.presentation.components.encryptionAction
+import eu.kanade.presentation.components.encryptionOptionsOf
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.player.components.HosterState
 import eu.kanade.tachiyomi.ui.player.components.QualitySheetHosterContent
@@ -98,6 +103,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.LoadingScreen
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
+import tachiyomi.source.local.isLocal
 
 class EpisodeOptionsDialogScreen(
     private val useExternalDownloader: Boolean,
@@ -129,8 +135,12 @@ class EpisodeOptionsDialogScreen(
         val selectedHosterVideoIndex by vm.selectedHosterVideoIndex.collectAsState()
         val currentVideo by vm.currentVideo.collectAsState()
         val showAllQualities by vm.showAllQualities.collectAsState()
+        // AM (ENCRYPT_ONE)
+        val copy by vm.copy.collectAsState()
 
         EpisodeOptionsDialog(
+            // AM (ENCRYPT_ONE)
+            copy = copy,
             useExternalDownloader = useExternalDownloader,
             // AM (REDOWNLOAD)
             replaceExisting = replaceExisting,
@@ -166,7 +176,37 @@ class EpisodeOptionsDialogViewModel(
     private val sourceManager: SourceManager,
     private val getEpisode: GetEpisode,
     private val getAnime: GetAnime,
+    // AM (ENCRYPT_ONE)
+    private val downloadManager: DownloadManager,
 ) : ViewModel() {
+
+    // AM (ENCRYPT_ONE) -->
+    /** What there is on the phone of the episode, whatever becomes of its qualities. */
+    data class Copy(
+        /** Which there are no qualities of. */
+        val isLocal: Boolean,
+        val isEncrypted: Boolean,
+    )
+
+    private val _copy = MutableStateFlow<Copy?>(null)
+    val copy = _copy.asStateFlow()
+
+    private fun copyOf(anime: Anime, episode: Episode): Copy? {
+        val isThere = if (anime.isLocal()) {
+            downloadManager.isLocalEpisodeDownloaded(episode.url)
+        } else {
+            downloadManager.isEpisodeDownloaded(
+                episode.name,
+                episode.scanlator,
+                episode.url,
+                anime.ogTitle,
+                anime.source,
+            )
+        }
+        if (!isThere) return null
+        return Copy(anime.isLocal(), downloadManager.isEncrypted(anime.source, episode.url))
+    }
+    // <-- AM (ENCRYPT_ONE)
 
     @AssistedFactory
     @ManualViewModelAssistedFactoryKey
@@ -215,6 +255,11 @@ class EpisodeOptionsDialogViewModel(
             _episode.update { _ -> episode }
             _anime.update { _ -> anime }
             _source.update { _ -> source }
+
+            // AM (ENCRYPT_ONE)
+            val copy = withIOContext { copyOf(getAnime.await(episode.animeId) ?: anime, episode) }
+            _copy.value = copy
+            if (copy?.isLocal == true) return@launchIO
 
             val hosterListResult = withIOContext {
                 try {
@@ -289,7 +334,8 @@ class EpisodeOptionsDialogViewModel(
 
                 if (hasFoundPreferredVideo.compareAndSet(false, true)) {
                     if (selectedHosterVideoIndex.value == Pair(-1, -1)) {
-                        val hosterStateList = hosterState.value!!.getOrThrow()
+                        // AM (ENCRYPT_ONE): the sheet can stay open without qualities.
+                        val hosterStateList = hosterState.value?.getOrNull() ?: return@launchIO
                         val (hosterIdx, videoIdx) = hosterLoader.selectBestVideo(hosterStateList)
                         if (hosterIdx == -1) {
                             _hosterState.update { _ ->
@@ -309,12 +355,18 @@ class EpisodeOptionsDialogViewModel(
                 }
 
                 throw e
+                // AM (ENCRYPT_ONE)
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Error getting links" }
+                _hosterState.update { _ -> Result.failure(e) }
             }
         }
     }
 
     private suspend fun loadVideo(source: AnimeSource, video: Video, hosterIndex: Int, videoIndex: Int): Boolean {
-        val selectedHosterState = (_hosterState.value!!.getOrThrow()[hosterIndex] as? HosterState.Ready) ?: return false
+        // AM (ENCRYPT_ONE): another hoster can have failed for all, with the sheet still open.
+        val selectedHosterState = _hosterState.value?.getOrNull()?.getOrNull(hosterIndex) as? HosterState.Ready
+            ?: return false
 
         val oldSelectedIndex = _selectedHosterVideoIndex.value
         _selectedHosterVideoIndex.update { _ -> Pair(hosterIndex, videoIndex) }
@@ -474,6 +526,8 @@ class EpisodeOptionsDialogViewModel(
 
 @Composable
 fun EpisodeOptionsDialog(
+    // AM (ENCRYPT_ONE)
+    copy: EpisodeOptionsDialogViewModel.Copy?,
     useExternalDownloader: Boolean,
     // AM (REDOWNLOAD)
     replaceExisting: Boolean,
@@ -510,23 +564,40 @@ fun EpisodeOptionsDialog(
             style = MaterialTheme.typography.titleSmall,
         )
 
-        Text(
-            text = stringResource(AYMR.strings.choose_video_quality),
-            modifier = Modifier.padding(horizontal = TabbedDialogPaddings.Horizontal),
-            fontStyle = FontStyle.Italic,
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        // AM (ENCRYPT_ONE) -->
+        val hasFailed = resultList?.isFailure == true
+        if (copy?.isLocal != true) {
+            val title = if (copy != null && hasFailed) {
+                AMMR.strings.am_no_qualities
+            } else {
+                AYMR.strings.choose_video_quality
+            }
+            // <-- AM (ENCRYPT_ONE)
+            Text(
+                text = stringResource(title),
+                modifier = Modifier.padding(horizontal = TabbedDialogPaddings.Horizontal),
+                fontStyle = FontStyle.Italic,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
 
         val onError: () -> Unit = {
             logcat(LogPriority.ERROR) { "Error getting links" }
             scope.launchUI { context.toast("No available videos") }
             EpisodeOptionsDialogScreen.onDismissDialog()
         }
-        if (resultList?.isFailure == true) {
+        // AM (ENCRYPT_ONE)
+        if (hasFailed && copy == null) {
             onError()
         }
 
-        if (resultList == null || episode == null || anime == null || currentVideo == null) {
+        // AM (ENCRYPT_ONE) -->
+        if (copy != null && episode != null && anime != null && (hasFailed || currentVideo == null)) {
+            // No waiting for a source, which may be gone, with what does not take it.
+            if (!copy.isLocal && !hasFailed) LoadingScreen()
+            CopyOptions(episode, anime, copy)
+            // <-- AM (ENCRYPT_ONE)
+        } else if (resultList == null || episode == null || anime == null || currentVideo == null) {
             LoadingScreen()
         } else {
             val hosterStateList = resultList.getOrNull()
@@ -547,12 +618,59 @@ fun EpisodeOptionsDialog(
                     onClickVideo = onClickVideo,
                     getHosterList = getHosterList,
                 )
+                // AM (ENCRYPT_ONE)
+                if (copy != null && !showAllQualities) EncryptionRow(episode)
             } else {
                 onError()
             }
         }
     }
 }
+
+// AM (ENCRYPT_ONE) -->
+/** What there is to do with the episode on the phone, for which nothing is asked of its source. */
+@Composable
+private fun CopyOptions(episode: Episode, anime: Anime, copy: EpisodeOptionsDialogViewModel.Copy) {
+    val context = LocalContext.current
+    val play: (Boolean) -> Unit = { isExternal ->
+        // Finding the file goes on after the sheet and its scope are gone.
+        launchUI { MainActivity.startPlayerActivity(context, anime.id, episode.id, isExternal, anime.source) }
+        EpisodeOptionsDialogScreen.onDismissDialog()
+    }
+    Column {
+        // Which no other app can open.
+        if (!copy.isEncrypted) {
+            ClickableRow(
+                text = stringResource(AYMR.strings.action_play_externally),
+                icon = Icons.Outlined.OpenInNew,
+                onClick = { play(true) },
+            )
+        }
+        ClickableRow(
+            text = stringResource(AYMR.strings.action_play_internally),
+            icon = Icons.Outlined.Input,
+            onClick = { play(false) },
+        )
+        EncryptionRow(episode)
+    }
+}
+
+@Composable
+private fun EncryptionRow(episode: Episode) {
+    val encryption = LocalContext.current.appGraph.downloadManager.encryption
+    val episodeIds = remember(episode.id) { listOf(episode.id) }
+    val options = encryptionOptionsOf(episodeIds) ?: return
+    val action = encryptionAction(options) { encryption.apply(episodeIds, it) }
+    ClickableRow(
+        text = action.title,
+        icon = if (options.canEncrypt) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+        onClick = {
+            action.onClick()
+            EpisodeOptionsDialogScreen.onDismissDialog()
+        },
+    )
+}
+// <-- AM (ENCRYPT_ONE)
 
 @Composable
 private fun VideoList(
