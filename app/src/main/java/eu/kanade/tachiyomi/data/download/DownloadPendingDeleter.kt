@@ -7,6 +7,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
 
@@ -25,7 +26,7 @@ class DownloadPendingDeleter(
     /**
      * Preferences used to store the list of episodes to delete.
      */
-    private val preferences = context.getSharedPreferences("episodes_to_delete", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences(Decoy.nameOf(context, STORE), Context.MODE_PRIVATE)
 
     /**
      * Last added episode, used to avoid decoding from the preference too often.
@@ -185,4 +186,9 @@ class DownloadPendingDeleter(
         val title: String,
         val source: Long,
     )
+
+    // AM (DUMMY_PASSWORD)
+    companion object {
+        const val STORE = "episodes_to_delete"
+    }
 }

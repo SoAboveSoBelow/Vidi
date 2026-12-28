@@ -582,6 +582,12 @@ class AnimeScreen(
                     viewModel.source,
                 )
             }.takeIf { isHttpSource },
+            // AM (SCROLLER_CARD_ACTIONS_ROW): not gated on the entry's own
+            // source - a merged entry has none with pages, but each card's
+            // child does, and the feed asks per card.
+            onEpisodeWebViewClicked = { anime, source ->
+                openAnimeInWebView(navigator, anime, source)
+            },
             onTrackingClicked = {
                 if (!successState.hasLoggedInTrackers) {
                     navigator.push(SettingsScreen(SettingsScreen.Destination.Tracking))
@@ -740,6 +746,8 @@ class AnimeScreen(
             onUnpinTags = viewModel::unpinTags,
             // AM (TAG_LOCKS)
             onToggleTagLock = viewModel::toggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            onToggleTagsAdult = viewModel::toggleTagsAdult,
             // AM (TAG_BLACKLIST)
             onRestoreTags = viewModel::restoreTags,
             onAddTag = viewModel::addTag,

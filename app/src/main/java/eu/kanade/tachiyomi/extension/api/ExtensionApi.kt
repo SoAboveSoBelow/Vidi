@@ -45,7 +45,7 @@ class ExtensionApi(
         }
 
         if (extensionsWithUpdate.isNotEmpty()) {
-            extensionUpdateNotifier.promptUpdates(extensionsWithUpdate.map { it.name })
+            extensionUpdateNotifier.promptUpdates(extensionsWithUpdate)
         }
     }
 }

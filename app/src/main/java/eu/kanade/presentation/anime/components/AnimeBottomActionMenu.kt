@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 // AM (LIBRARY_HEART_ICON)
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NewLabel
 import androidx.compose.material.icons.outlined.RemoveDone
@@ -69,8 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.anime.DownloadAction
+import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.DownloadDropdownMenu
 import eu.kanade.presentation.components.DropdownMenu
+import eu.kanade.presentation.components.NestedOverflowAction
+import eu.kanade.presentation.components.encryptionAction
+import eu.kanade.tachiyomi.data.download.EncryptionChoices
 import eu.kanade.tachiyomi.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -118,6 +123,9 @@ class BottomActionItem(
     val onClick: () -> Unit,
     val placement: BottomActionPlacement = BottomActionPlacement.Auto,
     val content: (@Composable () -> Unit)? = null,
+    // AM (ENCRYPT_ONE)
+    /** Opens a menu of these instead of doing anything itself. Only in the overflow. */
+    val nested: List<AppBar.OverflowAction> = emptyList(),
 )
 
 /**
@@ -211,6 +219,14 @@ internal fun BottomActionBar(
                                 offset = BottomBarMenuDpOffset,
                             ) {
                                 overflowActions.forEach { action ->
+                                    // AM (ENCRYPT_ONE)
+                                    if (action.nested.isNotEmpty()) {
+                                        NestedOverflowAction(
+                                            AppBar.OverflowAction(action.title, action.onClick, nested = action.nested),
+                                            closeMenu = { overflowExpanded = false },
+                                        )
+                                        return@forEach
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(action.title) },
                                         onClick = {
@@ -290,6 +306,9 @@ fun AnimeBottomActionMenu(
     // <-- AM (CUSTOM_EPISODE_ORDER)
     // AM (QUEUE_EPISODE_SELECTION)
     onAddToQueueClicked: (() -> Unit)? = null,
+    // AM (ENCRYPT_ONE)
+    encryptionOptions: EncryptionChoices.Options? = null,
+    onEncryptionChosen: (isToEncrypt: Boolean?) -> Unit = {},
 ) {
     val context = LocalContext.current
     // AY -->
@@ -445,6 +464,8 @@ fun AnimeBottomActionMenu(
             )
         }
         // <-- AM (QUEUE_EPISODE_SELECTION)
+        // AM (ENCRYPT_ONE)
+        encryptionItem(encryptionOptions, onEncryptionChosen)?.let { add(it) }
         // AM (CUSTOM_EPISODE_ORDER) -->
         // Moving the selection between seasons is an ordinary bulk action on
         // the selection, not something reorder mode owns, so it sits in this
@@ -536,6 +557,9 @@ fun LibraryBottomActionMenu(
     // AM (MERGED_SOURCES) -->
     onMergeClicked: (() -> Unit)? = null,
     // <-- AM (MERGED_SOURCES)
+    // AM (ENCRYPT_ONE)
+    encryptionOptions: EncryptionChoices.Options? = null,
+    onEncryptionChosen: (isToEncrypt: Boolean?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Hoisted above the bar so the menu's anchor survives recomposition of the
@@ -632,6 +656,8 @@ fun LibraryBottomActionMenu(
             )
         }
         // <-- AM (MERGED_SOURCES)
+        // AM (ENCRYPT_ONE)
+        encryptionItem(encryptionOptions, onEncryptionChosen)?.let { add(it) }
         add(
             BottomActionItem(
                 key = "delete",
@@ -657,6 +683,23 @@ fun LibraryBottomActionMenu(
             WindowInsets.navigationBars
                 .only(WindowInsetsSides.Bottom),
         ),
+    )
+}
+
+// AM (ENCRYPT_ONE)
+@Composable
+private fun encryptionItem(
+    options: EncryptionChoices.Options?,
+    onChosen: (isToEncrypt: Boolean?) -> Unit,
+): BottomActionItem? {
+    val action = encryptionAction(options ?: return null, onChosen)
+    return BottomActionItem(
+        key = "encryption",
+        title = action.title,
+        icon = Icons.Outlined.Lock,
+        onClick = action.onClick,
+        placement = BottomActionPlacement.Overflow,
+        nested = action.nested,
     )
 }
 

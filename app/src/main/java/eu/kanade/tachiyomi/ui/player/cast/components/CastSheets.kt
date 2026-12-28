@@ -43,6 +43,8 @@ fun CastSheets(
     // Playlist sheet
     // AM (PLAYBACK_QUEUE)
     episodeDisplayModeOf: (Episode) -> Long?,
+    // AM (QUEUE_STAYS_OPEN)
+    hiddenNameOf: (Episode) -> String?,
     currentEpisodeIndex: Int,
     episodeList: List<Episode>,
     dateRelativeTime: Boolean,
@@ -67,6 +69,8 @@ fun CastSheets(
                 displayHosters = displayHosters,
                 onDismissRequest = onDismissRequest,
                 dismissSheet = dismissSheet,
+                // AM (PLAYABLE_ON_THIS_DEVICE): the cast device plays it, not this one.
+                hideUnplayable = false,
             )
         }
         CastSheet.Audio -> {
@@ -113,6 +117,8 @@ fun CastSheets(
         CastSheet.Playlist -> {
             CastPlaylistSheet(
                 displayModeOf = episodeDisplayModeOf,
+                // AM (QUEUE_STAYS_OPEN)
+                hiddenNameOf = hiddenNameOf,
                 currentEpisodeIndex = currentEpisodeIndex,
                 episodeList = episodeList,
                 dateRelativeFormat = dateRelativeTime,

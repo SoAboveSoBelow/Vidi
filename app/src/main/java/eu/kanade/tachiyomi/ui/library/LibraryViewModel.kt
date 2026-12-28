@@ -30,6 +30,7 @@ import eu.kanade.presentation.library.components.LibraryToolbarTitle
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.download.EncryptionChoices
 import eu.kanade.tachiyomi.data.track.TrackStatus
 import eu.kanade.tachiyomi.data.track.TrackerManager
 // AM (MERGED_SOURCES) -->
@@ -734,6 +735,17 @@ class LibraryViewModel(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), false)
+
+    // AM (ENCRYPT_ONE) -->
+    /** What of the selection there is to encrypt or decrypt. */
+    val encryptionOptions: StateFlow<EncryptionChoices.Options?> = downloadManager.encryption.optionsFor(selection)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), null)
+
+    fun changeEncryptionOfSelection(isToEncrypt: Boolean?) {
+        downloadManager.encryption.applyToEntries(selection.value, isToEncrypt)
+        clearSelection()
+    }
+    // <-- AM (ENCRYPT_ONE)
 
     /**
      * Merge button action: validates the selection and merges immediately - no

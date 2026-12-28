@@ -20,6 +20,7 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.data.vault.BackupPasswordException
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.isRunning
 import eu.kanade.tachiyomi.util.system.setForegroundSafely
@@ -28,6 +29,7 @@ import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.storage.service.StorageManager
 import java.util.concurrent.TimeUnit
@@ -50,6 +52,9 @@ class BackupCreateJob(private val context: Context, workerParams: WorkerParamete
 
         val isAutoBackup = inputData.getBoolean(IS_AUTO_BACKUP_KEY, true)
 
+        // AM (DUMMY_PASSWORD): these replace the oldest there are, which would be real ones.
+        if (isAutoBackup && Decoy.isActive(context)) return Result.success()
+
         if (isAutoBackup && BackupRestoreJob.isRunning(context.workManager)) return Result.retry()
 
         val uri = inputData.getString(LOCATION_URI_KEY)?.toUri()
@@ -69,7 +74,8 @@ class BackupCreateJob(private val context: Context, workerParams: WorkerParamete
             Result.success()
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)
-            if (!isAutoBackup) notifier.showBackupError(e.message)
+            // AM (ENCRYPTED_BACKUPS): there are no more until the user does something about it.
+            if (!isAutoBackup || e is BackupPasswordException) notifier.showBackupError(e.message)
             Result.failure()
         } finally {
             context.cancelNotification(Notifications.ID_BACKUP_PROGRESS)

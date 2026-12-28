@@ -23,6 +23,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.ui.main.MainActivity
 // AM (BACKGROUND_SKIP_FIX) -->
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
@@ -74,9 +76,14 @@ class PlayerBackgroundPlaybackService : Service() {
             // notification never refreshed to match, since nothing was watching
             // for that change with no Activity around to notice it.
             holder.state
-                .map { Triple(it.animeTitle to it.episodeTitle, it.sessionKey, it.resolvedSessionKey) }
+                // AM (ADULT_NOTIFICATIONS): the verdict rides with the titles; it is
+                // written with resolvedSessionKey, so the gate below sees this one's.
+                .map {
+                    Triple(it.animeTitle to it.episodeTitle, it.sessionKey, it.resolvedSessionKey) to it.adultContent
+                }
                 .distinctUntilChanged()
-                .onEach { (titles, key, resolvedKey) ->
+                .onEach { (keyed, adultContent) ->
+                    val (titles, key, resolvedKey) = keyed
                     // AM (MEDIASESSION_SINGLE_WRITER_FIX) -->
                     // Previously deferred entirely to PlayerActivity's own
                     // REOPEN_TARGET_STALENESS_FIX observer whenever an Activity was alive,
@@ -113,10 +120,21 @@ class PlayerBackgroundPlaybackService : Service() {
                     // equal, where the old (animeId to episodeId) pair did not.
                     if (key == null || resolvedKey != key) return@onEach
                     // <-- AM (CONTENT_AGNOSTIC_SESSION)
-                    updateEpisodeInfo(animeTitle, episodeTitle, key)
+                    updateEpisodeInfo(animeTitle, episodeTitle, key, adultContent)
                 }
                 .launchIn(serviceScope)
             // <-- AM (BACKGROUND_SKIP_FIX)
+
+            // AM (ADULT_NOTIFICATIONS) -->
+            // The setting or its scope changed with this notification already up:
+            // rebuild it, so buildNotification() asks the gate again. A changed
+            // 18+ mark arrives through the observer above instead, as the holder
+            // re-decides the verdict and writes it to its state. Only once this
+            // has a session to show - before that there is nothing on screen.
+            appGraph.notificationContentGate.changes
+                .onEach { if (sessionKey != null) postNotification() }
+                .launchIn(serviceScope)
+            // <-- AM (ADULT_NOTIFICATIONS)
 
             // AM (NOTIFICATION_RESUME_RESTORE_FIX) -->
             // Handles the pause-then-resume case: fallbackCallback.onPlay() (the
@@ -165,6 +183,30 @@ class PlayerBackgroundPlaybackService : Service() {
                 .onEach { idle -> if (idle) armIdleReclaim() else cancelIdleReclaim() }
                 .launchIn(serviceScope)
             // <-- AM (IDLE_RECLAIM_GRACE)
+
+            // AM (LOCK_FOLLOWS_USE) -->
+            // What the app lock counts as playing. mpv's pause alone is not it:
+            // every load is held paused until the file is ready, so an episode
+            // following another in the background would read as the user having
+            // stopped. While paused, the session's own answer to "will this play"
+            // decides, and is watched for as long as the pause lasts.
+            serviceScope.launch {
+                holder.state
+                    .map { it.paused }
+                    .distinctUntilChanged()
+                    .collectLatest { paused ->
+                        val viewModel = holder.viewModel
+                        when {
+                            !paused -> SecureActivityDelegate.onPlaybackActiveChanged(true)
+                            viewModel == null -> SecureActivityDelegate.onPlaybackActiveChanged(false)
+                            else -> viewModel.uiData
+                                .map { it.isLoadingEpisode && it.previousPauseState == false }
+                                .distinctUntilChanged()
+                                .collect { SecureActivityDelegate.onPlaybackActiveChanged(it) }
+                        }
+                    }
+            }
+            // <-- AM (LOCK_FOLLOWS_USE)
         }
     }
     val mediaHolder: PlayerMediaHolder by mediaHolderLazy
@@ -178,6 +220,9 @@ class PlayerBackgroundPlaybackService : Service() {
 
     private var title: String = ""
     private var subtitle: String = ""
+
+    // AM (ADULT_NOTIFICATIONS): whether the entry [title] names is 18+.
+    private var adultContent: Boolean = false
     private var isPlaying: Boolean = true
     private var mediaSessionToken: MediaSession.Token? = null
     // AM (CONTENT_AGNOSTIC_SESSION) -->
@@ -606,7 +651,7 @@ class PlayerBackgroundPlaybackService : Service() {
     }
 
     /** Keeps notification text and reopen-intent ids in sync when the episode changes mid-session. */
-    fun updateEpisodeInfo(title: String, subtitle: String, sessionKey: SessionKey?) {
+    fun updateEpisodeInfo(title: String, subtitle: String, sessionKey: SessionKey?, adultContent: Boolean) {
         // AM (NOTIFICATION_IS_NOT_THE_SESSION) -->
         // A genuinely different key is a different video, which is where a
         // suppressed notification comes back. Compared BEFORE the field is
@@ -618,6 +663,8 @@ class PlayerBackgroundPlaybackService : Service() {
         this.title = title
         this.subtitle = subtitle
         this.sessionKey = sessionKey
+        // AM (ADULT_NOTIFICATIONS)
+        this.adultContent = adultContent
         // AM (NOTIFICATION_REPOST_FIX) -->
         // See updatePlaybackState()'s own doc comment above - same fix, same reason.
         // <-- AM (NOTIFICATION_REPOST_FIX)
@@ -665,6 +712,8 @@ class PlayerBackgroundPlaybackService : Service() {
             // hasExternalScreenConsumer). Bringing the app up to resume is a
             // trade-off, but it is strictly better than a button that lies.
             ACTION_TOGGLE_PLAY_PAUSE -> {
+                // AM (LOCK_FOLLOWS_USE)
+                SecureActivityDelegate.onPlaybackCommand()
                 val hasLivePlayer = PlayerMediaHolder.current?.hasAdoptedPlayer == true
                 val toggle = onTogglePlayPause
                 if (hasLivePlayer && toggle != null) {
@@ -698,9 +747,8 @@ class PlayerBackgroundPlaybackService : Service() {
         // AM (BACKGROUND_SKIP_FIX) -->
         serviceScope.cancel()
         // <-- AM (BACKGROUND_SKIP_FIX)
-        // AM (SECURE_LOCK_BACKGROUND_PLAYBACK) -->
-        // Step 4a: no longer this Service's job - see the comment in start() above.
-        // <-- AM (SECURE_LOCK_BACKGROUND_PLAYBACK)
+        // AM (LOCK_FOLLOWS_USE): the session ends with this Service.
+        SecureActivityDelegate.onPlaybackActiveChanged(false)
         // AM (SERVICE_OWNED_PLAYER) -->
         // Step 1 only: this Service's onDestroy is still driven by the existing
         // bind/unbind lifecycle (tied to backgrounding), not by "playback ended".
@@ -845,7 +893,8 @@ class PlayerBackgroundPlaybackService : Service() {
         // hiding one without the other leaves the episode name on display.
         // Read per build, so toggling the setting mid-playback takes effect on
         // the next notification update.
-        val hideContent = appGraph.securityPreferences.hideNotificationContent.get()
+        // AM (ADULT_NOTIFICATIONS): through the gate, so 18+ only applies here too.
+        val hideContent = appGraph.notificationContentGate.hides(adultContent)
         // <-- AM (HIDE_NOTIFICATION_CONTENT)
 
         // AM (MEDIA_TITLE_DEDUPE) -->

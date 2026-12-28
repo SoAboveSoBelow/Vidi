@@ -15,6 +15,9 @@ CREATE TABLE anime_sync(
     start_date INTEGER NOT NULL,
     finish_date INTEGER NOT NULL,
     private INTEGER AS Boolean DEFAULT 0 NOT NULL,
+    -- AM (ADULT_NOTIFICATIONS): the tracker's own answer to whether this title
+    -- is 18+, or NULL where the tracker has none (most of them).
+    adult INTEGER AS Boolean,
     UNIQUE (anime_id, sync_id) ON CONFLICT REPLACE,
     FOREIGN KEY(anime_id) REFERENCES animes (_id)
     ON DELETE CASCADE
@@ -41,8 +44,8 @@ FROM anime_sync
 WHERE anime_id = :animeId;
 
 insert:
-INSERT INTO anime_sync(anime_id,sync_id,remote_id,library_id,title,last_episode_seen,total_episodes,status,score,remote_url,start_date,finish_date,private)
-VALUES (:animeId,:syncId,:remoteId,:libraryId,:title,:lastEpisodeSeen,:totalEpisodes,:status,:score,:remoteUrl,:startDate,:finishDate,:private);
+INSERT INTO anime_sync(anime_id,sync_id,remote_id,library_id,title,last_episode_seen,total_episodes,status,score,remote_url,start_date,finish_date,private,adult)
+VALUES (:animeId,:syncId,:remoteId,:libraryId,:title,:lastEpisodeSeen,:totalEpisodes,:status,:score,:remoteUrl,:startDate,:finishDate,:private,:adult);
 
 update:
 UPDATE anime_sync
@@ -61,3 +64,12 @@ SET
     finish_date = coalesce(:finishDate, finish_date),
     private = coalesce(:private, private)
 WHERE _id = :id;
+
+-- AM (ADULT_NOTIFICATIONS) -->
+-- The trackers' 18+ verdicts for a set of entries - one entry, or a merge
+-- parent and its children. Only rows that carry one.
+getAdultVerdicts:
+SELECT anime_id, adult
+FROM anime_sync
+WHERE adult IS NOT NULL AND anime_id IN :animeIds;
+-- <-- AM (ADULT_NOTIFICATIONS)

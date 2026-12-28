@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.download.model
 
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.data.vault.EncryptedDownload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import tachiyomi.domain.anime.model.Anime
@@ -33,6 +34,11 @@ data class Download(
     val replaceExisting: Boolean = false,
     // <-- AM (REDOWNLOAD)
 ) {
+
+    // AM (ENCRYPTED_DOWNLOADS)
+    /** Set for each attempt at a download that will be encrypted. */
+    @Transient
+    var encrypted: EncryptedDownload? = null
 
     @Transient
     private val _statusFlow = MutableStateFlow(State.NOT_DOWNLOADED)

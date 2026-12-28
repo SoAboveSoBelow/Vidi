@@ -31,6 +31,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+// AM (MANUAL_QUALITY_PINS)
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -44,8 +46,11 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.player.components.PlayerSheet
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.data.media.PlayableRenditions
 import eu.kanade.tachiyomi.data.media.RenditionTimeline
 import tachiyomi.i18n.aniyomi.AYMR
+// AM (MANUAL_QUALITY_PINS)
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.components.material.DISABLED_ALPHA
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.pluralStringResource
@@ -62,6 +67,22 @@ sealed class HosterState(open val name: String) {
         val videoState: List<Video.State>,
     ) : HosterState(name)
 }
+
+// AM (MANUAL_QUALITY_PINS) -->
+/**
+ * The sheet's Adaptive row, for a surface whose quality setting is Adaptive.
+ *
+ * [selected] while nothing has been picked by hand, which is when no rendition
+ * row is marked: what is playing then is auto quality's choice, not the
+ * viewer's, and the row names it instead - Media3's track dialog marks "Auto"
+ * and no track in the same state.
+ */
+@Immutable
+data class AdaptiveChoice(
+    val selected: Boolean,
+    val onClick: () -> Unit,
+)
+// <-- AM (MANUAL_QUALITY_PINS)
 
 fun HosterState.Ready.getChangedAt(index: Int, newVideo: Video, newState: Video.State): HosterState.Ready {
     return HosterState.Ready(
@@ -87,7 +108,15 @@ fun QualitySheet(
     onDismissRequest: () -> Unit,
     dismissSheet: Boolean,
     modifier: Modifier = Modifier,
+    // AM (MANUAL_QUALITY_PINS): null where nothing adapts.
+    adaptive: AdaptiveChoice? = null,
+    // AM (PLAYABLE_ON_THIS_DEVICE): false only for a cast, which plays what is
+    // picked on another device.
+    hideUnplayable: Boolean = true,
 ) {
+    // AM (MANUAL_QUALITY_PINS): what auto quality is playing, for its row.
+    val playingTitle = (hosterState.getOrNull(selectedVideoIndex.first) as? HosterState.Ready)
+        ?.videoList?.getOrNull(selectedVideoIndex.second)?.videoTitle
     PlayerSheet(
         onDismissRequest = {
             onDismissRequest()
@@ -146,6 +175,11 @@ fun QualitySheet(
                         selectedVideoIndex = selectedVideoIndex.second,
                         onClickVideo = onClickVideo,
                         modifier = modifier.padding(paddingValues = qualitySheetPadding),
+                        // AM (MANUAL_QUALITY_PINS)
+                        adaptive = adaptive,
+                        playingTitle = playingTitle,
+                        // AM (PLAYABLE_ON_THIS_DEVICE)
+                        hideUnplayable = hideUnplayable,
                     )
                 } else {
                     QualitySheetHosterContent(
@@ -156,6 +190,11 @@ fun QualitySheet(
                         onClickVideo = onClickVideo,
                         displayHosters = displayHosters,
                         modifier = modifier.padding(paddingValues = qualitySheetPadding),
+                        // AM (MANUAL_QUALITY_PINS)
+                        adaptive = adaptive,
+                        playingTitle = playingTitle,
+                        // AM (PLAYABLE_ON_THIS_DEVICE)
+                        hideUnplayable = hideUnplayable,
                     )
                 }
             }
@@ -174,6 +213,21 @@ private fun List<Video>.orderedByQuality(): List<IndexedValue<Video>> =
     )
 // <-- AM (ADAPTIVE_QUALITY)
 
+// AM (PLAYABLE_ON_THIS_DEVICE) -->
+/**
+ * This list without the renditions this device is known not to be able to
+ * play, when [enabled] - see PlayableRenditions.
+ *
+ * [playing] stays whatever it is, because a rendition the viewer is watching
+ * has to be in the list that names what they are watching: it is only ever
+ * playing when nothing playable was left to choose instead.
+ */
+private fun List<IndexedValue<Video>>.playableHere(enabled: Boolean, playing: Int?): List<IndexedValue<Video>> {
+    if (!enabled) return this
+    return filter { (index, video) -> index == playing || !PlayableRenditions.isUnplayable(video) }
+}
+// <-- AM (PLAYABLE_ON_THIS_DEVICE)
+
 @Composable
 fun QualitySheetVideoContent(
     videoList: List<Video>,
@@ -181,18 +235,29 @@ fun QualitySheetVideoContent(
     selectedVideoIndex: Int,
     onClickVideo: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
+    // AM (MANUAL_QUALITY_PINS)
+    adaptive: AdaptiveChoice? = null,
+    playingTitle: String? = null,
+    // AM (PLAYABLE_ON_THIS_DEVICE)
+    hideUnplayable: Boolean = true,
 ) {
     // AM (ADAPTIVE_QUALITY): best first rather than in the source's own order -
     // see RenditionTimeline.orderedByQuality, which carries each rendition's
     // index in that order so the selection still addresses the right one.
-    val ordered = remember(videoList) { videoList.orderedByQuality() }
+    val ordered = remember(videoList, hideUnplayable, selectedVideoIndex) {
+        // AM (PLAYABLE_ON_THIS_DEVICE)
+        videoList.orderedByQuality().playableHere(hideUnplayable, selectedVideoIndex)
+    }
 
     LazyColumn(modifier = modifier.fillMaxWidth()) {
+        // AM (MANUAL_QUALITY_PINS)
+        adaptiveRow(adaptive, playingTitle)
         items(ordered) { (videoIdx, video) ->
             VideoTrack(
                 video = video,
                 videoState = videoState[videoIdx],
-                selected = selectedVideoIndex == videoIdx,
+                // AM (MANUAL_QUALITY_PINS)
+                selected = adaptive?.selected != true && selectedVideoIndex == videoIdx,
                 onClick = { onClickVideo(0, videoIdx) },
                 noHoster = true,
             )
@@ -209,7 +274,15 @@ fun QualitySheetHosterContent(
     onClickVideo: (Int, Int) -> Unit,
     displayHosters: Pair<Boolean, Boolean>,
     modifier: Modifier = Modifier,
+    // AM (MANUAL_QUALITY_PINS)
+    adaptive: AdaptiveChoice? = null,
+    playingTitle: String? = null,
+    // AM (PLAYABLE_ON_THIS_DEVICE)
+    hideUnplayable: Boolean = true,
 ) {
+    // AM (MANUAL_QUALITY_PINS): no rendition is the viewer's choice while
+    // Adaptive is, so none is marked.
+    val markedVideo = selectedVideoIndex.takeIf { adaptive?.selected != true } ?: NO_VIDEO
     val validHosters = hosterState.withIndex().filter { (_, state) ->
         state is HosterState.Idle ||
             state is HosterState.Loading ||
@@ -223,12 +296,18 @@ fun QualitySheetHosterContent(
     }
 
     LazyColumn(modifier = modifier.fillMaxWidth()) {
+        // AM (MANUAL_QUALITY_PINS)
+        adaptiveRow(adaptive, playingTitle)
         hosterContent(
             hosters = validHosters,
             expandedState = expandedState,
             selectedVideoIndex = selectedVideoIndex,
             onClickHoster = onClickHoster,
             onClickVideo = onClickVideo,
+            // AM (MANUAL_QUALITY_PINS)
+            markedVideo = markedVideo,
+            // AM (PLAYABLE_ON_THIS_DEVICE)
+            hideUnplayable = hideUnplayable,
         )
 
         if (displayHosters.first) {
@@ -238,6 +317,10 @@ fun QualitySheetHosterContent(
                 selectedVideoIndex = selectedVideoIndex,
                 onClickHoster = onClickHoster,
                 onClickVideo = onClickVideo,
+                // AM (MANUAL_QUALITY_PINS)
+                markedVideo = markedVideo,
+                // AM (PLAYABLE_ON_THIS_DEVICE)
+                hideUnplayable = hideUnplayable,
             )
         }
 
@@ -248,6 +331,10 @@ fun QualitySheetHosterContent(
                 selectedVideoIndex = selectedVideoIndex,
                 onClickHoster = onClickHoster,
                 onClickVideo = onClickVideo,
+                // AM (MANUAL_QUALITY_PINS)
+                markedVideo = markedVideo,
+                // AM (PLAYABLE_ON_THIS_DEVICE)
+                hideUnplayable = hideUnplayable,
             )
         }
     }
@@ -259,6 +346,11 @@ internal fun LazyListScope.hosterContent(
     selectedVideoIndex: Pair<Int, Int>,
     onClickHoster: (Int) -> Unit,
     onClickVideo: (Int, Int) -> Unit,
+    // AM (MANUAL_QUALITY_PINS): the rendition to mark, which is
+    // [selectedVideoIndex] unless Adaptive is the choice.
+    markedVideo: Pair<Int, Int> = selectedVideoIndex,
+    // AM (PLAYABLE_ON_THIS_DEVICE)
+    hideUnplayable: Boolean = true,
 ) {
     hosters.forEach { (hosterIdx, hoster) ->
         val isExpanded = expandedState.getOrNull(hosterIdx) ?: false
@@ -281,21 +373,61 @@ internal fun LazyListScope.hosterContent(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         // AM (ADAPTIVE_QUALITY)
-                        it.videoList.orderedByQuality().forEach { (videoIdx, video) ->
-                            VideoTrack(
-                                video = video,
-                                videoState = hoster.videoState[videoIdx],
-                                selected = selectedVideoIndex == Pair(hosterIdx, videoIdx),
-                                onClick = { onClickVideo(hosterIdx, videoIdx) },
-                                noHoster = false,
+                        it.videoList.orderedByQuality()
+                            // AM (PLAYABLE_ON_THIS_DEVICE)
+                            .playableHere(
+                                enabled = hideUnplayable,
+                                playing = selectedVideoIndex.second.takeIf { selectedVideoIndex.first == hosterIdx },
                             )
-                        }
+                            .forEach { (videoIdx, video) ->
+                                VideoTrack(
+                                    video = video,
+                                    videoState = hoster.videoState[videoIdx],
+                                    // AM (MANUAL_QUALITY_PINS)
+                                    selected = markedVideo == Pair(hosterIdx, videoIdx),
+                                    onClick = { onClickVideo(hosterIdx, videoIdx) },
+                                    noHoster = false,
+                                )
+                            }
                     }
                 }
             }
         }
     }
 }
+
+// AM (MANUAL_QUALITY_PINS) -->
+/** No rendition, for a sheet where none is the viewer's pick. */
+private val NO_VIDEO = -1 to -1
+
+/**
+ * The Adaptive row at the top of the list, naming what auto quality is playing
+ * while it is the choice. Styled as a rendition row, since it sits among them.
+ */
+private fun LazyListScope.adaptiveRow(adaptive: AdaptiveChoice?, playingTitle: String?) {
+    adaptive ?: return
+    item {
+        val label = stringResource(AMMR.strings.player_pref_video_quality_adaptive)
+        Text(
+            text = if (adaptive.selected && playingTitle != null) {
+                stringResource(AMMR.strings.am_quality_adaptive_playing, label, playingTitle)
+            } else {
+                label
+            },
+            fontStyle = if (adaptive.selected) FontStyle.Italic else FontStyle.Normal,
+            fontWeight = if (adaptive.selected) FontWeight.ExtraBold else FontWeight.Normal,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (adaptive.selected) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = adaptive.onClick)
+                .padding(vertical = MaterialTheme.padding.small),
+        )
+    }
+}
+// <-- AM (MANUAL_QUALITY_PINS)
 
 @Composable
 fun HosterTrack(

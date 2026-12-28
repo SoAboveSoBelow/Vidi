@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.interactor.GetEpisode
@@ -32,7 +33,7 @@ class DownloadStore(
     /**
      * Preference file where active downloads are stored.
      */
-    private val preferences = context.getSharedPreferences("active_downloads", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences(Decoy.nameOf(context, STORE), Context.MODE_PRIVATE)
 
     /**
      * Counter used to keep the queue order.
@@ -157,6 +158,11 @@ class DownloadStore(
         } catch (e: Exception) {
             null
         }
+    }
+
+    // AM (DUMMY_PASSWORD)
+    companion object {
+        const val STORE = "active_downloads"
     }
 }
 

@@ -34,6 +34,10 @@ interface Track : Serializable {
 
     var private: Boolean
 
+    // AM (ADULT_NOTIFICATIONS): deliberately not in copyPersonalFrom - it is a
+    // fact about the title, not the user's list entry.
+    var adult: Boolean?
+
     fun copyPersonalFrom(other: Track, copyRemotePrivate: Boolean = true) {
         last_episode_seen = other.last_episode_seen
         score = other.score

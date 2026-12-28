@@ -244,6 +244,11 @@ fun AppBarActions(
             onDismissRequest = { showMenu = false },
         ) {
             overflowActions.map {
+                // AM (ENCRYPT_ONE)
+                if (it.nested.isNotEmpty()) {
+                    NestedOverflowAction(it, closeMenu = { showMenu = false })
+                    return@map
+                }
                 DropdownMenuItem(
                     onClick = {
                         it.onClick()
@@ -262,6 +267,26 @@ fun AppBarActions(
             }
         }
     }
+}
+
+// AM (ENCRYPT_ONE)
+@Composable
+internal fun NestedOverflowAction(action: AppBar.OverflowAction, closeMenu: () -> Unit) {
+    NestedMenuItem(
+        text = { Text(action.title, fontWeight = FontWeight.Normal) },
+        children = { closeNested ->
+            action.nested.forEach {
+                DropdownMenuItem(
+                    text = { Text(it.title, fontWeight = FontWeight.Normal) },
+                    onClick = {
+                        closeNested()
+                        closeMenu()
+                        it.onClick()
+                    },
+                )
+            }
+        },
+    )
 }
 
 // AM (OVERFLOW_TOGGLE) -->
@@ -456,5 +481,8 @@ sealed interface AppBar {
         // it the way RadioMenuItem draws a radio. Null is the plain action
         // every entry was before this, with no trailing icon at all.
         val isChecked: Boolean? = null,
+        // AM (ENCRYPT_ONE)
+        /** Opens a menu of these next to it, rather than doing anything itself. */
+        val nested: List<OverflowAction> = emptyList(),
     ) : AppBarAction
 }

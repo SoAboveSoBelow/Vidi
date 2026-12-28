@@ -1,14 +1,17 @@
 package eu.kanade.tachiyomi.data.library
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.getSystemService
 import coil3.asDrawable
 import coil3.imageLoader
 import coil3.request.ImageRequest
@@ -18,8 +21,8 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.animesource.UnmeteredSource
-import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.download.Downloader
+import eu.kanade.tachiyomi.data.notification.NotificationContentGate
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
@@ -33,7 +36,9 @@ import tachiyomi.core.common.Constants
 import tachiyomi.core.common.i18n.pluralStringResource
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchUI
+import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.model.Anime
+import tachiyomi.domain.episode.interactor.GetEpisode
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.library.model.LibraryAnime
 import tachiyomi.domain.source.service.SourceManager
@@ -46,8 +51,12 @@ import java.text.NumberFormat
 @Inject
 class LibraryUpdateNotifier(
     private val context: Context,
-    private val securityPreferences: SecurityPreferences,
     private val sourceManager: SourceManager,
+    // AM (ADULT_NOTIFICATIONS) -->
+    private val notificationContentGate: NotificationContentGate,
+    private val getAnime: GetAnime,
+    private val getEpisode: GetEpisode,
+    // <-- AM (ADULT_NOTIFICATIONS)
 ) {
 
     private val percentFormatter = NumberFormat.getPercentInstance().apply {
@@ -90,7 +99,7 @@ class LibraryUpdateNotifier(
      * @param current the current progress.
      * @param total the total progress.
      */
-    fun showProgressNotification(anime: List<Anime>, current: Int, total: Int) {
+    suspend fun showProgressNotification(anime: List<Anime>, current: Int, total: Int) {
         progressNotificationBuilder
             .setContentTitle(
                 context.stringResource(
@@ -99,10 +108,18 @@ class LibraryUpdateNotifier(
                 ),
             )
 
-        if (!securityPreferences.hideNotificationContent.get()) {
-            val updatingText = anime.joinToString("\n") { it.title.chop(40) }
+        // AM (ADULT_NOTIFICATIONS) -->
+        // Per title now, and the style is cleared when nothing is shown: the
+        // builder is cached across ticks, so a list left from an earlier tick
+        // would otherwise keep showing titles that are hidden in this one.
+        val shownAnime = anime.filterNot { notificationContentGate.hides(it.id) }
+        if (shownAnime.isNotEmpty()) {
+            val updatingText = shownAnime.joinToString("\n") { it.title.chop(40) }
             progressNotificationBuilder.setStyle(NotificationCompat.BigTextStyle().bigText(updatingText))
+        } else {
+            progressNotificationBuilder.setStyle(null)
         }
+        // <-- AM (ADULT_NOTIFICATIONS)
 
         context.notify(
             Notifications.ID_LIBRARY_PROGRESS,
@@ -167,52 +184,48 @@ class LibraryUpdateNotifier(
      *
      * @param updates a list of anime with new updates.
      */
-    fun showUpdateNotifications(updates: List<Pair<Anime, Array<Episode>>>) {
-        // Parent group notification
-        context.notify(
-            Notifications.ID_NEW_EPISODES,
-            Notifications.CHANNEL_NEW_EPISODES,
-        ) {
-            setContentTitle(context.stringResource(AYMR.strings.notification_new_episodes))
-            if (updates.size == 1 && !securityPreferences.hideNotificationContent.get()) {
-                setContentText(updates.first().first.title.chop(NOTIF_TITLE_MAX_LEN))
-            } else {
-                setContentText(
-                    context.pluralStringResource(
-                        MR.plurals.notification_new_chapters_summary,
-                        updates.size,
-                        updates.size,
-                    ),
-                )
-
-                if (!securityPreferences.hideNotificationContent.get()) {
-                    setStyle(
-                        NotificationCompat.BigTextStyle().bigText(
-                            updates.joinToString("\n") {
-                                it.first.title.chop(NOTIF_TITLE_MAX_LEN)
-                            },
-                        ),
-                    )
-                }
-            }
-
-            setSmallIcon(R.drawable.ic_ani)
-            setLargeIcon(notificationBitmap)
-
-            setGroup(Notifications.GROUP_NEW_EPISODES)
-            setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
-            setGroupSummary(true)
-            priority = NotificationCompat.PRIORITY_HIGH
-
-            setContentIntent(getNotificationIntent())
-            setAutoCancel(true)
+    suspend fun showUpdateNotifications(updates: List<Pair<Anime, Array<Episode>>>) {
+        // AM (ADULT_NOTIFICATIONS) -->
+        // Which entries may be named, decided once for the summary and the
+        // per-entry notifications alike. A hidden entry's notification is not
+        // posted but held on the summary, so it can be posted later if it stops
+        // being hidden - see refreshActiveNotifications().
+        val hiddenIds = updates
+            .filter { (anime, _) -> notificationContentGate.hides(anime.id) }
+            .mapTo(HashSet()) { it.first.id }
+        val shownUpdates = updates.filterNot { it.first.id in hiddenIds }
+        val runEntries = updates.map { (anime, episodes) ->
+            NewEpisodesEntry(anime.id, anime.title, episodes.map { it.id })
         }
+        // A new run replaces the summary, as it always did, but must not drop
+        // what the old one was still holding back. An entry in this run is
+        // decided by this run, as its notification is replaced by this run's.
+        val runIds = runEntries.mapTo(HashSet()) { it.animeId }
+        val carried = activeSummaryRecord()?.held?.filterNot { it.animeId in runIds }.orEmpty()
+        // Re-decided like everything else in this run: one that has stopped
+        // being hidden since it was held is posted now rather than held on.
+        val carriedHiddenIds = carried
+            .filter { notificationContentGate.hides(it.animeId) }
+            .mapTo(HashSet()) { it.animeId }
+        // Parent group notification
+        notifyNewEpisodesSummary(
+            record = NewEpisodesRecord(
+                entries = runEntries + carried,
+                held = runEntries.filter { it.animeId in hiddenIds } +
+                    carried.filter { it.animeId in carriedHiddenIds },
+            ),
+            hides = { it in hiddenIds || it in carriedHiddenIds },
+            silent = false,
+        )
+        postHeldEntries(carried.filterNot { it.animeId in carriedHiddenIds })
+        // <-- AM (ADULT_NOTIFICATIONS)
 
         // Per-anime notification
-        if (!securityPreferences.hideNotificationContent.get()) {
+        // AM (ADULT_NOTIFICATIONS): only the entries that may be named.
+        if (shownUpdates.isNotEmpty()) {
             launchUI {
                 context.notify(
-                    updates.map { (anime, episodes) ->
+                    shownUpdates.map { (anime, episodes) ->
                         NotificationManagerCompat.NotificationWithIdAndTag(
                             anime.id.hashCode(),
                             createNewEpisodesNotification(anime, episodes),
@@ -223,10 +236,214 @@ class LibraryUpdateNotifier(
         }
     }
 
-    private suspend fun createNewEpisodesNotification(anime: Anime, episodes: Array<Episode>): Notification {
+    // AM (ADULT_NOTIFICATIONS) -->
+    /** One updated entry as the new-episode notifications store it. */
+    private data class NewEpisodesEntry(
+        val animeId: Long,
+        val title: String,
+        val episodeIds: List<Long>,
+    )
+
+    /**
+     * What the summary stores: every entry it covers, and the ones among them
+     * whose own notification is being held back because they are hidden.
+     */
+    private data class NewEpisodesRecord(
+        val entries: List<NewEpisodesEntry>,
+        val held: List<NewEpisodesEntry>,
+    )
+
+    private fun activeSummaryRecord(): NewEpisodesRecord? {
+        val summary = context.getSystemService<NotificationManager>()?.activeNotifications
+            ?.firstOrNull { it.id == Notifications.ID_NEW_EPISODES }
+            ?: return null
+        val extras = summary.notification.extras
+        return NewEpisodesRecord(
+            entries = extras.readEntries(EXTRA_ENTRY_PREFIX) ?: return null,
+            held = extras.readEntries(EXTRA_HELD_PREFIX).orEmpty(),
+        )
+    }
+
+    /**
+     * The group summary. Lists [record]'s entries, naming those [hides] allows,
+     * and stores the record so [refreshActiveNotifications] can render it again
+     * and post a held entry's notification without the update that found it.
+     */
+    private fun notifyNewEpisodesSummary(
+        record: NewEpisodesRecord,
+        hides: (Long) -> Boolean,
+        silent: Boolean,
+    ) {
+        val entries = record.entries
+        val shownTitles = entries.filterNot { hides(it.animeId) }.map { it.title }
+        context.notify(
+            Notifications.ID_NEW_EPISODES,
+            Notifications.CHANNEL_NEW_EPISODES,
+        ) {
+            setContentTitle(context.stringResource(AYMR.strings.notification_new_episodes))
+            if (entries.size == 1 && shownTitles.size == 1) {
+                setContentText(shownTitles.first().chop(NOTIF_TITLE_MAX_LEN))
+            } else {
+                setContentText(
+                    context.pluralStringResource(
+                        MR.plurals.notification_new_chapters_summary,
+                        entries.size,
+                        entries.size,
+                    ),
+                )
+                if (shownTitles.isNotEmpty()) {
+                    val hiddenCount = entries.size - shownTitles.size
+                    val lines = shownTitles.map { it.chop(NOTIF_TITLE_MAX_LEN) } +
+                        listOfNotNull(
+                            context.pluralStringResource(
+                                AMMR.plurals.am_notification_more_hidden,
+                                hiddenCount,
+                                hiddenCount,
+                            ).takeIf { hiddenCount > 0 },
+                        )
+                    setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+                }
+            }
+
+            setSmallIcon(R.drawable.ic_ani)
+            setLargeIcon(notificationBitmap)
+
+            setGroup(Notifications.GROUP_NEW_EPISODES)
+            setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+            setGroupSummary(true)
+            priority = NotificationCompat.PRIORITY_HIGH
+            // A re-render of one already in the shade, not news.
+            setSilent(silent)
+
+            setContentIntent(getNotificationIntent())
+            setAutoCancel(true)
+
+            addExtras(
+                Bundle().apply {
+                    writeEntries(EXTRA_ENTRY_PREFIX, entries)
+                    writeEntries(EXTRA_HELD_PREFIX, record.held)
+                },
+            )
+        }
+    }
+
+    /**
+     * Re-checks the new-episode notifications in the shade against the setting
+     * as it is now, in both directions:
+     * - an entry's notification that should now be hidden is removed and held
+     *   on the summary;
+     * - a held entry that no longer should be is posted again, from the episode
+     *   ids it was held with, cover and actions included.
+     * An entry whose notification the user dismissed while it was shown is in
+     * neither state and is left alone, so dismissing still means dismissed.
+     * The summary is rendered again either way, naming what may be named.
+     */
+    suspend fun refreshActiveNotifications() {
+        val active = context.getSystemService<NotificationManager>()?.activeNotifications ?: return
+        val record = activeSummaryRecord()
+
+        val toHold = active
+            .filter { it.notification.group == Notifications.GROUP_NEW_EPISODES }
+            .filter { it.id != Notifications.ID_NEW_EPISODES }
+            .mapNotNull { posted ->
+                val entry = posted.notification.extras.readEntry() ?: return@mapNotNull null
+                if (!notificationContentGate.hides(entry.animeId)) return@mapNotNull null
+                context.cancelNotification(posted.id)
+                entry
+            }
+
+        val wasHeld = record?.held.orEmpty()
+        val toRelease = wasHeld.filterNot { notificationContentGate.hides(it.animeId) }
+        if (record == null && toHold.isEmpty()) return
+
+        val releasedIds = toRelease.mapTo(HashSet()) { it.animeId }
+        val heldIds = toHold.mapTo(HashSet()) { it.animeId }
+        val held = wasHeld.filterNot { it.animeId in releasedIds || it.animeId in heldIds } + toHold
+        // A summary already tapped away still has to carry a hold, or the entry
+        // could not come back; it returns silently, listing what it holds.
+        val entries = record?.entries.orEmpty().let { kept ->
+            val keptIds = kept.mapTo(HashSet()) { it.animeId }
+            kept + toHold.filterNot { it.animeId in keptIds }
+        }
+        val hiddenIds = entries
+            .filter { notificationContentGate.hides(it.animeId) }
+            .mapTo(HashSet()) { it.animeId }
+        notifyNewEpisodesSummary(
+            record = NewEpisodesRecord(entries = entries, held = held),
+            hides = { it in hiddenIds },
+            silent = true,
+        )
+
+        postHeldEntries(toRelease)
+    }
+
+    /**
+     * Posts the notifications of entries that were held back, from their stored
+     * episode ids, silently - they are not news. An entry or episode deleted in
+     * the meantime is skipped rather than posted half-empty.
+     */
+    private suspend fun postHeldEntries(entries: List<NewEpisodesEntry>) {
+        val notifications = entries.mapNotNull { entry ->
+            val anime = getAnime.await(entry.animeId) ?: return@mapNotNull null
+            val episodes = entry.episodeIds.mapNotNull { getEpisode.await(it) }
+            if (episodes.isEmpty()) return@mapNotNull null
+            NotificationManagerCompat.NotificationWithIdAndTag(
+                anime.id.hashCode(),
+                createNewEpisodesNotification(anime, episodes.toTypedArray(), silent = true),
+            )
+        }
+        if (notifications.isNotEmpty()) context.notify(notifications)
+    }
+
+    // A list of entries in a notification's extras, as parallel arrays under one
+    // key prefix: ids, titles, how many episodes each has, and the episode ids
+    // flattened in the same order. A single entry is a list of one.
+
+    private fun Bundle.writeEntries(prefix: String, entries: List<NewEpisodesEntry>) {
+        putLongArray("$prefix.ids", entries.map { it.animeId }.toLongArray())
+        putStringArray("$prefix.titles", entries.map { it.title }.toTypedArray())
+        putIntArray("$prefix.counts", entries.map { it.episodeIds.size }.toIntArray())
+        putLongArray("$prefix.episodes", entries.flatMap { it.episodeIds }.toLongArray())
+    }
+
+    private fun Bundle.readEntries(prefix: String): List<NewEpisodesEntry>? {
+        val ids = getLongArray("$prefix.ids") ?: return null
+        val titles = getStringArray("$prefix.titles") ?: return null
+        val counts = getIntArray("$prefix.counts") ?: return null
+        val episodes = getLongArray("$prefix.episodes") ?: return null
+        if (ids.size != titles.size || ids.size != counts.size || counts.sum() != episodes.size) return null
+        var offset = 0
+        return ids.indices.map { i ->
+            val episodeIds = episodes.slice(offset until offset + counts[i])
+            offset += counts[i]
+            NewEpisodesEntry(ids[i], titles[i], episodeIds)
+        }
+    }
+
+    private fun Bundle.writeEntry(entry: NewEpisodesEntry) = writeEntries(EXTRA_ENTRY, listOf(entry))
+
+    private fun Bundle.readEntry(): NewEpisodesEntry? = readEntries(EXTRA_ENTRY)?.singleOrNull()
+    // <-- AM (ADULT_NOTIFICATIONS)
+
+    private suspend fun createNewEpisodesNotification(
+        anime: Anime,
+        episodes: Array<Episode>,
+        // AM (ADULT_NOTIFICATIONS): true when posted again by a refresh.
+        silent: Boolean = false,
+    ): Notification {
         val icon = getAnimeIcon(anime)
         return context.notificationBuilder(Notifications.CHANNEL_NEW_EPISODES) {
             setContentTitle(anime.title)
+            // AM (ADULT_NOTIFICATIONS) -->
+            // What this names, so refreshActiveNotifications() can hold it and
+            // post it again; silent when it is being posted again.
+            addExtras(
+                Bundle().apply {
+                    writeEntry(NewEpisodesEntry(anime.id, anime.title, episodes.map { it.id }))
+                },
+            )
+            setSilent(silent)
+            // <-- AM (ADULT_NOTIFICATIONS)
 
             val description = getNewEpisodesDescription(episodes)
             setContentText(description)
@@ -385,6 +602,11 @@ class LibraryUpdateNotifier(
 }
 
 private const val NOTIF_MAX_EPISODES = 5
+// AM (ADULT_NOTIFICATIONS) -->
+private const val EXTRA_ENTRY_PREFIX = "vidi.notification.entries"
+private const val EXTRA_HELD_PREFIX = "vidi.notification.held"
+private const val EXTRA_ENTRY = "vidi.notification.entry"
+// <-- AM (ADULT_NOTIFICATIONS)
 private const val NOTIF_TITLE_MAX_LEN = 45
 private const val NOTIF_ICON_SIZE = 192
 private const val ANIME_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 60

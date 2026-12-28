@@ -81,6 +81,8 @@ class SourceRepositoryImpl(
         coveredFraction: () -> Float,
         currentEntry: () -> Long?,
         noteViewedAtLoad: (Set<Long>) -> Unit,
+        // AM (BROWSE_PAGE_COUNTER)
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit,
     ): SourcePagingSource {
         return SourceSearchPagingSource(
             sourceManager.getOrStub(sourceId),
@@ -94,6 +96,8 @@ class SourceRepositoryImpl(
             coveredFraction,
             currentEntry,
             noteViewedAtLoad,
+            // AM (BROWSE_PAGE_COUNTER)
+            notePageLoaded,
         )
     }
 
@@ -104,6 +108,8 @@ class SourceRepositoryImpl(
         coveredFraction: () -> Float,
         currentEntry: () -> Long?,
         noteViewedAtLoad: (Set<Long>) -> Unit,
+        // AM (BROWSE_PAGE_COUNTER)
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit,
     ): SourcePagingSource {
         return SourcePopularPagingSource(
             sourceManager.getOrStub(sourceId),
@@ -115,6 +121,8 @@ class SourceRepositoryImpl(
             coveredFraction,
             currentEntry,
             noteViewedAtLoad,
+            // AM (BROWSE_PAGE_COUNTER)
+            notePageLoaded,
         )
     }
 
@@ -125,6 +133,8 @@ class SourceRepositoryImpl(
         coveredFraction: () -> Float,
         currentEntry: () -> Long?,
         noteViewedAtLoad: (Set<Long>) -> Unit,
+        // AM (BROWSE_PAGE_COUNTER)
+        notePageLoaded: (page: Long, ids: List<Long>) -> Unit,
     ): SourcePagingSource {
         return SourceLatestPagingSource(
             sourceManager.getOrStub(sourceId),
@@ -136,6 +146,8 @@ class SourceRepositoryImpl(
             coveredFraction,
             currentEntry,
             noteViewedAtLoad,
+            // AM (BROWSE_PAGE_COUNTER)
+            notePageLoaded,
         )
     }
 }

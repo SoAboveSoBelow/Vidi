@@ -64,6 +64,8 @@ data class Backup(
     @ProtoNumber(508) var backupSavedSearches: List<BackupSavedSearch> = emptyList(),
     // AM (KOMIKKU_BROWSE)
     @ProtoNumber(509) var backupFeeds: List<BackupFeed> = emptyList(),
+    // AM (ENCRYPTED_BACKUPS): only in one that is encrypted - see VaultBackups.
+    @ProtoNumber(510) var backupPasswords: String = "",
 )
 
 // AM (A_BACKUP_IS_WRITTEN_ONE_ENTRY_AT_A_TIME) -->

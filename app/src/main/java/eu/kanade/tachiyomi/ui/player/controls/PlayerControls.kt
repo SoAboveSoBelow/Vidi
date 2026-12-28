@@ -795,6 +795,8 @@ fun PlayerControls(
                     onAspectClick = { if (editSlot == null) onPlayerEvent(PlayerEvent.SetSheet(Sheets.Aspect)) },
                     // AM (SCROLLER_MUTE)
                     onAction = onControlAction,
+                    // AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT)
+                    customToggleStates = uiData.customToggleStates,
                     onSlotEdit = editSlot?.let { edit -> { index -> edit(ControlRegion.Bottom, index) } },
                     onSlotMove = moveSlot?.let { move ->
                         { moves -> move(ControlRegion.Bottom, moves) }

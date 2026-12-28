@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.data.track.myanimelist.dto.MALListItemStatus
 import eu.kanade.tachiyomi.data.track.myanimelist.dto.MALOAuth
 import eu.kanade.tachiyomi.data.track.myanimelist.dto.MALSearchResult
 import eu.kanade.tachiyomi.data.track.myanimelist.dto.MALUser
+import eu.kanade.tachiyomi.data.track.myanimelist.dto.malIsAdult
 import eu.kanade.tachiyomi.network.DELETE
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.HttpException
@@ -156,7 +157,7 @@ class MyAnimeListApi(
         return withIOContext {
             val uri = "$BASE_API_URL/anime".toUri().buildUpon()
                 .appendPath(track.remote_id.toString())
-                .appendQueryParameter("fields", "num_episodes,my_list_status{start_date,finish_date}")
+                .appendQueryParameter("fields", "num_episodes,rating,nsfw,my_list_status{start_date,finish_date}")
                 .build()
             with(json) {
                 authClient.newCall(GET(uri.toString()))
@@ -164,6 +165,8 @@ class MyAnimeListApi(
                     .parseAs<MALListItem>()
                     .let { item ->
                         track.total_episodes = item.numEpisodes
+                        // AM (ADULT_NOTIFICATIONS)
+                        track.adult = malIsAdult(item.rating, item.nsfw) ?: track.adult
                         item.myListStatus?.let { parseAnimeItem(it, track) }
                     }
             }
@@ -232,6 +235,8 @@ class MyAnimeListApi(
             publishing_type = searchItem.mediaType.replace("_", " ")
             start_date = searchItem.startDate ?: ""
             authors = searchItem.studios.map { it.name }
+            // AM (ADULT_NOTIFICATIONS)
+            adult = malIsAdult(searchItem.rating, searchItem.nsfw)
         }
     }
 
@@ -264,7 +269,7 @@ class MyAnimeListApi(
         private const val BASE_API_URL = "https://api.myanimelist.net/v2"
 
         private const val SEARCH_FIELDS =
-            "id,title,synopsis,num_episodes,mean,main_picture,status,media_type,start_date,studios"
+            "id,title,synopsis,num_episodes,mean,main_picture,status,media_type,start_date,studios,rating,nsfw"
 
         private const val LIST_PAGINATION_AMOUNT = 250
 

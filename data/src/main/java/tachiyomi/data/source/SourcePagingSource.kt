@@ -52,6 +52,8 @@ class SourceSearchPagingSource(
     currentEntry: () -> Long? = { null },
     // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
     noteViewedAtLoad: (Set<Long>) -> Unit = {},
+    // AM (BROWSE_PAGE_COUNTER)
+    notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
 ) : BaseSourcePagingSource(
     source,
     networkToLocalAnime,
@@ -62,6 +64,8 @@ class SourceSearchPagingSource(
     coveredFraction,
     currentEntry,
     noteViewedAtLoad,
+    // AM (BROWSE_PAGE_COUNTER)
+    notePageLoaded,
 ) {
     override suspend fun requestNextPage(currentPage: Int): AnimesPage {
         return source.getSearchAnime(currentPage, query, filters)
@@ -81,6 +85,8 @@ class SourcePopularPagingSource(
     currentEntry: () -> Long? = { null },
     // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
     noteViewedAtLoad: (Set<Long>) -> Unit = {},
+    // AM (BROWSE_PAGE_COUNTER)
+    notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
 ) : BaseSourcePagingSource(
     source,
     networkToLocalAnime,
@@ -91,6 +97,8 @@ class SourcePopularPagingSource(
     coveredFraction,
     currentEntry,
     noteViewedAtLoad,
+    // AM (BROWSE_PAGE_COUNTER)
+    notePageLoaded,
 ) {
     override suspend fun requestNextPage(currentPage: Int): AnimesPage {
         return source.getPopularAnime(currentPage)
@@ -110,6 +118,8 @@ class SourceLatestPagingSource(
     currentEntry: () -> Long? = { null },
     // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
     noteViewedAtLoad: (Set<Long>) -> Unit = {},
+    // AM (BROWSE_PAGE_COUNTER)
+    notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
 ) : BaseSourcePagingSource(
     source,
     networkToLocalAnime,
@@ -120,6 +130,8 @@ class SourceLatestPagingSource(
     coveredFraction,
     currentEntry,
     noteViewedAtLoad,
+    // AM (BROWSE_PAGE_COUNTER)
+    notePageLoaded,
 ) {
     override suspend fun requestNextPage(currentPage: Int): AnimesPage {
         return source.getLatestUpdates(currentPage)
@@ -223,6 +235,23 @@ abstract class BaseSourcePagingSource(
      */
     private val noteViewedAtLoad: (Set<Long>) -> Unit = {},
     // <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
+    // AM (BROWSE_PAGE_COUNTER) -->
+    /**
+     * Reports the entries a page put on screen, under the page number it was
+     * requested as.
+     *
+     * The page number is this class's own key and the source's own numbering,
+     * so it stays true across a skip - a page reached by passing over a covered
+     * run is reported as the page it is, not as the next one in sequence.
+     * Reported after the duplicate filter, so an entry a later page repeats
+     * keeps the page it is actually drawn from.
+     *
+     * Separate from [pageOfEntry] on purpose: that map exists for coverage, is
+     * only kept while the listing is tracked, and is read on the paging thread.
+     * This answer is wanted whether or not coverage is, and by the UI.
+     */
+    private val notePageLoaded: (page: Long, ids: List<Long>) -> Unit = { _, _ -> },
+    // <-- AM (BROWSE_PAGE_COUNTER)
 ) : SourcePagingSource() {
 
     // AM (LOCAL_SOURCE_SNAPSHOT) -->
@@ -921,6 +950,8 @@ abstract class BaseSourcePagingSource(
             }
 
             val anime = pageAnime.filter { seenAnime.add(it.url) }
+            // AM (BROWSE_PAGE_COUNTER)
+            if (anime.isNotEmpty()) notePageLoaded(page, anime.map { it.id })
 
             LoadResult.Page(
                 data = anime,

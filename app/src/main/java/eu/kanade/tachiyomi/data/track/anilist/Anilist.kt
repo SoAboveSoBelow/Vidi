@@ -182,6 +182,8 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
         return if (remoteTrack != null) {
             track.copyPersonalFrom(remoteTrack, copyRemotePrivate = false)
             track.library_id = remoteTrack.library_id
+            // AM (ADULT_NOTIFICATIONS)
+            track.adult = remoteTrack.adult ?: track.adult
 
             if (track.status != COMPLETED) {
                 val isRewatching = track.status == REWATCHING
@@ -212,6 +214,8 @@ class Anilist(id: Long) : BaseTracker(id, "AniList"), DeletableTracker {
         track.copyPersonalFrom(remoteTrack)
         track.title = remoteTrack.title
         track.total_episodes = remoteTrack.total_episodes
+        // AM (ADULT_NOTIFICATIONS)
+        track.adult = remoteTrack.adult ?: track.adult
         return track
     }
 

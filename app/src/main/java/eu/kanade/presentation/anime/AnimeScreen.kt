@@ -89,6 +89,8 @@ import eu.kanade.presentation.anime.components.MissingEpisodeCountListItem
 import eu.kanade.presentation.anime.components.NextEpisodeAiringListItem
 import eu.kanade.presentation.anime.components.TagVisibilityDialog
 import eu.kanade.presentation.anime.components.rememberEpisodeReorder
+import eu.kanade.presentation.components.encryptionOptionsOf
+import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -166,6 +168,9 @@ fun AnimeScreen(
     // <-- AM (HEART_OPENS_CATEGORIES)
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a merge child's WebView target, for the
+    // episode cards that belong to that child.
+    onEpisodeWebViewClicked: ((Anime, AnimeSource) -> Unit)?,
     // AY -->
     onTrackingClicked: (() -> Unit)?,
     // <-- AY
@@ -261,6 +266,8 @@ fun AnimeScreen(
     onUnpinTags: (tags: Collection<String>) -> Unit,
     // AM (TAG_LOCKS)
     onToggleTagLock: () -> Unit,
+    // AM (ADULT_NOTIFICATIONS)
+    onToggleTagsAdult: () -> Unit,
     // AM (TAG_BLACKLIST)
     onRestoreTags: (tags: Collection<String>) -> Unit,
     onAddTag: (String) -> Unit,
@@ -301,6 +308,8 @@ fun AnimeScreen(
             onLongClickFavorite = onLongClickFavorite,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onEpisodeWebViewClicked = onEpisodeWebViewClicked,
             onTrackingClicked = onTrackingClicked,
             onTagSearch = onTagSearch,
             // AM (TAG_SEARCH_MENU) -->
@@ -373,6 +382,8 @@ fun AnimeScreen(
             onUnpinTags = onUnpinTags,
             // AM (TAG_LOCKS)
             onToggleTagLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            onToggleTagsAdult = onToggleTagsAdult,
             // AM (TAG_BLACKLIST)
             onRestoreTags = onRestoreTags,
             onAddTag = onAddTag,
@@ -406,6 +417,8 @@ fun AnimeScreen(
             onLongClickFavorite = onLongClickFavorite,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
+            // AM (SCROLLER_CARD_ACTIONS_ROW)
+            onEpisodeWebViewClicked = onEpisodeWebViewClicked,
             onTrackingClicked = onTrackingClicked,
             onTagSearch = onTagSearch,
             // AM (TAG_SEARCH_MENU) -->
@@ -478,6 +491,8 @@ fun AnimeScreen(
             onUnpinTags = onUnpinTags,
             // AM (TAG_LOCKS)
             onToggleTagLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            onToggleTagsAdult = onToggleTagsAdult,
             // AM (TAG_BLACKLIST)
             onRestoreTags = onRestoreTags,
             onAddTag = onAddTag,
@@ -515,6 +530,9 @@ private fun AnimeScreenSmallImpl(
     // <-- AM (HEART_OPENS_CATEGORIES)
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a merge child's WebView target, for the
+    // episode cards that belong to that child.
+    onEpisodeWebViewClicked: ((Anime, AnimeSource) -> Unit)?,
     // AY -->
     onTrackingClicked: (() -> Unit)?,
     // <-- AY
@@ -611,6 +629,8 @@ private fun AnimeScreenSmallImpl(
     onUnpinTags: (tags: Collection<String>) -> Unit,
     // AM (TAG_LOCKS)
     onToggleTagLock: () -> Unit,
+    // AM (ADULT_NOTIFICATIONS)
+    onToggleTagsAdult: () -> Unit,
     // AM (TAG_BLACKLIST)
     onRestoreTags: (tags: Collection<String>) -> Unit,
     onAddTag: (String) -> Unit,
@@ -664,6 +684,9 @@ private fun AnimeScreenSmallImpl(
             // AM (TAG_LOCKS)
             locked = state.tagsLocked,
             onToggleLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            adult = tagsDialog.adult,
+            onToggleAdult = onToggleTagsAdult,
             // AM (EPISODE_TAGS): the user's own tags in the scope the popout is
             // actually about - the episode's placed rows, or the entry's added
             // tags plus the ones it only has because its episodes carry them.
@@ -813,6 +836,8 @@ private fun AnimeScreenSmallImpl(
                     },
                     // <-- AM (MERGE_SEASONS)
                     // <-- AM (CUSTOM_INFORMATION)
+                    // AM (ENCRYPT_ONE)
+                    animeId = state.anime.id,
                     onClickEditNotes = onEditNotesClicked,
                     // AM (LOCAL_THUMBNAIL_LOOKUP) -->
                     episodeViewMode = state.anime.episodeViewMode(),
@@ -876,6 +901,8 @@ private fun AnimeScreenSmallImpl(
                 // <-- AM (CUSTOM_EPISODE_ORDER)
                 SharedAnimeBottomActionMenu(
                     selected = selectedEpisodes,
+                    // AM (ENCRYPT_ONE)
+                    onClearSelection = { onAllEpisodeSelected(false) },
                     // AY -->
                     onEpisodeClicked = onEpisodeClicked,
                     alwaysUseExternalPlayer = alwaysUseExternalPlayer,
@@ -1163,6 +1190,8 @@ private fun AnimeScreenSmallImpl(
                                     onSubmitEpisodeSearch = {
                                         PlaylistSearchScope.submit(state.anime.id, episodeSearchQuery)
                                     },
+                                    // AM (SCROLLER_CARD_ACTIONS_ROW)
+                                    onWebViewClick = onEpisodeWebViewClicked,
                                     isDialogOpen = state.dialog != null,
                                     horizontalInset = GRID_PADDING,
                                 )
@@ -1265,6 +1294,9 @@ fun AnimeScreenLargeImpl(
     // <-- AM (HEART_OPENS_CATEGORIES)
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
+    // AM (SCROLLER_CARD_ACTIONS_ROW): a merge child's WebView target, for the
+    // episode cards that belong to that child.
+    onEpisodeWebViewClicked: ((Anime, AnimeSource) -> Unit)?,
     // AY -->
     onTrackingClicked: (() -> Unit)?,
     // <-- AY
@@ -1361,6 +1393,8 @@ fun AnimeScreenLargeImpl(
     onUnpinTags: (tags: Collection<String>) -> Unit,
     // AM (TAG_LOCKS)
     onToggleTagLock: () -> Unit,
+    // AM (ADULT_NOTIFICATIONS)
+    onToggleTagsAdult: () -> Unit,
     // AM (TAG_BLACKLIST)
     onRestoreTags: (tags: Collection<String>) -> Unit,
     onAddTag: (String) -> Unit,
@@ -1411,6 +1445,9 @@ fun AnimeScreenLargeImpl(
             // AM (TAG_LOCKS)
             locked = state.tagsLocked,
             onToggleLock = onToggleTagLock,
+            // AM (ADULT_NOTIFICATIONS)
+            adult = tagsDialog.adult,
+            onToggleAdult = onToggleTagsAdult,
             // AM (EPISODE_TAGS): the user's own tags in the scope the popout is
             // actually about - the episode's placed rows, or the entry's added
             // tags plus the ones it only has because its episodes carry them.
@@ -1553,6 +1590,8 @@ fun AnimeScreenLargeImpl(
                     },
                     // <-- AM (MERGE_SEASONS)
                     // <-- AM (CUSTOM_INFORMATION)
+                    // AM (ENCRYPT_ONE)
+                    animeId = state.anime.id,
                     onClickEditNotes = onEditNotesClicked,
                     // AM (LOCAL_THUMBNAIL_LOOKUP) -->
                     episodeViewMode = state.anime.episodeViewMode(),
@@ -1617,6 +1656,8 @@ fun AnimeScreenLargeImpl(
                     // <-- AM (CUSTOM_EPISODE_ORDER)
                     SharedAnimeBottomActionMenu(
                         selected = selectedEpisodes,
+                        // AM (ENCRYPT_ONE)
+                        onClearSelection = { onAllEpisodeSelected(false) },
                         // AY -->
                         onEpisodeClicked = onEpisodeClicked,
                         alwaysUseExternalPlayer = alwaysUseExternalPlayer,
@@ -1879,6 +1920,8 @@ fun AnimeScreenLargeImpl(
                                             onSubmitEpisodeSearch = {
                                                 PlaylistSearchScope.submit(state.anime.id, episodeSearchQuery)
                                             },
+                                            // AM (SCROLLER_CARD_ACTIONS_ROW)
+                                            onWebViewClick = onEpisodeWebViewClicked,
                                             isDialogOpen = state.dialog != null,
                                             horizontalInset = GRID_PADDING,
                                         )
@@ -1983,9 +2026,22 @@ private fun SharedAnimeBottomActionMenu(
     // AM (CUSTOM_EPISODE_ORDER) -->
     onChangeSeason: () -> Unit,
     // <-- AM (CUSTOM_EPISODE_ORDER)
+    // AM (ENCRYPT_ONE)
+    onClearSelection: () -> Unit,
     fillFraction: Float,
     modifier: Modifier = Modifier,
 ) {
+    // AM (ENCRYPT_ONE)
+    val encryptionOptions = encryptionOptionsOf(selected.fastMap { it.episode.id })
+    // AM (ENCRYPTED_DOWNLOADS): which no other app can open.
+    val downloadManager = LocalContext.current.appGraph.downloadManager
+    val getAnime = LocalContext.current.appGraph.getAnime
+    val single = selected.singleOrNull()?.episode
+    val isEncrypted by produceState(false, single?.id) {
+        value = single != null && withIOContext {
+            getAnime.await(single.animeId)?.let { downloadManager.isEncrypted(it.source, single.url) } == true
+        }
+    }
     AnimeBottomActionMenu(
         visible = selected.isNotEmpty(),
         modifier = modifier.fillMaxWidth(fillFraction),
@@ -2025,7 +2081,7 @@ private fun SharedAnimeBottomActionMenu(
         // AY -->
         onExternalClicked = {
             onEpisodeClicked(selected.fastMap { it.episode }.first(), true)
-        }.takeIf { !alwaysUseExternalPlayer && selected.size == 1 },
+        }.takeIf { !alwaysUseExternalPlayer && selected.size == 1 && !isEncrypted },
         onInternalClicked = {
             onEpisodeClicked(selected.fastMap { it.episode }.first(), true)
         }.takeIf { alwaysUseExternalPlayer && selected.size == 1 },
@@ -2039,6 +2095,12 @@ private fun SharedAnimeBottomActionMenu(
         onChangeSeasonClicked = onChangeSeason.takeIf { selected.isNotEmpty() },
         // AM (QUEUE_EPISODE_SELECTION)
         onAddToQueueClicked = onAddEpisodesToQueue,
+        // AM (ENCRYPT_ONE)
+        encryptionOptions = encryptionOptions,
+        onEncryptionChosen = { isToEncrypt ->
+            downloadManager.encryption.apply(selected.map { it.episode.id }, isToEncrypt)
+            onClearSelection()
+        },
     )
 }
 
@@ -2346,7 +2408,10 @@ private fun LazyGridScope.sharedEpisodeItems(
                         if (item.singleEpisodeSource) {
                             item.thumbnailUrl
                         } else {
-                            item.thumbnailUrl ?: item.episode.previewUrl
+                            item.thumbnailUrl
+                                ?: item.episode.previewUrl?.takeIf { it.isNotBlank() }
+                                // AM (THUMBNAIL_ON_DEMAND)
+                                ?: item.downloadFrameUrl
                         }
                         )
                         .takeIf { !it.isNullOrBlank() && showPreviews },
@@ -2443,6 +2508,8 @@ private fun LazyGridScope.sharedEpisodeItems(
                     // device, so there is no hoster to pick another quality
                     // from and holding the indicator offers nothing.
                     canRedownload = !anime.isLocal(),
+                    // AM (ENCRYPT_ONE)
+                    encryption = fileEncryptionOf(item.episode.id),
                     // AM (MINIMAL_EPISODE_LIST) -->
                     // AM (EPISODE_VIEW_MODE) -->
                     minimalView = anime.showPreviews(),

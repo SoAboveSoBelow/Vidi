@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import eu.kanade.presentation.components.FileEncryption
 import eu.kanade.tachiyomi.data.download.model.Download
 import me.saket.swipe.SwipeableActionsBox
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -110,6 +111,8 @@ fun AnimeEpisodeListItem(
     trashed: Boolean = false,
     // AM (REDOWNLOAD)
     canRedownload: Boolean = true,
+    // AM (ENCRYPT_ONE)
+    encryption: FileEncryption = FileEncryption(),
     // AM (MINIMAL_EPISODE_LIST) -->
     minimalView: Boolean = false,
     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -213,6 +216,8 @@ fun AnimeEpisodeListItem(
                     trashed = trashed,
                     // AM (REDOWNLOAD)
                     canRedownload = canRedownload,
+                    // AM (ENCRYPT_ONE)
+                    encryption = encryption,
                     // AM (MINIMAL_EPISODE_LIST) -->
                     minimalView = minimalView,
                     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -263,6 +268,8 @@ fun AnimeEpisodeListItem(
                                     trashed = trashed,
                                     // AM (REDOWNLOAD)
                                     canRedownload = canRedownload,
+                                    // AM (ENCRYPT_ONE)
+                                    encryption = encryption,
                                 )
                             }
                         }
@@ -289,6 +296,8 @@ fun AnimeEpisodeListItem(
                                     trashed = trashed,
                                     // AM (REDOWNLOAD)
                                     canRedownload = canRedownload,
+                                    // AM (ENCRYPT_ONE)
+                                    encryption = encryption,
                                 )
                             }
                         }
@@ -331,6 +340,8 @@ fun AnimeEpisodeListItem(
                                 trashed = trashed,
                                 // AM (REDOWNLOAD)
                                 canRedownload = canRedownload,
+                                // AM (ENCRYPT_ONE)
+                                encryption = encryption,
                             )
                         }
                     }
@@ -400,6 +411,8 @@ private fun RowScope.SimpleEpisodeListItemImpl(
     trashed: Boolean = false,
     // AM (REDOWNLOAD)
     canRedownload: Boolean = true,
+    // AM (ENCRYPT_ONE)
+    encryption: FileEncryption = FileEncryption(),
     // AM (MINIMAL_EPISODE_LIST) -->
     minimalView: Boolean = false,
     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -441,6 +454,8 @@ private fun RowScope.SimpleEpisodeListItemImpl(
         trashed = trashed,
         // AM (REDOWNLOAD)
         canRedownload = canRedownload,
+        // AM (ENCRYPT_ONE)
+        encryption = encryption,
     )
 }
 // <-- AY
@@ -701,6 +716,8 @@ private fun BookmarkDownloadIcons(
     trashed: Boolean = false,
     // AM (REDOWNLOAD)
     canRedownload: Boolean = true,
+    // AM (ENCRYPT_ONE)
+    encryption: FileEncryption = FileEncryption(),
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (bookmark) {
@@ -728,6 +745,8 @@ private fun BookmarkDownloadIcons(
             trashed = trashed,
             // AM (REDOWNLOAD)
             canRedownload = canRedownload,
+            // AM (ENCRYPT_ONE)
+            encryption = encryption,
         )
     }
 }

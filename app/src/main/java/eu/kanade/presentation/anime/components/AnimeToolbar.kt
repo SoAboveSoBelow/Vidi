@@ -50,6 +50,7 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.AppBarTitle
 import eu.kanade.presentation.components.DownloadDropdownMenu
+import eu.kanade.presentation.components.entryEncryptionAction
 import tachiyomi.domain.anime.model.EpisodeViewMode
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
@@ -85,6 +86,8 @@ fun AnimeToolbar(
     // AM (MERGE_SETTINGS) -->
     onClickMergeSettings: (() -> Unit)?,
     // <-- AM (MERGE_SETTINGS)
+    // AM (ENCRYPT_ONE)
+    animeId: Long,
     // AM (EPISODE_VIEW_MODE) -->
     episodeViewMode: EpisodeViewMode,
     onEpisodeViewModeSelected: (EpisodeViewMode) -> Unit,
@@ -122,6 +125,8 @@ fun AnimeToolbar(
     // Reorder mode keeps the action bar up with nothing selected: it is its
     // own mode, not a function of the selection count.
     val isActionMode = actionModeCounter > 0 || isReordering
+    // AM (ENCRYPT_ONE)
+    val encryptionAction = entryEncryptionAction(animeId)
     // <-- AM (CUSTOM_EPISODE_ORDER)
     // AM (ALWAYS_OPEN_EPISODE_SEARCH) -->
     // The field has no open/closed state any more, so there is nothing for the
@@ -369,6 +374,8 @@ fun AnimeToolbar(
                             ),
                         )
                     }
+                    // AM (ENCRYPT_ONE)
+                    encryptionAction?.let { add(it) }
                     // AM (EPISODE_VIEW_MODE) -->
                     add(
                         AppBar.OverflowAction(

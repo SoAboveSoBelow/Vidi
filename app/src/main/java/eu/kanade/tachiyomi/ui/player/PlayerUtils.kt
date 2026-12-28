@@ -29,16 +29,21 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import logcat.logcat
+import mihon.app.di.appGraph
 import java.io.File
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
 
 internal fun Uri.openContentFd(context: Context): String? {
+    // AM (ENCRYPT_ONE)
+    val address = context.appGraph.downloadManager.currentAddressOf(this)
     return try {
-        context.contentResolver.openFileDescriptor(this, "r")?.use { descriptor ->
+        context.contentResolver.openFileDescriptor(address, "r")?.use { descriptor ->
             val fd = descriptor.detachFd()
             val realPath = try {
-                Utils.findRealPath(fd)
+                // AM (ENCRYPTED_DOWNLOADS): served through the descriptor and
+                // nothing else, whatever path it seems to have.
+                if (address.authority == "${context.packageName}.vault") null else Utils.findRealPath(fd)
             } catch (e: Exception) {
                 ParcelFileDescriptor.adoptFd(fd).close()
                 throw e
@@ -111,6 +116,10 @@ private fun realPathOfFd(fd: Int): String? {
 // <-- AM (EXTERNAL_PREFERS_LIBRARY)
 
 internal fun Uri.resolveUri(context: Context): String? {
+    // AM (ENCRYPT_ONE)
+    val current = context.appGraph.downloadManager.currentAddressOf(this)
+    if (current != this) return current.openContentFd(context)
+
     val filepath = when (scheme) {
         "file" -> path
         "content" -> openContentFd(context)

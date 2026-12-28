@@ -236,6 +236,8 @@ fun SourceOptionsDialog(
     onClickSetCategories: (() -> Unit)?,
     onClickExtensionInfo: (() -> Unit)?,
     // <-- AM (KOMIKKU_BROWSE)
+    // AM (ADULT_NOTIFICATIONS)
+    onClickAdultContent: (() -> Unit)?,
     // AM (BROWSE) -->
     onClickUninstall: (() -> Unit)?,
     // <-- AM (BROWSE)
@@ -260,6 +262,11 @@ fun SourceOptionsDialog(
                     SourceOptionsDialogItem(stringResource(MR.strings.label_extension_info), onClickExtensionInfo)
                 }
                 // <-- AM (KOMIKKU_BROWSE)
+                // AM (ADULT_NOTIFICATIONS) -->
+                if (onClickAdultContent != null) {
+                    SourceOptionsDialogItem(stringResource(AMMR.strings.am_action_adult_content), onClickAdultContent)
+                }
+                // <-- AM (ADULT_NOTIFICATIONS)
                 // AM (BROWSE) -->
                 if (onClickUninstall != null) {
                     SourceOptionsDialogItem(stringResource(MR.strings.ext_uninstall), onClickUninstall)

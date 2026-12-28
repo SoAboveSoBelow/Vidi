@@ -24,12 +24,14 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.animation.doOnEnd
 import androidx.core.net.toUri
@@ -81,6 +84,7 @@ import eu.kanade.presentation.components.rememberAppDialogLayer
 import eu.kanade.presentation.components.DownloadedOnlyBannerBackgroundColor
 import eu.kanade.presentation.components.IncognitoModeBannerBackgroundColor
 import eu.kanade.presentation.components.IndexingBannerBackgroundColor
+import eu.kanade.presentation.more.VaultDialogHost
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.more.settings.screen.data.RestoreBackupScreen
 import eu.kanade.presentation.util.AssistContentScreen
@@ -96,6 +100,7 @@ import eu.kanade.tachiyomi.data.player.service.HttpServerService
 import eu.kanade.tachiyomi.extension.api.ExtensionApi
 import eu.kanade.tachiyomi.ui.anime.AnimeScreen
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
+import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.ui.deeplink.DeepLinkScreen
@@ -137,6 +142,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -287,36 +293,41 @@ class MainActivity : BaseActivity() {
         // fixes. Reuses startPlayerActivity()'s own reuse-or-push decision
         // rather than duplicating it, so tapping the notification behaves
         // exactly like tapping the same episode again from inside the app.
-        if (intent.action == "${BuildConfig.APPLICATION_ID}.REOPEN_PLAYER_HOST_SCREEN") {
-            // AM (EXTERNAL_PLAYBACK_REOPEN_FIX) -->
-            // Was two getLongExtra reads with -1 sentinels. Parsed as a request
-            // now, matching how the Service writes it - which is what lets an
-            // externally-opened video be reopened from its notification at all.
-            when (val request = PlaybackRequest.fromIntent(intent)) {
-                is PlaybackRequest.Library -> lifecycleScope.launch {
-                    startPlayerActivity(
-                        context = this@MainActivity,
-                        animeId = request.animeId,
-                        episodeId = request.episodeId,
-                        extPlayer = false,
-                    )
-                }
-                is PlaybackRequest.External -> {
-                    // Straight to the overlay host: there is no library entry
-                    // to route through startPlayerActivity for, and its
-                    // already-playing check reads currentAnime, which an
-                    // external session does not have. Submitting the request is
-                    // what the external path does everywhere else (see
-                    // ExternalPlayerActivity), and the host's reconciliation
-                    // effect no-ops when this is already what is playing.
-                    PlayerMediaHolder.requestPlayback(request)
-                }
-                null -> Unit
-            }
-            // <-- AM (EXTERNAL_PLAYBACK_REOPEN_FIX)
-        }
+        if (intent.isPlayerReopen()) reopenPlayer(intent)
         // <-- AM (PLAYER_HOST_SCREEN_REOPEN_FIX)
     }
+
+    // AM (A_REOPEN_IS_ONE_THING) -->
+    private fun Intent.isPlayerReopen(): Boolean =
+        action == "${BuildConfig.APPLICATION_ID}.REOPEN_PLAYER_HOST_SCREEN"
+
+    /**
+     * Back to what the notification is for, full size.
+     *
+     * Reached from [onNewIntent] while this activity is alive and from its launch
+     * when it is not - the session belongs to the Service and can outlive it.
+     */
+    private fun reopenPlayer(intent: Intent) {
+        val request = PlaybackRequest.fromIntent(intent) ?: return
+        // Expanded here for every kind of session: the host only does so when it
+        // switches to something else, and this is usually what is already playing.
+        PlayerMediaHolder.current?.isDummyPipActive = false
+        when (request) {
+            is PlaybackRequest.Library -> lifecycleScope.launch {
+                startPlayerActivity(
+                    context = this@MainActivity,
+                    animeId = request.animeId,
+                    episodeId = request.episodeId,
+                    extPlayer = false,
+                )
+            }
+            // AM (EXTERNAL_PLAYBACK_REOPEN_FIX): no library entry to route through
+            // startPlayerActivity for. The host's reconciliation effect no-ops when
+            // this is already what is playing.
+            is PlaybackRequest.External -> PlayerMediaHolder.requestPlayback(request)
+        }
+    }
+    // <-- AM (A_REOPEN_IS_ONE_THING)
     // <-- AM (PLAYER_SCREEN_HOSTING_SPIKE)
 
     // AM (PLAYER_SCREEN_KEY_HANDLING_SPIKE) -->
@@ -1034,15 +1045,9 @@ class MainActivity : BaseActivity() {
                     // PlayerActivity's code - so this needs the same kind
                     // of on-device confirmation before fully trusting it.
                     //
-                    // startBackgroundPlayback()'s actual job (see its own
-                    // doc comment) is only an app-lock exemption toggle -
-                    // the notification/Service already keep playback alive
-                    // unconditionally now (confirmed working since
-                    // PLAYER_HOST_SCREEN_NOTIFICATION_FIX), so nothing
-                    // further is needed there. No app-lock exemption toggle
-                    // here either - SecureActivityDelegate isn't wired into
-                    // this architecture at all yet, separate, not-yet-done
-                    // work, same as everywhere else this session.
+                    // Nothing to tell the app lock: the Service reports
+                    // playback to it, whichever screen the session is in
+                    // (see SecureActivityDelegate, LOCK_FOLLOWS_USE).
                     if (!graph.playerPreferences.backgroundPlayback.get()) {
                         viewModel.pause()
                     }
@@ -1111,6 +1116,18 @@ class MainActivity : BaseActivity() {
             finish()
             return
         }
+
+        // AM (A_REOPEN_IS_ONE_THING) -->
+        // Before the first resume, which is when the app lock looks at whether the
+        // player is up. Not from Recents, which starts the app again with the intent
+        // its task was first opened with.
+        if (isLaunch &&
+            intent.isPlayerReopen() &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+        ) {
+            reopenPlayer(intent)
+        }
+        // <-- AM (A_REOPEN_IS_ONE_THING)
 
         setComposeContent {
             val context = LocalContext.current
@@ -1258,6 +1275,25 @@ class MainActivity : BaseActivity() {
                         AppDialogHost(appDialogLayer)
                         // <-- AM (APP_DIALOG_LAYER)
 
+                        // AM (QUEUE_STAYS_OPEN) -->
+                        // Between the app and the player while only the player may be
+                        // seen, so that nothing of the app shows behind it as it
+                        // shrinks and before the prompt arrives. A cover rather than
+                        // leaving the app out of composition, which would lose its
+                        // place on every lock.
+                        val appLocked by SecureActivityDelegate.isLocked.collectAsState()
+                        val useAuthenticator by graph.securityPreferences.useAuthenticator.collectAsState()
+                        val keepQueueOpen by graph.securityPreferences.keepQueueOpen.collectAsState()
+                        if (appLocked && useAuthenticator && keepQueueOpen) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .pointerInput(Unit) { detectTapGestures { } },
+                            )
+                        }
+                        // <-- AM (QUEUE_STAYS_OPEN)
+
                         // AM (PLAYER_OVERLAY_MIGRATION) -->
                         // Hosted here, outside DefaultNavigatorScreenTransition
                         // entirely - see PlayerHostScreen.kt's own doc comment
@@ -1392,6 +1428,9 @@ class MainActivity : BaseActivity() {
             // AM (APP_DIALOG_LAYER) -->
             }
             // <-- AM (APP_DIALOG_LAYER)
+
+            // AM (ENCRYPTED_DOWNLOADS)
+            VaultDialogHost(graph.vault)
         }
 
         val startTime = System.currentTimeMillis()
@@ -1441,6 +1480,9 @@ class MainActivity : BaseActivity() {
                 componentActivity.addOnNewIntentListener(consumer)
                 awaitClose { componentActivity.removeOnNewIntentListener(consumer) }
             }
+                // AM (A_REOPEN_IS_ONE_THING): onNewIntent's to handle. Here it matched
+                // no action and so opened the start screen's tab under the player.
+                .filterNot { it.isPlayerReopen() }
                 .collectLatest { handleIntentAction(it, navigator) }
         }
     }
@@ -1590,7 +1632,10 @@ class MainActivity : BaseActivity() {
             }
             Intent.ACTION_VIEW -> {
                 // Handling opening of backup files
-                if (intent.data.toString().endsWith(".tachibk")) {
+                if (intent.data.toString().endsWith(".tachibk") ||
+                    // AM (ENCRYPTED_BACKUPS)
+                    intent.data.toString().endsWith(".tachibk.age")
+                ) {
                     navigator.popUntilRoot()
                     navigator.push(RestoreBackupScreen(intent.data.toString()))
                 }
@@ -1682,7 +1727,16 @@ class MainActivity : BaseActivity() {
             // AM (PLAYBACK_QUEUE)
             continuesQueue: Boolean = false,
         ) {
-            if (extPlayer) {
+            // AM (ENCRYPTED_DOWNLOADS): no other app can open one, so Vidi plays it itself.
+            val downloads = context.appGraph.downloadManager
+            val isEncrypted = extPlayer && if (video != null) {
+                downloads.isEncrypted(video)
+            } else {
+                val anime = context.appGraph.getAnime.await(animeId)
+                val episode = context.appGraph.getEpisode.await(episodeId)
+                anime != null && episode != null && downloads.isEncrypted(anime.source, episode.url)
+            }
+            if (extPlayer && !isEncrypted) {
                 val sourceId = sourceId ?: (context.appGraph.getAnime.await(animeId)?.source ?: -1L)
                 val (success, port) = startHttpServerService(context, sourceId)
                 if (!success) {

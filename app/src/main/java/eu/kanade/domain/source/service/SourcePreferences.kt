@@ -56,6 +56,18 @@ class SourcePreferences(
         preferenceStore.getBoolean("browse_hide_viewed_items_$sourceId", false)
     // <-- AM (BROWSE_HIDE_VIEWED)
 
+    // AM (BROWSE_PAGE_COUNTER) -->
+    /**
+     * Whether a source's browse listing shows which page the user is on, at
+     * the end of its listing row, with a tap on it going to a typed page.
+     *
+     * Browse-wide rather than per source like [hideViewedItems]: that toggle
+     * changes what a listing holds, which is a decision about the source,
+     * while this only changes what is drawn over it.
+     */
+    val browsePageCounter: Preference<Boolean> = preferenceStore.getBoolean("browse_page_counter", false)
+    // <-- AM (BROWSE_PAGE_COUNTER)
+
     // AM (A_THE_SKIP_THRESHOLD_IS_THE_USERS) -->
     /**
      * How much of a covered RUN of a listing must already have been viewed

@@ -46,6 +46,8 @@ fun PlayerDialogs(
     // AM (QUEUE_GROUPED_PLAYLIST) -->
     blockOf: (Episode) -> Long?,
     sourceTitleOf: (Episode) -> String?,
+    // AM (QUEUE_STAYS_OPEN)
+    hiddenEpisodeIds: Set<Long>,
     // AM (QUEUE_SOURCE_TOTALS)
     sourceIdOf: (Episode) -> Long?,
     blockSeasons: Map<Long, PlaylistSeasons>,
@@ -139,6 +141,8 @@ fun PlayerDialogs(
                 // AM (QUEUE_GROUPED_PLAYLIST) -->
                 blockOf = blockOf,
                 sourceTitleOf = sourceTitleOf,
+                // AM (QUEUE_STAYS_OPEN)
+                hiddenEpisodeIds = hiddenEpisodeIds,
                 // AM (QUEUE_SOURCE_TOTALS)
                 sourceIdOf = sourceIdOf,
                 blockSeasons = blockSeasons,

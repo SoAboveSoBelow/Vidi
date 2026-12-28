@@ -43,15 +43,9 @@ class TimelineTail(
     private val positionSeconds: () -> Double?,
     private val scope: CoroutineScope,
     private val client: OkHttpClient,
-    /**
-     * Which par of the loaded EDL this replaces the tail of.
-     *
-     * The player pins its audio to a par of its own and switches the video par;
-     * a card has one par carrying both - see RenditionTimeline.onePartEdl. The
-     * mechanism is the same either way, which is why this is a number rather
-     * than two classes.
-     */
-    private val parIndex: Int = RenditionTimeline.VIDEO_PAR,
+    // AM (SCROLLER_PINNED_AUDIO): no par to choose any more. Both surfaces load
+    // RenditionTimeline.edlUrl, with the audio pinned to a par of its own, so
+    // the tail replaced is always the video par's.
 ) {
 
     /**
@@ -260,6 +254,16 @@ class TimelineTail(
             // What mpv is about to be told, so the thing holding the buffer
             // knows which rendition covers which seconds. The tail goes with
             // the parts it replaces.
+            // AM (SWITCH_STOPS_OUTGOING_FETCH): the outgoing rendition's
+            // ahead-fetch was asked for the whole depth past the reader, and
+            // nothing told it the rendition now stops at [placed]: it kept
+            // streaming that rendition for seconds that will never play - at 4K,
+            // the bandwidth the incoming rendition needed. Stopped here; the next
+            // hold asks it again only up to the boundary, and what is already
+            // held is kept.
+            parts.lastOrNull()?.second
+                ?.takeIf { it != url }
+                ?.let { MediaProxyServer.cancelFetchAhead(it) }
             parts = parts.filter { it.first < placed } + (placed to url)
 
             // The bytes the incoming rendition is about to be read from, pulled
@@ -282,7 +286,7 @@ class TimelineTail(
             command(
                 listOf(
                     "timeline-replace-tail",
-                    parIndex.toString(),
+                    RenditionTimeline.VIDEO_PAR.toString(),
                     placed.toString(),
                     url,
                     duration.toString(),

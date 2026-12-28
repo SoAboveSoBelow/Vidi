@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
@@ -250,13 +251,15 @@ class GetEpisodeOrder(
                     return@flatMapLatest flowOf(ResolvedEpisodeOrder.EMPTY.copy(isPreordered = true))
                 }
                 // AM (MERGED_SOURCES) -->
-                // Keep what the flows deliver: the union is built from these
-                // below rather than read back out of the database.
-                val childEpisodes = combine(
-                    childOrdering.map {
-                        episodeRepository.getEpisodeByAnimeIdAsFlow(it.animeId, applyScanlatorFilter)
-                    },
-                ) { lists -> lists.flatMap { it }.groupBy { episode -> episode.animeId } }
+                // Keep what the flow delivers: the union is built from it below
+                // rather than read back out of the database. One subscription
+                // on the merge's own union query - this was one per child,
+                // combined, so a large merge ran a query per source before its
+                // first emission and again for every source on any write to
+                // the episodes table.
+                val childEpisodes = episodeRepository
+                    .getEpisodesByMergeParentIdAsFlow(host.id, applyScanlatorFilter)
+                    .map { episodes -> episodes.groupBy { episode -> episode.animeId } }
                 // <-- AM (MERGED_SOURCES)
                 val settingsFlow = mergeSettingsRepository.getAsFlow(host.id)
                 // AM (EPISODE_NAMES) -->

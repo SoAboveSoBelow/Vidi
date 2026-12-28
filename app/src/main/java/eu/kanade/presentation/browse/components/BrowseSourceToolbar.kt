@@ -37,6 +37,9 @@ fun BrowseSourceToolbar(
     // AM (BROWSE_HIDE_VIEWED)
     hideViewed: Boolean,
     onHideViewedChange: (Boolean) -> Unit,
+    // AM (BROWSE_PAGE_COUNTER)
+    showPageCounter: Boolean,
+    onShowPageCounterChange: (Boolean) -> Unit,
     navigateUp: () -> Unit,
     onWebViewClick: () -> Unit,
     onHelpClick: () -> Unit,
@@ -82,6 +85,15 @@ fun BrowseSourceToolbar(
                             title = stringResource(AMMR.strings.action_hide_viewed),
                             onClick = { onHideViewedChange(!hideViewed) },
                             isChecked = hideViewed,
+                        ),
+                    )
+                    // AM (BROWSE_PAGE_COUNTER): beside hide viewed, the other
+                    // entry here that carries a state to read.
+                    add(
+                        AppBar.OverflowAction(
+                            title = stringResource(AMMR.strings.action_page_counter),
+                            onClick = { onShowPageCounterChange(!showPageCounter) },
+                            isChecked = showPageCounter,
                         ),
                     )
                     if (isLocalSource) {

@@ -13,12 +13,16 @@ import okhttp3.logging.HttpLoggingInterceptor
 import java.io.File
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import okio.Path.Companion.toOkioPath
+import tachiyomi.core.common.cache.CacheFiles
 
 @Inject
 @SingleIn(AppScope::class)
 class NetworkHelper(
     private val context: Context,
     private val preferences: NetworkPreferences,
+    // AM (ENCRYPTED_CACHE)
+    cacheFiles: CacheFiles,
 ) {
 
     val cookieJar = AndroidCookieJar()
@@ -29,12 +33,7 @@ class NetworkHelper(
             .connectTimeout(30.seconds)
             .readTimeout(30.seconds)
             .callTimeout(2.minutes)
-            .cache(
-                Cache(
-                    directory = File(context.cacheDir, "network_cache"),
-                    maxSize = 5L * 1024 * 1024, // 5 MiB
-                ),
-            )
+            .cache(cacheIn(context, cacheFiles))
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
 
@@ -79,4 +78,19 @@ class NetworkHelper(
     val cloudflareClient: OkHttpClient = client
 
     fun defaultUserAgentProvider() = preferences.defaultUserAgent.get().trim()
+
+    // AM (DUMMY_PASSWORD) -->
+    private companion object {
+        private var cache: Cache? = null
+
+        /** One for as long as Vidi runs: another in the same folder would not know of it. */
+        @Synchronized
+        private fun cacheIn(context: Context, cacheFiles: CacheFiles): Cache = cache ?: Cache(
+            // AM (ENCRYPTED_CACHE)
+            fileSystem = cacheFiles.disposableFileSystem,
+            directory = File(context.cacheDir, "network_cache").toOkioPath(),
+            maxSize = 5L * 1024 * 1024, // 5 MiB
+        ).also { cache = it }
+    }
+    // <-- AM (DUMMY_PASSWORD)
 }

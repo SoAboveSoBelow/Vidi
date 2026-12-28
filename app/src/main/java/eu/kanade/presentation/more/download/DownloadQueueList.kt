@@ -37,6 +37,7 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 
@@ -67,6 +68,9 @@ fun DownloadQueueList(
     onMoveSeriesToBottom: (QueuedDownloadRow) -> Unit,
     onCancel: (QueuedDownloadRow) -> Unit,
     onCancelSeries: (QueuedDownloadRow) -> Unit,
+    // AM (PLANNED_DOWNLOADS)
+    onHold: (QueuedDownloadRow) -> Unit,
+    onHoldSeries: (QueuedDownloadRow) -> Unit,
     onOpenEntry: (QueuedDownloadRow) -> Unit,
     // AM (QUEUE_ROW_ACTIONS)
     onRetry: (QueuedDownloadRow) -> Unit,
@@ -149,6 +153,9 @@ fun DownloadQueueList(
                         onMoveSeriesToBottom = { onMoveSeriesToBottom(item.row) },
                         onCancel = { onCancel(item.row) },
                         onCancelSeries = { onCancelSeries(item.row) },
+                        // AM (PLANNED_DOWNLOADS)
+                        onHold = { onHold(item.row) },
+                        onHoldSeries = { onHoldSeries(item.row) },
                         onOpenEntry = { onOpenEntry(item.row) },
                         // AM (QUEUE_ROW_ACTIONS)
                         onRetry = { onRetry(item.row) },
@@ -172,6 +179,9 @@ private fun QueueRow(
     onMoveSeriesToBottom: () -> Unit,
     onCancel: () -> Unit,
     onCancelSeries: () -> Unit,
+    // AM (PLANNED_DOWNLOADS)
+    onHold: () -> Unit,
+    onHoldSeries: () -> Unit,
     onOpenEntry: () -> Unit,
     // AM (QUEUE_ROW_ACTIONS)
     onRetry: () -> Unit,
@@ -223,6 +233,8 @@ private fun QueueRow(
                 onDownloadClick = { action ->
                     when (action) {
                         EpisodeDownloadAction.CANCEL -> onCancel()
+                        // AM (PLANNED_DOWNLOADS)
+                        EpisodeDownloadAction.HOLD -> onHold()
                         EpisodeDownloadAction.START -> onRetry()
                         EpisodeDownloadAction.START_NOW -> onStartNow()
                         else -> Unit
@@ -247,6 +259,10 @@ private fun QueueRow(
             )
             QueueMenuItem(MR.strings.action_cancel, { menuExpanded = false }, onCancel)
             QueueMenuItem(MR.strings.cancel_all_for_series, { menuExpanded = false }, onCancelSeries)
+            // AM (PLANNED_DOWNLOADS): cancel forgets; these park the episode on
+            // the hold list instead.
+            QueueMenuItem(AMMR.strings.action_move_to_hold, { menuExpanded = false }, onHold)
+            QueueMenuItem(AMMR.strings.action_move_all_for_series_to_hold, { menuExpanded = false }, onHoldSeries)
         }
     }
 }

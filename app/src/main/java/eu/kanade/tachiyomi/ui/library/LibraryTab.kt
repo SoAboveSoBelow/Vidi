@@ -108,6 +108,8 @@ data object LibraryTab : Tab {
         val state by viewModel.state.collectAsStateWithLifecycle()
         // AM (MERGED_SOURCES) -->
         val canMergeSelection by viewModel.canMergeSelection.collectAsStateWithLifecycle()
+        // AM (ENCRYPT_ONE)
+        val encryptionOptions by viewModel.encryptionOptions.collectAsStateWithLifecycle()
         // <-- AM (MERGED_SOURCES)
 
         val snackbarHostState = remember { SnackbarHostState() }
@@ -206,6 +208,9 @@ data object LibraryTab : Tab {
                     // AM (MERGED_SOURCES) -->
                     onMergeClicked = viewModel::mergeSelectionFromLibrary.takeIf { canMergeSelection },
                     // <-- AM (MERGED_SOURCES)
+                    // AM (ENCRYPT_ONE)
+                    encryptionOptions = encryptionOptions,
+                    onEncryptionChosen = viewModel::changeEncryptionOfSelection,
                 )
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },

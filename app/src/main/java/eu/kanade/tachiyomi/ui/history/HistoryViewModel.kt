@@ -207,10 +207,9 @@ class HistoryViewModel(
                 //
                 // The filter itself cannot move into the query: whether an
                 // episode is downloaded is a question about the filesystem,
-                // which only the download cache can answer. So historyCount
-                // still cannot account for it and a page can come back shorter
-                // than its page size - harmless with placeholders off, which
-                // they are.
+                // which only the download cache can answer. So a page can come
+                // out shorter than its page size, but only here: the paging
+                // source has seen by then whether it was the last.
                 //
                 // Before the ui models are built, so a day that filters down
                 // to nothing takes its date header with it rather than leaving

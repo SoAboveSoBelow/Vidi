@@ -27,6 +27,7 @@ import eu.kanade.presentation.anime.components.AnimeBottomActionMenu
 import eu.kanade.presentation.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.components.encryptionOptionsOf
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.ui.updates.UpdatesItem
 import eu.kanade.tachiyomi.ui.updates.UpdatesViewModel
@@ -172,9 +173,16 @@ fun UpdatesBottomBar(
     onMultiMarkAsSeenClicked: (List<UpdatesItem>, seen: Boolean) -> Unit,
     onMultiDeleteClicked: (List<UpdatesItem>) -> Unit,
     onOpenEpisode: (UpdatesItem, altPlayer: Boolean) -> Unit,
+    // AM (ENCRYPT_ONE)
+    onClearSelection: () -> Unit,
 ) {
+    // AM (ENCRYPT_ONE)
+    val encryptionOptions = encryptionOptionsOf(selected.map { it.update.episodeId })
     val context = LocalContext.current
     val playerPreferences: PlayerPreferences = remember { context.appGraph.playerPreferences }
+    // AM (ENCRYPTED_DOWNLOADS)
+    val isEncrypted = selected.singleOrNull()?.update
+        ?.let { context.appGraph.downloadManager.isEncrypted(it.sourceId, it.episodeUrl) } == true
     AnimeBottomActionMenu(
         visible = selected.isNotEmpty(),
         modifier = Modifier.fillMaxWidth(),
@@ -208,10 +216,19 @@ fun UpdatesBottomBar(
         }.takeIf { selected.fastAny { it.downloadStateProvider() == Download.State.DOWNLOADED } },
         onExternalClicked = {
             onOpenEpisode(selected[0], true)
-        }.takeIf { !playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 },
+        }.takeIf {
+            // AM (ENCRYPTED_DOWNLOADS): no other app can open one.
+            !playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 && !isEncrypted
+        },
         onInternalClicked = {
             onOpenEpisode(selected[0], true)
         }.takeIf { playerPreferences.alwaysUseExternalPlayer.get() && selected.size == 1 },
+        // AM (ENCRYPT_ONE)
+        encryptionOptions = encryptionOptions,
+        onEncryptionChosen = { isToEncrypt ->
+            context.appGraph.downloadManager.encryption.apply(selected.map { it.update.episodeId }, isToEncrypt)
+            onClearSelection()
+        },
     )
 }
 

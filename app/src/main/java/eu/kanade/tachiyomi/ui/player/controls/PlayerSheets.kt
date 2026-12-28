@@ -27,6 +27,8 @@ import animiru.domain.player.model.Decoder
 import dev.vivvvek.seeker.Segment
 import eu.kanade.tachiyomi.ui.player.Panels
 import eu.kanade.tachiyomi.ui.player.Sheets
+// AM (MANUAL_QUALITY_PINS)
+import eu.kanade.tachiyomi.ui.player.components.AdaptiveChoice
 import eu.kanade.tachiyomi.ui.player.components.ChaptersSheet
 import eu.kanade.tachiyomi.ui.player.components.HosterState
 import eu.kanade.tachiyomi.ui.player.components.QualitySheet
@@ -63,6 +65,8 @@ fun PlayerSheets(
     onClickHoster: (Int) -> Unit,
     onClickVideo: (Int, Int) -> Unit,
     displayHosters: Pair<Boolean, Boolean>,
+    // AM (MANUAL_QUALITY_PINS)
+    adaptiveQuality: AdaptiveChoice?,
 
     // AM (ASPECT_OVERRIDE_PICKER) -->
     // aspect sheet
@@ -161,6 +165,8 @@ fun PlayerSheets(
                 displayHosters = displayHosters,
                 onDismissRequest = onDismissRequest,
                 dismissSheet = dismissSheet,
+                // AM (MANUAL_QUALITY_PINS)
+                adaptive = adaptiveQuality,
             )
         }
 

@@ -297,6 +297,11 @@ class UpdatesViewModel(
                     val episodeId = items.singleOrNull()?.update?.episodeId ?: return@launch
                     cancelDownload(episodeId)
                 }
+                // AM (PLANNED_DOWNLOADS)
+                EpisodeDownloadAction.HOLD -> {
+                    val episodeId = items.singleOrNull()?.update?.episodeId ?: return@launch
+                    holdDownload(episodeId)
+                }
                 EpisodeDownloadAction.DELETE -> {
                     deleteEpisodes(items)
                 }
@@ -358,6 +363,13 @@ class UpdatesViewModel(
     private fun cancelDownload(episodeId: Long) {
         val activeDownload = downloadManager.getQueuedDownloadOrNull(episodeId) ?: return
         downloadManager.cancelQueuedDownloads(listOf(activeDownload))
+        updateDownloadState(activeDownload.apply { status = Download.State.NOT_DOWNLOADED })
+    }
+
+    // AM (PLANNED_DOWNLOADS)
+    private fun holdDownload(episodeId: Long) {
+        val activeDownload = downloadManager.getQueuedDownloadOrNull(episodeId) ?: return
+        downloadManager.holdQueuedDownloads(listOf(activeDownload))
         updateDownloadState(activeDownload.apply { status = Download.State.NOT_DOWNLOADED })
     }
 

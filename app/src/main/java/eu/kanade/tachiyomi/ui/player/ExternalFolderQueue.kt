@@ -3,7 +3,9 @@ package eu.kanade.tachiyomi.ui.player
 import android.content.Context
 import android.net.Uri
 import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import logcat.LogPriority
+import mihon.app.di.appGraph
 import tachiyomi.core.common.storage.extension
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.source.local.io.Format
@@ -99,7 +101,13 @@ class ExternalFolderQueue private constructor(
                     ?: -1
 
                 val uris = playable.mapIndexed { index, file ->
-                    if (index == selfIndex) openedUri else file.uri.toString()
+                    when {
+                        index == selfIndex -> openedUri
+                        // AM (OPEN_ENCRYPTED_FILE)
+                        VaultFiles.isEncrypted(file) ->
+                            context.appGraph.vaultFiles.addressOf(file, VaultFiles.Part.Whole).toString()
+                        else -> file.uri.toString()
+                    }
                 }
 
                 // The opened file not being in the granted folder is a real

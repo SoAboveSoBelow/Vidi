@@ -98,6 +98,9 @@ fun BottomPlayerControls(
     // AM (SCROLLER_MUTE)
     onAction: (ControlAction) -> Unit,
     modifier: Modifier = Modifier,
+    // AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT): each toggle row's state, the same
+    // map the top bar's switches read - see TopRightPlayerControls.
+    customToggleStates: Map<Long, Boolean> = emptyMap(),
     // AM (CONTROL_BINDINGS): editor mode, as in the other rows.
     onSlotEdit: ((Int) -> Unit)? = null,
     // AM (CONTROL_BINDINGS): hold-and-drag reorder; -1 or 1 per step.
@@ -206,6 +209,8 @@ fun BottomPlayerControls(
             onAspectClick = onAspectClick,
             // AM (SCROLLER_MUTE)
             onAction = onAction,
+            // AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT)
+            customToggleStates = customToggleStates,
         )
         val rightSlots = ButtonGroup(
             buttons = rightButtons,
@@ -233,6 +238,8 @@ fun BottomPlayerControls(
             onAspectClick = onAspectClick,
             // AM (SCROLLER_MUTE)
             onAction = onAction,
+            // AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT)
+            customToggleStates = customToggleStates,
         )
         val leftSlotIds = leftSlots.mapTo(mutableSetOf()) { it.id }
         ReorderableControlRow(
@@ -338,6 +345,8 @@ private fun ButtonGroup(
     // outside the when below was a button that existed and did nothing, which
     // is what a newly added action is by definition.
     onAction: (ControlAction) -> Unit,
+    // AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT)
+    customToggleStates: Map<Long, Boolean>,
 ): List<ReorderableControlSlot> {
     val slots = buildList {
         fun freeSlot(index: Int): ReorderableControlSlot = ReorderableControlSlot(
@@ -432,24 +441,21 @@ private fun ButtonGroup(
                                 )
                             }
                             // <-- AM (CHAPTER_SLOT_FILLS_THE_GAP)
-                            else -> controlActionIcon(button)?.let { icon ->
-                                ControlsButton(icon = icon, onClick = {})
-                            }
+                            // AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT): every other row.
+                            // This drew the icon with onClick = {}, and a resolved
+                            // layout holds nothing BUT rows - every seeded native
+                            // arrives here as its custom button, never as the
+                            // action itself - so the branch below that does act was
+                            // unreachable for them, and rotation, mute, aspect and
+                            // the rest drew and did nothing. The same button as
+                            // that branch now, not a second drawing of it.
+                            else -> BoundSlotButton(entry, currentOrientation, customToggleStates, onAction)
                         }
                         // AM (SCROLLER_MUTE)
-                        // AM (ROTATION_IS_THREE_STATES): a seeded native resolves to
-                        // its row, so this is the branch the row's buttons draw in -
-                        // the hand-written cases above only see an unresolved layout.
-                        // The icon asks the same resolver the player does, and the
-                        // slot honours the long press its row defines rather than
-                        // dropping it on the floor.
-                        else -> slotIcon(button, currentOrientation)?.let { icon ->
-                            ControlsButton(
-                                icon = icon,
-                                onClick = { onAction(button) },
-                                onLongClick = { entry.longPress?.let(onAction) },
-                            )
-                        }
+                        // AM (ROTATION_IS_THREE_STATES): an action that is not a
+                        // row - a layout read before its rows resolve, or one
+                        // stored before they existed.
+                        else -> BoundSlotButton(entry, currentOrientation, customToggleStates, onAction)
                     }
                 },
             )
@@ -458,6 +464,32 @@ private fun ButtonGroup(
     }
     return slots
 }
+
+// AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT) -->
+/**
+ * A slot that is an ordinary button: its icon, its tap, and the long press its
+ * row defines.
+ *
+ * The icon asks the same resolver the player does, with the slot's own toggle
+ * state where the host has one - see [slotIcon].
+ */
+@Composable
+private fun BoundSlotButton(
+    entry: ControlBinding,
+    currentOrientation: Int?,
+    customToggleStates: Map<Long, Boolean>,
+    onAction: (ControlAction) -> Unit,
+) {
+    val button = entry.tap
+    val toggled = (button as? ControlAction.CustomButton)?.let { customToggleStates[it.id] }
+    val icon = slotIcon(button, currentOrientation, toggled) ?: return
+    ControlsButton(
+        icon = icon,
+        onClick = { onAction(button) },
+        onLongClick = { entry.longPress?.let(onAction) },
+    )
+}
+// <-- AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT)
 
 @Composable
 private fun ChapterSlot(

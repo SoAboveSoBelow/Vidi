@@ -21,6 +21,9 @@ data class KitsuAnimeWithLibraryEntry(
     val slug: String,
     val averageRating: Double?,
     val myLibraryEntry: KitsuLibraryEntryData?,
+    // AM (ADULT_NOTIFICATIONS)
+    val ageRating: String? = null,
+    val sfw: Boolean? = null,
 ) {
     fun toTrackSearch(trackId: Long): TrackSearch? {
         if (myLibraryEntry == null) return null
@@ -54,6 +57,8 @@ data class KitsuAnimeWithLibraryEntry(
             score = myLibraryEntry.rating?.toDouble() ?: 0.0
             last_episode_seen = myLibraryEntry.progress.toDouble()
             private = myLibraryEntry.private
+            // AM (ADULT_NOTIFICATIONS)
+            adult = kitsuIsAdult(ageRating, sfw)
         }
     }
 }

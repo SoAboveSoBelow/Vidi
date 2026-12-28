@@ -345,6 +345,8 @@ fun RecentsScaffold(
                     onMultiFillermarkClicked = updatesViewModel::fillermarkUpdates,
                     onMultiMarkAsSeenClicked = updatesViewModel::markUpdatesSeen,
                     onMultiDeleteClicked = updatesViewModel::showConfirmDeleteEpisodes,
+                    // AM (ENCRYPT_ONE)
+                    onClearSelection = { updatesViewModel.toggleAllSelection(false) },
                     onOpenEpisode = { updateItem, altPlayer ->
                         scope.launchIO {
                             openEpisode(context, updateItem, altPlayer)

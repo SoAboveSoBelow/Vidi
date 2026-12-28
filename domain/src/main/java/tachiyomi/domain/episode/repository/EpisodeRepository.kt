@@ -22,6 +22,16 @@ interface EpisodeRepository {
         mergeParentId: Long,
         applyScanlatorFilter: Boolean = false,
     ): List<Episode>
+
+    /**
+     * [getEpisodesByMergeParentId] as a flow: one subscription for the whole
+     * merge rather than one per source. It also re-emits when membership
+     * changes, since the query reads merge_children.
+     */
+    suspend fun getEpisodesByMergeParentIdAsFlow(
+        mergeParentId: Long,
+        applyScanlatorFilter: Boolean = false,
+    ): Flow<List<Episode>>
     // <-- AM (MERGED_SOURCES)
 
     suspend fun getScanlatorsByAnimeId(animeId: Long): List<String>

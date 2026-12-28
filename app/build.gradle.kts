@@ -43,8 +43,8 @@ android {
     defaultConfig {
         applicationId = "xyz.Quickdev.Vidi.mi"
 
-        versionCode = 160
-        versionName = "0.22.0"
+        versionCode = 161
+        versionName = "0.23.0"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getLatestCommitCount()}\"")
         buildConfigField("String", "COMMIT_SHA", "\"${getLatestCommitSha()}\"")
@@ -301,7 +301,8 @@ dependencies {
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
 
-    implementation(libs.androidx.sqlite.bundled)
+    // AM (ENCRYPTED_DATABASE): in place of androidx.sqlite's bundled one.
+    implementation(projects.core.sqlite)
 
     implementation(libs.kotlin.reflect)
 

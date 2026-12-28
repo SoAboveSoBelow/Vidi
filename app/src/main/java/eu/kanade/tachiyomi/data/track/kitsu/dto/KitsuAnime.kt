@@ -17,6 +17,9 @@ data class KitsuAnime(
     val endDate: String?,
     val slug: String,
     val averageRating: Double?,
+    // AM (ADULT_NOTIFICATIONS)
+    val ageRating: String? = null,
+    val sfw: Boolean? = null,
 ) {
     fun toTrackSearch(trackId: Long): TrackSearch {
         return TrackSearch.create(trackId).apply {
@@ -41,9 +44,22 @@ data class KitsuAnime(
             authors = productions.nodes
                 .filter { it.role.contains("STUDIO") }
                 .map { it.company.name }
+            // AM (ADULT_NOTIFICATIONS)
+            adult = kitsuIsAdult(ageRating, sfw)
         }
     }
 }
+
+// AM (ADULT_NOTIFICATIONS) -->
+/**
+ * Kitsu's verdict on whether a title is 18+: an R18 age rating, or the title
+ * flagged not safe for work. Null when the response carried neither field.
+ */
+fun kitsuIsAdult(ageRating: String?, sfw: Boolean?): Boolean? {
+    if (ageRating == null && sfw == null) return null
+    return ageRating == "R18" || sfw == false
+}
+// <-- AM (ADULT_NOTIFICATIONS)
 
 @Serializable
 data class KitsuAnimeTitles(

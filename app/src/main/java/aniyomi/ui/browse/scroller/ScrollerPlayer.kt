@@ -129,7 +129,14 @@ class ScrollerPlayer(
      * BROWSE_SCROLLER_RETENTION), which lasts exactly as long as a card is
      * worth keeping.
      */
-    fun loadPaused(key: Long, url: String, audioUrl: String?, httpHeaderFields: String?) {
+    fun loadPaused(
+        key: Long,
+        url: String,
+        audioUrl: String?,
+        httpHeaderFields: String?,
+        // AM (SCROLLER_PINNED_AUDIO): see ClipPlayback.loadPaused.
+        pinnedAudioTimeline: Boolean = false,
+    ) {
         if (loadedKey == key) return
         rememberPosition()
         loadedKey = key
@@ -138,8 +145,12 @@ class ScrollerPlayer(
             url = url,
             audioUrl = audioUrl,
             httpHeaderFields = httpHeaderFields,
+            pinnedAudioTimeline = pinnedAudioTimeline,
         )
     }
+
+    // AM (SCROLLER_ONE_DEPTH_HOLDER): see ClipPlayback.setProxyHoldsDepth.
+    fun setProxyHoldsDepth(holds: Boolean) = clip.setProxyHoldsDepth(holds)
 
     // AM (SCROLLER_QUALITY) -->
     /**

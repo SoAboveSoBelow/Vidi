@@ -1,0 +1,12 @@
+-- AM (ADULT_NOTIFICATIONS) -->
+import kotlin.Boolean;
+
+ALTER TABLE anime_sync ADD COLUMN adult INTEGER AS Boolean;
+
+CREATE TABLE anime_adult_override(
+    anime_id INTEGER NOT NULL PRIMARY KEY,
+    adult INTEGER AS Boolean NOT NULL,
+    FOREIGN KEY(anime_id) REFERENCES animes(_id)
+    ON DELETE CASCADE
+);
+-- <-- AM (ADULT_NOTIFICATIONS)

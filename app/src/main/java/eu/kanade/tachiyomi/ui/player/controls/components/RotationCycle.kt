@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.player.controls.components
 
 import android.content.pm.ActivityInfo
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ScreenLockLandscape
 import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.ScreenRotation
@@ -55,10 +56,20 @@ object RotationCycle {
  * control whose icon is a function of state rather than of the action alone, and a
  * seeded row reaches here as a custom button, so the state has to be resolved
  * through [ControlAction.identity] and not by matching the action directly.
+ *
+ * AM (A_A_SEEDED_BOTTOM_BUTTONS_ACT): mute is the other one. [toggled] is its
+ * row's toggle state where the host reports one - the session's Lua from mpv's
+ * own mute, a feed card from the feed's - and the icon says what the sound is:
+ * off while muted, on while not. Null where nothing has reported yet, which
+ * draws the action's own icon as it always has.
  */
-fun slotIcon(action: ControlAction, currentOrientation: Int?): ImageVector? =
-    if (ControlAction.identity(action) == ControlAction.CycleRotation) {
-        RotationCycle.icon(currentOrientation)
-    } else {
-        controlActionIcon(action)
+fun slotIcon(action: ControlAction, currentOrientation: Int?, toggled: Boolean? = null): ImageVector? =
+    when (ControlAction.identity(action)) {
+        ControlAction.CycleRotation -> RotationCycle.icon(currentOrientation)
+        ControlAction.Mute -> if (toggled == false) {
+            Icons.AutoMirrored.Filled.VolumeUp
+        } else {
+            controlActionIcon(action)
+        }
+        else -> controlActionIcon(action)
     }

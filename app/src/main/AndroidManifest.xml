@@ -119,6 +119,8 @@
                 <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.tachibk" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.tachibk" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.tachibk" />
+                <!-- AM (OPEN_ENCRYPTED_FILE): an encrypted one comes by way of
+                     ExternalPlayerActivity, which takes everything with its ending. -->
             </intent-filter>
 
             <!--suppress AndroidDomInspection -->
@@ -234,6 +236,48 @@
             android:label="@string/app_name"
             android:noHistory="true"
             android:theme="@android:style/Theme.NoDisplay">
+
+            <!-- AM (OPEN_ENCRYPTED_FILE):
+                 Encrypted files, by the end of their name, as there is no type for them
+                 that every app agrees on. With any type and with none: a filter that
+                 says nothing of types refuses an intent that has one, and the other
+                 way around. Not by the type for "some file": Vidi would be offered for
+                 every file the phone knows nothing about. For the patterns see
+                 MainActivity's backup files. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.age" />
+                <data android:pathPattern=".*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.age" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.age" />
+                <data android:pathPattern=".*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.age" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.age" />
+            </intent-filter>
 
             <!-- "Open with" from a file manager or gallery. The three data
                  blocks are deliberately separate rather than one merged block:
@@ -506,6 +550,7 @@
 
         <activity
             android:name=".ui.security.UnlockActivity"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden|keyboard|uiMode"
             android:exported="false"
             android:theme="@style/Theme.Tachiyomi" />
 
@@ -620,6 +665,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/provider_paths" />
         </provider>
+
+        <!-- AM (ENCRYPTED_DOWNLOADS) -->
+        <provider
+            android:name=".data.vault.VaultProvider"
+            android:authorities="${applicationId}.vault"
+            android:exported="false" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

@@ -40,6 +40,7 @@ import eu.kanade.presentation.anime.components.AnimeCover
 import eu.kanade.presentation.anime.components.DotSeparatorText
 import eu.kanade.presentation.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.anime.components.EpisodeDownloadIndicator
+import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.util.relativeTimeSpanString
 import eu.kanade.tachiyomi.data.download.model.Download
@@ -298,6 +299,8 @@ private fun UpdatesUiItem(
             // AM (REDOWNLOAD): nothing to pick for a local entry - see
             // EpisodeDownloadIndicator.
             canRedownload = updatesItem.update.sourceId != LocalSource.ID,
+            // AM (ENCRYPT_ONE)
+            encryption = fileEncryptionOf(update.episodeId),
         )
     }
 }

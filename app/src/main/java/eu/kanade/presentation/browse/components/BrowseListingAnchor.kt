@@ -152,3 +152,30 @@ private const val ANCHOR_TRAIL_LENGTH = 20
  */
 private const val ANCHOR_SETTLE_MS = 150L
 // <-- AM (A_THE_FEED_KEEPS_ITS_PLACE)
+
+// AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED) -->
+/**
+ * Reports whether the listing is scrolled as far as it goes, which is the end
+ * of what is loaded.
+ *
+ * That is where a refused append reaches the user. Paging asks for the next
+ * page well before the end - the prefetch distance, and with hide-viewed a
+ * chain of them - so a refusal usually lands while there is still a screenful
+ * or more to scroll through, and the user only meets it if they get to the
+ * bottom before the window has passed. Every layout answers this from its own
+ * lazy state, so this takes the answer rather than a state of either kind.
+ */
+@Composable
+internal fun ListingEndEffect(
+    canScrollForward: () -> Boolean,
+    onEndReachedChange: (Boolean) -> Unit,
+) {
+    val currentCanScrollForward by rememberUpdatedState(canScrollForward)
+    val currentOnEndReachedChange by rememberUpdatedState(onEndReachedChange)
+    LaunchedEffect(Unit) {
+        snapshotFlow { !currentCanScrollForward() }
+            .distinctUntilChanged()
+            .collect { currentOnEndReachedChange(it) }
+    }
+}
+// <-- AM (A_A_BUDGET_NOTICE_IS_FOR_WHAT_IS_WATCHED)

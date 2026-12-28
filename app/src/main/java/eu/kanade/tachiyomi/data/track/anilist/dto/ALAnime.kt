@@ -22,6 +22,8 @@ data class ALAnime(
     // AY -->
     val studios: ALStudios,
     // <-- AY
+    // AM (ADULT_NOTIFICATIONS)
+    val isAdult: Boolean? = null,
 ) {
     fun toTrack() = TrackSearch.create(TrackerManager.ANILIST).apply {
         remote_id = remoteId
@@ -48,6 +50,8 @@ data class ALAnime(
             .take(3)
             .map { it.node.name }
         // <-- AY
+        // AM (ADULT_NOTIFICATIONS)
+        adult = isAdult
     }
 }
 
@@ -72,6 +76,8 @@ data class ALUserAnime(
         library_id = libraryId
         total_episodes = anime.totalEpisodes
         private = this@ALUserAnime.private
+        // AM (ADULT_NOTIFICATIONS)
+        adult = anime.isAdult
     }
 
     private fun toTrackStatus() = when (listStatus) {

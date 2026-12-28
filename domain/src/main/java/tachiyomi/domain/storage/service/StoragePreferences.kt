@@ -41,4 +41,16 @@ class StoragePreferences(
     // AM (FILE_SIZE) -->
     val showEpisodeFileSize: Preference<Boolean> = preferenceStore.getBoolean("pref_show_downloaded_episode_size", true)
     // <-- AM (FILE_SIZE)
+
+    // AM (THUMBNAIL_ON_DEMAND) -->
+    /**
+     * Disk allowance, in bytes, for thumbnails read out of local and downloaded
+     * videos. Past it the ones used longest ago go, and are read again when drawn.
+     * Zero keeps none on disk.
+     */
+    val videoFrameCacheMaxBytes: Preference<Long> = preferenceStore.getLong(
+        "pref_video_frame_cache_max_bytes",
+        50L * 1024 * 1024,
+    )
+    // <-- AM (THUMBNAIL_ON_DEMAND)
 }

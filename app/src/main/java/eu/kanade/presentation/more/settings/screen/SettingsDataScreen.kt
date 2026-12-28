@@ -268,6 +268,13 @@ object SettingsDataScreen : SearchableSettings {
                         true
                     },
                 ),
+                // AM (ENCRYPTED_BACKUPS)
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = context.appGraph.securityPreferences.encryptBackups,
+                    title = stringResource(AMMR.strings.am_encrypt_backups),
+                    subtitle = stringResource(AMMR.strings.am_encrypt_backups_summary),
+                    onValueChanged = { isOn -> !isOn || context.appGraph.vaultBackups.awaitReady() },
+                ),
                 Preference.PreferenceItem.InfoPreference(
                     stringResource(MR.strings.backup_info) + "\n\n" +
                         stringResource(MR.strings.last_auto_backup_info, relativeTimeSpanString(lastAutoBackup)),
@@ -322,6 +329,29 @@ object SettingsDataScreen : SearchableSettings {
                     title = stringResource(AMMR.strings.pref_show_downloaded_episode_file_size),
                 ),
                 // <-- AM (FILE_SIZE)
+                // AM (THUMBNAIL_ON_DEMAND) -->
+                // The same control as the player's episode cache limit, "Don't
+                // keep" included, over the sizes a set of small images can use.
+                Preference.PreferenceItem.ListPreference(
+                    preference = storagePreferences.videoFrameCacheMaxBytes,
+                    entries = listOf(
+                        0L,
+                        10L * 1024 * 1024,
+                        25L * 1024 * 1024,
+                        50L * 1024 * 1024,
+                        100L * 1024 * 1024,
+                        250L * 1024 * 1024,
+                        500L * 1024 * 1024,
+                    ).associateWith { bytes ->
+                        if (bytes == 0L) {
+                            stringResource(AMMR.strings.player_pref_retain_recent_episode_media_off)
+                        } else {
+                            "${bytes / (1024 * 1024)} MB"
+                        }
+                    },
+                    title = stringResource(AMMR.strings.pref_video_frame_cache_size),
+                ),
+                // <-- AM (THUMBNAIL_ON_DEMAND)
             ),
         )
     }

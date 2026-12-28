@@ -5,9 +5,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.net.toUri
+import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.data.vault.AgeFile
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.util.system.toast
+import java.io.File
 import logcat.LogPriority
+import mihon.app.di.appGraph
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.aniyomi.AYMR
 
@@ -46,6 +50,18 @@ class ExternalPlayerActivity : Activity() {
 
         takePersistablePermission(uri)
 
+        // AM (OPEN_ENCRYPTED_FILE) -->
+        // Not for what is known to be a video: opening one can take a cloud app a while.
+        val type = intent.resolveType(this).orEmpty()
+        val canBeEncrypted = uri.scheme in FILE_SCHEMES && !type.startsWith("video/") && !type.startsWith("audio/")
+        val encrypted = if (canBeEncrypted) appGraph.vaultFiles.takeOver(uri) else null
+        val name = if (encrypted != null) runCatching { UniFile.fromUri(this, uri)?.name }.getOrNull() else null
+        if (name?.endsWith(BACKUP_SUFFIX) == true && restoreBackup(uri)) {
+            finish()
+            return
+        }
+        // <-- AM (OPEN_ENCRYPTED_FILE)
+
         // Routed through MainActivity rather than straight at PlayerActivity,
         // because MainActivity is where the player overlay lives
         // (PlayerOverlayHost) and is the path every in-app open already takes -
@@ -54,9 +70,15 @@ class ExternalPlayerActivity : Activity() {
         // MainActivity was already running or is starting cold for this.
         PlayerMediaHolder.requestPlayback(
             PlaybackRequest.External(
-                uri = uri.toString(),
+                // AM (OPEN_ENCRYPTED_FILE)
+                uri = (encrypted ?: uri).toString(),
                 title = intent.getStringExtra(Intent.EXTRA_TITLE)
-                    ?: intent.getStringExtra("title"),
+                    ?: intent.getStringExtra("title")
+                    // AM (OPEN_ENCRYPTED_FILE): "Something.mkv.age", or just "Something.age".
+                    ?: name?.removeSuffix(".${AgeFile.EXTENSION}")?.let { inner ->
+                        val extension = inner.substringAfterLast('.', "").lowercase()
+                        if (extension in VIDEO_EXTENSIONS) inner.dropLast(extension.length + 1) else inner
+                    },
                 // AM (EXTERNAL_APP_LABEL)
                 appLabel = launchingAppLabel(),
             ),
@@ -70,6 +92,29 @@ class ExternalPlayerActivity : Activity() {
             },
         )
         finish()
+    }
+
+    // AM (OPEN_ENCRYPTED_FILE)
+    /**
+     * An encrypted backup, which has the same ending. By way of a copy, as what may be read
+     * now may not be by the time the user has chosen what to restore.
+     */
+    private fun restoreBackup(uri: Uri): Boolean {
+        val copy = File(cacheDir, "opened$BACKUP_SUFFIX")
+        try {
+            val input = contentResolver.openInputStream(uri) ?: return false
+            input.use { source -> copy.outputStream().use { source.copyTo(it) } }
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "OPEN_ENCRYPTED_FILE could not copy the backup" }
+            return false
+        }
+        startActivity(
+            Intent(Intent.ACTION_VIEW, copy.toUri(), this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+        return true
     }
 
     // AM (EXTERNAL_APP_LABEL) -->
@@ -145,6 +190,11 @@ class ExternalPlayerActivity : Activity() {
 
     private companion object {
         private val WHITESPACE = "\\s+".toRegex()
+        // AM (OPEN_ENCRYPTED_FILE) -->
+        private const val BACKUP_SUFFIX = ".tachibk.${AgeFile.EXTENSION}"
+        private val FILE_SCHEMES = setOf("content", "file")
+        private val VIDEO_EXTENSIONS = setOf("mkv", "mp4", "webm", "avi", "mov", "m4v", "flv", "ts")
+        // <-- AM (OPEN_ENCRYPTED_FILE)
         private val PLAYABLE_SCHEMES = setOf("http", "https", "rtmp", "rtsp", "content", "file")
     }
     // <-- AM (EXTERNAL_STREAM_INTENT)

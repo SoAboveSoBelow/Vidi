@@ -2,6 +2,9 @@ package eu.kanade.tachiyomi.data.media
 
 import android.content.Context
 import logcat.LogPriority
+import mihon.app.di.appGraph
+import tachiyomi.core.common.cache.CacheFiles
+import tachiyomi.core.common.cache.FileCipher
 import tachiyomi.core.common.util.system.logcat
 import java.io.File
 import java.io.RandomAccessFile
@@ -33,10 +36,23 @@ import java.util.concurrent.atomic.AtomicInteger
  * reads sequentially, and a seek leaves a hole either way, so "how much is cached"
  * is never a single number.
  */
-class MediaCache(private val cacheDir: File) {
+class MediaCache(
+    private val cacheDir: File,
+    // AM (ENCRYPTED_CACHE)
+    private val cacheFiles: CacheFiles,
+) {
 
     /** A cached file plus the byte ranges of it that are actually present. */
-    class Entry(val key: String, val file: File) {
+    class Entry(
+        val key: String,
+        val file: File,
+        // AM (ENCRYPTED_CACHE)
+        /** What [file] is encrypted with, or null for one that is not. */
+        internal val cipher: FileCipher?,
+    ) {
+        /** Every offset here is one of the source's, and this much further on in [file]. */
+        internal val headerSize: Long = cipher?.header?.size?.toLong() ?: 0L
+
 
         private val ranges = mutableListOf<LongRange>()
         private val readers = AtomicInteger(0)
@@ -138,9 +154,9 @@ class MediaCache(private val cacheDir: File) {
         fun read(offset: Long, buffer: ByteArray, length: Int): Int {
             return try {
                 RandomAccessFile(file, "r").use { raf ->
-                    raf.seek(offset)
+                    raf.seek(headerSize + offset)
                     raf.read(buffer, 0, length)
-                }
+                }.also { count -> cipher?.transform(offset, buffer, count, buffer) }
             } catch (e: Exception) {
                 logcat(LogPriority.WARN, e) { "MEDIA_CACHE read failed for $key at $offset" }
                 -1
@@ -151,8 +167,19 @@ class MediaCache(private val cacheDir: File) {
         fun write(offset: Long, buffer: ByteArray, length: Int) {
             try {
                 RandomAccessFile(file, "rw").use { raf ->
-                    raf.seek(offset)
-                    raf.write(buffer, 0, length)
+                    // AM (ENCRYPTED_CACHE)
+                    if (cipher == null) {
+                        raf.seek(offset)
+                        raf.write(buffer, 0, length)
+                    } else {
+                        if (raf.length() == 0L) raf.write(cipher.header)
+                        // Not in place: the buffer is still to be sent on as it is.
+                        val encrypted = scratch.get()?.takeIf { it.size >= length }
+                            ?: ByteArray(length).also(scratch::set)
+                        cipher.transform(offset, buffer, length, encrypted)
+                        raf.seek(headerSize + offset)
+                        raf.write(encrypted, 0, length)
+                    }
                 }
                 addRange(offset..(offset + length - 1))
             } catch (e: Exception) {
@@ -367,7 +394,11 @@ class MediaCache(private val cacheDir: File) {
                     val key = parts[0]
                     val file = File(cacheDir, key)
                     if (!file.exists()) return@forEach
-                    val entry = Entry(key, file)
+                    // AM (ENCRYPTED_CACHE): without a key, or a plain one that should not be, it goes.
+                    if (!cacheFiles.isReadable(file)) return@forEach
+                    val cipher = cacheFiles.cipherOf(file)
+                    if (cipher == null && cacheFiles.isOn) return@forEach
+                    val entry = Entry(key, file, cipher)
                     entry.restoreRanges(parts[2], parts[1].toLongOrNull())
                     // AM (TRIM_TO_RESUME_WINDOW)
                     parts.getOrNull(3)?.takeIf { it.isNotEmpty() }?.let(entry::restoreResume)
@@ -521,18 +552,20 @@ class MediaCache(private val cacheDir: File) {
             RandomAccessFile(entry.file, "r").use { source ->
                 RandomAccessFile(target, "rw").use { destination ->
                     val buffer = ByteArray(TRIM_COPY_BUFFER_BYTES)
+                    // AM (ENCRYPTED_CACHE): as it is, since every byte stays where it was.
+                    entry.cipher?.let { destination.write(it.header) }
                     kept.forEach { range ->
                         var offset = range.first
                         while (offset <= range.last) {
                             val chunk = minOf(buffer.size.toLong(), range.last - offset + 1).toInt()
-                            source.seek(offset)
+                            source.seek(entry.headerSize + offset)
                             var read = 0
                             while (read < chunk) {
                                 val count = source.read(buffer, read, chunk - read)
                                 if (count < 0) return@runCatching false
                                 read += count
                             }
-                            destination.seek(offset)
+                            destination.seek(entry.headerSize + offset)
                             destination.write(buffer, 0, chunk)
                             offset += chunk
                         }
@@ -543,7 +576,7 @@ class MediaCache(private val cacheDir: File) {
             true
         }.getOrDefault(false)
 
-        val expectedLength = kept.last().last + 1
+        val expectedLength = entry.headerSize + kept.last().last + 1
         if (!copied || target.length() != expectedLength) {
             runCatching { target.delete() }
             logcat(LogPriority.WARN) { "MEDIA_CACHE trim of ${entry.key} failed, leaving it intact" }
@@ -563,6 +596,20 @@ class MediaCache(private val cacheDir: File) {
         return true
     }
     // <-- AM (TRIM_TO_RESUME_WINDOW)
+
+    // AM (ENCRYPTED_CACHE) -->
+    /** Drops what is not encrypted. What is playing goes on, and is dropped by [restore]. */
+    @Synchronized
+    fun dropPlain() {
+        entries.values.toList()
+            .filter { it.cipher == null && !isProtected(it) }
+            .forEach { entry ->
+                entries.remove(entry.key)
+                runCatching { entry.file.delete() }
+            }
+        persist()
+    }
+    // <-- AM (ENCRYPTED_CACHE)
 
     // AM (DOWNLOADED_NEEDS_NO_CACHE) -->
     /**
@@ -618,7 +665,9 @@ class MediaCache(private val cacheDir: File) {
     fun entryFor(key: String): Entry {
         return entries.getOrPut(key) {
             cacheDir.mkdirs()
-            Entry(key, File(cacheDir, key)).also { evictIfNeeded() }
+            // AM (ENCRYPTED_CACHE): on a file of its own from the start, or it could not be read.
+            val file = File(cacheDir, key).also { it.delete() }
+            Entry(key, file, cacheFiles.newCipher()).also { evictIfNeeded() }
         }
     }
 
@@ -776,6 +825,9 @@ class MediaCache(private val cacheDir: File) {
         private const val MIN_MAX_CACHE_BYTES = 256L * 1024 * 1024
         private const val INDEX_FILE_NAME = "index.tsv"
 
+        // AM (ENCRYPTED_CACHE): one per writer, as an episode can be hundreds of entries.
+        private val scratch = ThreadLocal<ByteArray>()
+
         // AM (EVICT_ON_WRITE) -->
         /** How many bytes may land between ceiling checks. */
         private const val EVICTION_CHECK_INTERVAL_BYTES = 8L * 1024 * 1024
@@ -796,7 +848,7 @@ class MediaCache(private val cacheDir: File) {
 
         fun get(context: Context, retain: Boolean = false, maxBytes: Long? = null): MediaCache {
             return instance ?: synchronized(this) {
-                instance ?: MediaCache(File(context.cacheDir, "media_cache")).also {
+                instance ?: MediaCache(File(context.cacheDir, "media_cache"), context.appGraph.cacheFiles).also {
                     // AM (RETAIN_RECENT_EPISODE_MEDIA) -->
                     // With retention on, the index is read back and last session's
                     // bytes stay usable. With it off, the previous session's data

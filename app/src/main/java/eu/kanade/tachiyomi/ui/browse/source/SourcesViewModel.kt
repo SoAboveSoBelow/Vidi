@@ -8,6 +8,7 @@ import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.viewmodel.ViewModelKey
+import eu.kanade.domain.anime.interactor.IsAdultContent
 import eu.kanade.domain.source.interactor.GetEnabledSources
 import eu.kanade.domain.source.interactor.GetSourceCategories
 import eu.kanade.domain.source.interactor.SetSourceCategories
@@ -15,6 +16,7 @@ import eu.kanade.domain.source.interactor.ToggleSource
 import eu.kanade.domain.source.interactor.ToggleSourcePin
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.presentation.browse.SourceUiModel
+import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.model.Extension
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +54,10 @@ class SourcesViewModel(
     getSourceCategories: GetSourceCategories,
     private val setSourceCategories: SetSourceCategories,
     // <-- AM (KOMIKKU_BROWSE)
+    // AM (ADULT_NOTIFICATIONS) -->
+    private val isAdultContent: IsAdultContent,
+    private val securityPreferences: SecurityPreferences,
+    // <-- AM (ADULT_NOTIFICATIONS)
 ) : ViewModel() {
 
     private val _events = Channel<Event>(Int.MAX_VALUE)
@@ -182,6 +188,20 @@ class SourcesViewModel(
         setSourceCategories.await(source, categories)
     }
 
+    // AM (ADULT_NOTIFICATIONS) -->
+    fun showSourceAdultContentDialog(source: Source) {
+        viewModelScope.launchIO {
+            val automatic = isAdultContent.isNsfwExtension(source.id)
+            val override = securityPreferences.adultSourceOverrideMap()[source.id]
+            dialog.update { Dialog.SourceAdultContent(source, override = override, automatic = automatic) }
+        }
+    }
+
+    fun setSourceAdultContentOverride(source: Source, adult: Boolean?) {
+        securityPreferences.setAdultSourceOverride(source.id, adult)
+    }
+    // <-- AM (ADULT_NOTIFICATIONS)
+
     fun search(query: String?) {
         searchQuery.update { query?.takeIf { it.isNotEmpty() } }
     }
@@ -219,6 +239,13 @@ class SourcesViewModel(
         ) : Dialog
 
         data class SourceCategories(override val source: Source) : Dialog
+
+        // AM (ADULT_NOTIFICATIONS): the source's 18+ override, and the extension's own flag.
+        data class SourceAdultContent(
+            override val source: Source,
+            val override: Boolean?,
+            val automatic: Boolean,
+        ) : Dialog
     }
 
     @Immutable

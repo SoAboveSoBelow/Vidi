@@ -1,7 +1,7 @@
 package mihon.app.di
 
 import android.content.Context
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import animiru.core.sqlite.EncryptedSqliteDriver
 import app.cash.sqldelight.db.SqlDriver
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConfiguration
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteDatabaseType
@@ -16,6 +16,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import nl.adaptivity.xmlutil.XmlDeclMode
 import nl.adaptivity.xmlutil.core.XmlVersion
 import nl.adaptivity.xmlutil.serialization.XML
+import tachiyomi.core.common.decoy.Decoy
 import tachiyomi.data.Anime_tag_lock
 import tachiyomi.data.Animes
 import tachiyomi.data.Database
@@ -30,12 +31,16 @@ import tachiyomi.data.UpdateStrategyColumnAdapter
 @BindingContainer
 object AppBindings {
 
+    // AM (DUMMY_PASSWORD)
+    const val DATABASE_NAME = "tachiyomi.animedb"
+
     @Provides
     @SingleIn(AppScope::class)
     fun providesSqlDriver(context: Context): SqlDriver {
         return AndroidxSqliteDriver(
-            driver = BundledSQLiteDriver(),
-            databaseType = AndroidxSqliteDatabaseType.FileProvider(context, "tachiyomi.animedb"),
+            // AM (ENCRYPTED_DATABASE)
+            driver = EncryptedSqliteDriver(context),
+            databaseType = AndroidxSqliteDatabaseType.FileProvider(context, Decoy.nameOf(context, DATABASE_NAME)),
             schema = Database.Schema,
             configuration = AndroidxSqliteConfiguration(
                 isForeignKeyConstraintsEnabled = true,

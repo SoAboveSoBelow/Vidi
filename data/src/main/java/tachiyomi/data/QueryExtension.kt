@@ -18,7 +18,7 @@ import kotlin.coroutines.CoroutineContext
 /**
  * Where a database read actually executes, and the default was the caller.
  *
- * The driver is AndroidxSqliteDriver over BundledSQLiteDriver, which is
+ * The driver is AndroidxSqliteDriver over EncryptedSqliteDriver, which is
  * synchronous: a statement runs on whichever thread reaches it. SQLDelight's
  * async generation makes the generated functions `suspend`, but suspend is not
  * a dispatcher, so `awaitAsList()` on the main thread is a main-thread query
