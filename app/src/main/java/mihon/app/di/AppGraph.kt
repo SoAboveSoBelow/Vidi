@@ -35,6 +35,7 @@ import eu.kanade.tachiyomi.data.backup.create.BackupCreateJob
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.cache.CacheEncryption
 import eu.kanade.tachiyomi.data.cache.VideoFrameCache
+import eu.kanade.tachiyomi.data.coil.DownloadedCover
 import eu.kanade.tachiyomi.data.connection.ConnectionManager
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.syncmiru.SyncDataJob
@@ -218,6 +219,9 @@ interface AppGraph : ViewModelGraph {
     val connectionManager: ConnectionManager
     val storageManager: StorageManager
     val downloadProvider: DownloadProvider
+
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+    val downloadedCover: DownloadedCover
 
     // AM (THUMBNAIL_ON_DEMAND)
     val videoFrameCache: VideoFrameCache

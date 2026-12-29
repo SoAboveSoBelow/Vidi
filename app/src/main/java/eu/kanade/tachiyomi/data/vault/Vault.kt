@@ -23,17 +23,14 @@ import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -60,7 +57,8 @@ import kotlin.time.Duration.Companion.hours
  * everything, and is active while the user is in Vidi: unlocking brings it back, and
  * leaving puts it away. The queue gives new downloads theirs and outlives that, since
  * downloading does. And what is lined up to play has its own set aside, so that
- * playback carries on in the background as it does for anything else.
+ * playback carries on in the background as it does for anything else. So does what is
+ * to be encrypted or decrypted.
  */
 @Inject
 @SingleIn(AppScope::class)
@@ -122,9 +120,10 @@ class Vault(
 
         internal val answer = CompletableDeferred<Boolean>()
 
-        /** For [Kind.Unencrypt], whether to go on with it after the user leaves. */
+        // AM (LOCAL_NAMES)
+        /** For [Kind.Unencrypt], whether that is to be done to the local source as well. */
         @Volatile
-        var inBackground = false
+        var includesLocal = false
 
         /** A new password is being chosen, rather than one there is entered. */
         val isChoosing: Boolean get() = when (kind) {
@@ -142,17 +141,14 @@ class Vault(
 
     private val master = MutableStateFlow<HeldMasterKey?>(null)
 
-    /**
-     * The master key as well, for going on with the library after the user has left. Only
-     * where they have asked for that, only for what is done in [asWorker], and only until
-     * it is done.
-     */
-    private val background = MutableStateFlow<HeldMasterKey?>(null)
+    // AM (KEYS_SET_ASIDE) -->
+    /** Only for what is done in [asWorker]: the rest of Vidi is closed when the vault is. */
+    private val work = WorkKeys()
     private val isWorker = ThreadLocal<Boolean>()
+    private val workKeys: WorkKeys? get() = work.takeIf { isWorker.get() == true }
+    // <-- AM (KEYS_SET_ASIDE)
 
-    /** Not the one that is put away halfway, where there is one that is not. */
-    private val key: HeldMasterKey?
-        get() = if (isWorker.get() == true) background.value ?: master.value else master.value
+    private val key: HeldMasterKey? get() = master.value
 
     private var queue: KeyQueue? = null
     private val playing = ConcurrentHashMap<String, ByteArray>()
@@ -223,6 +219,11 @@ class Vault(
     val encryptsDownloads: Boolean
         get() = preferences.encryptDownloads.get()
 
+    // AM (LOCAL_NAMES)
+    /** Whether files that were locked with another password are to be locked with the user's. */
+    internal val overwritesOthers: Boolean
+        get() = encryptsDownloads && preferences.overwritePasswords.get()
+
     /** Which names of a download being encrypted are to be hidden too. */
     val hiddenDownloadNames: Set<HiddenName>
         get() = preferences.hideDownloadNames.get().let { chosen -> HiddenName.entries.filter { it.name in chosen } }
@@ -279,7 +280,7 @@ class Vault(
     @Volatile
     private var isChanging = false
 
-    /** What is ready for the next downloads is locked with the password there was before [change]. */
+    /** What is ready for the next files is locked with the password there was before [change]. */
     private suspend inline fun discardReady(change: () -> Unit) {
         isChanging = true
         try {
@@ -290,6 +291,8 @@ class Vault(
                     readyCount.decrementAndGet()
                     old.keys.wipe()
                 }
+                // AM (KEYS_SET_ASIDE)
+                work.wipe()
             }
         } finally {
             isChanging = false
@@ -342,28 +345,65 @@ class Vault(
         scope.launch { forgetOnDevice() }
     }
 
-    /** What runs in this is let use what [hold] keeps. */
+    // AM (KEYS_SET_ASIDE) -->
+    /** What runs in this is let use what [prepareWork] has set aside. */
     internal fun asWorker(): CoroutineContext = isWorker.asContextElement(true)
 
-    /** Keeps the master key until [release], whether or not the user leaves. */
-    internal suspend fun hold() = transitions.withLock {
-        if (background.value != null) return@withLock
-        background.value = master.value?.use { key -> HeldMasterKey(MasterKey(key.use { it.copyOf() }), device) }
+    /** The names of what can be done whether or not the vault is open. */
+    internal val readyWork: StateFlow<Set<String>> get() = work.ready
+
+    /**
+     * Sets the keys aside to what is in [needs], by name, which is in [readyWork] from then on.
+     * Not if the vault closes on it before the last of them is certain. Each new file takes the
+     * password, and so most of a second.
+     */
+    internal suspend fun prepareWork(needs: Map<String, WorkKeys.Needs>) = withContext(Dispatchers.Default) {
+        preparing.withLock {
+            needs.values.flatMap { it.files }.forEach { file ->
+                val content = contentKeyOnPhone(file) ?: return@forEach
+                work.put(idOf(file), content, detailsKey(file))
+            }
+            if (!isOpen.value) return@withLock
+            val count = needs.values.sumOf { it.newFiles }
+            if (count > 0) {
+                val password = key?.use(::passwordBehind)
+                if (password == null && !isOpen.value) return@withLock
+                if (password != null && !prepareNew(count, password)) return@withLock
+            }
+            work.markReady(needs.keys)
+        }
     }
 
-    internal fun release() {
-        background.getAndUpdate { null }?.wipe()
+    /** False if [discardReady] is to discard them. Erases [password]. */
+    private suspend fun prepareNew(count: Int, password: ByteArray): Boolean = try {
+        val left = AtomicInteger(count)
+        val cores = Runtime.getRuntime().availableProcessors() / 2
+        coroutineScope {
+            repeat(Scrypt.workersFor(minOf(MAX_WORKERS, cores, count))) {
+                launch {
+                    val scrypt = Scrypt()
+                    while (!isChanging && left.getAndDecrement() > 0) {
+                        val keys = queue?.take() ?: break
+                        val header = AgeFile.headerOf(keys.content, password, scrypt)
+                        work.put(ReadyKeys(keys, header, preferences.vaultLock.get()))
+                    }
+                }
+            }
+        }
+        !isChanging
+    } finally {
+        password.fill(0)
     }
 
-    /** Whether there is one held. */
-    internal val isHeld: Flow<Boolean> get() = background.map { it != null }.distinctUntilChanged()
+    /** What was to be done with [name] takes more than was set aside for it. */
+    internal fun prepareAgain(name: String) = work.markUnready(name)
 
-    /** Whether [asWorker] has a key to work with. */
-    internal val canWork: Boolean get() = isOpen.value || background.value != null
+    /** There is nothing left to do, or none of it can be done until the vault is open. */
+    internal fun endWork() = work.wipe()
+    // <-- AM (KEYS_SET_ASIDE)
 
     private suspend fun forget() {
         setAside = null
-        release()
         close()
         forgetStored()
         // The next password comes with a master key of its own, and so with another queue.
@@ -732,11 +772,11 @@ class Vault(
         ask(Request(Request.Kind.Change) { password, current -> change(current, password) })
 
     /** Has the user enter the password to have every download decrypted. False if they did not. */
-    suspend fun awaitUnencrypt(onBegun: (inBackground: Boolean) -> Unit): Boolean {
+    suspend fun awaitUnencrypt(onBegun: (includesLocal: Boolean) -> Unit): Boolean {
         if (!hasPassword || !canAsk) return false
         lateinit var request: Request
         request = Request(Request.Kind.Unencrypt) { password, _ ->
-            unencrypt(password).also { if (it) onBegun(request.inBackground) }
+            unencrypt(password).also { if (it) onBegun(request.includesLocal) }
         }
         return ask(request)
     }
@@ -867,7 +907,7 @@ class Vault(
         scope.launch {
             preparing.withLock {
                 if (readyCount.get() >= wanted) return@withLock
-                val password = (background.value ?: master.value)?.use(::passwordBehind) ?: return@withLock
+                val password = key?.use(::passwordBehind) ?: return@withLock
                 val scrypt = Scrypt()
                 try {
                     while (readyCount.get() < wanted && !isChanging) {
@@ -895,7 +935,7 @@ class Vault(
             waiting.incrementAndGet()
             try {
                 // Unlocking is what readies some, whoever does it and whenever.
-                if (background.value != null || awaitReady()) prepare()
+                if (awaitReady()) prepare()
                 receiveKeys()
             } finally {
                 waiting.decrementAndGet()
@@ -909,9 +949,16 @@ class Vault(
     // AM (ENCRYPT_ONE)
     /**
      * Keys for a file the user has asked to have encrypted, whether or not new downloads
-     * are. Null while the vault is closed.
+     * are. Null while the vault is closed, once those from [prepareWork] have run out.
      */
-    internal suspend fun newKeys(): ReadyKeys? = withContext(Dispatchers.Default) {
+    internal suspend fun newKeys(): ReadyKeys? {
+        val keys = workKeys?.take()?.also { it.takenAt = unencryptions.get() } ?: makeKeys() ?: return null
+        // AM (KEYS_SET_ASIDE): what was made with them is looked into again.
+        workKeys?.put(idOf(keys.keys.position), keys.keys.content.copyOf(), keys.keys.details.copyOf())
+        return keys
+    }
+
+    private suspend fun makeKeys(): ReadyKeys? = withContext(Dispatchers.Default) {
         preparing.withLock {
             val password = key?.use(::passwordBehind) ?: return@withLock null
             try {
@@ -940,6 +987,8 @@ class Vault(
     internal fun canOpen(file: AgeFile): Boolean {
         val id = idOf(file)
         if (playing.containsKey(id) || borrowed.containsKey(id) || masterOf(file) != null) return true
+        // AM (KEYS_SET_ASIDE)
+        if (workKeys?.contains(id) == true) return true
         return key != null && known.contains(file.position)
     }
 
@@ -950,6 +999,8 @@ class Vault(
     }
 
     private fun contentKeyOnPhone(file: AgeFile): ByteArray? {
+        // AM (KEYS_SET_ASIDE)
+        workKeys?.contentOf(idOf(file))?.let { return it }
         masterOf(file)?.let { own -> return own.use { KeyQueue.contentKeyAt(it, file.position) } }
         if (!known.contains(file.position)) return null
         return key?.useKeyFor(KNOWN_KEYS_PURPOSE) { known.get(file.position, it) }
@@ -957,7 +1008,9 @@ class Vault(
 
     /** Null for a file that is not the user's own, or one they have entered the password to. */
     internal fun detailsKey(file: AgeFile): ByteArray? =
-        key?.takeIf { file.position.isOf(it.id) || known.contains(file.position) }?.detailsKeyAt(file.position)
+        // AM (KEYS_SET_ASIDE)
+        workKeys?.detailsOf(idOf(file))
+            ?: key?.takeIf { file.position.isOf(it.id) || known.contains(file.position) }?.detailsKeyAt(file.position)
 
     // --- Files made elsewhere ---------------------------------------------------
 
@@ -1182,8 +1235,11 @@ class Vault(
 
         private val NEEDING_PASSWORD = setOf(Request.Kind.Change, Request.Kind.Unencrypt, Request.Kind.Open)
 
-        /** Ready beyond what is queued, for what a library update adds behind the lock. */
+        /** Ready beyond what is queued, for what is added behind the lock. */
         private const val SPARE_KEYS = 4
+
+        /** Each takes 64 MB, and slows what is on screen down. */
+        internal const val MAX_WORKERS = 4
 
         /** How long after its time a password may still be kept, for not making a new key at every unlock. */
         private val EXPIRY_LEEWAY = 3.hours

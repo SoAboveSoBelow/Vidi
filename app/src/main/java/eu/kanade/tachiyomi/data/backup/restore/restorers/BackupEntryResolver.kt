@@ -1,9 +1,12 @@
 // AM -->
 package eu.kanade.tachiyomi.data.backup.restore.restorers
 
+import eu.kanade.tachiyomi.data.download.LocalFileEncrypter
 import tachiyomi.domain.anime.interactor.GetAnimeByUrlAndSourceId
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
+import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.io.LocalNames
 
 /**
  * Turns the stable keys a backup carries - (source, url) for an entry, plus an
@@ -23,6 +26,8 @@ import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
 class BackupEntryResolver(
     private val getAnimeByUrlAndSourceId: GetAnimeByUrlAndSourceId,
     private val getEpisodesByAnimeId: GetEpisodesByAnimeId,
+    // AM (LOCAL_NAMES)
+    private val localNames: LocalNames,
 ) {
 
     private val animeByKey = mutableMapOf<Pair<Long, String>, Anime?>()
@@ -32,7 +37,8 @@ class BackupEntryResolver(
     suspend fun anime(source: Long, url: String): Anime? {
         if (url.isEmpty()) return null
         return animeByKey.getOrPut(source to url) {
-            getAnimeByUrlAndSourceId.await(url, source)
+            // AM (LOCAL_NAMES)
+            getAnimeByUrlAndSourceId.await(if (source == LocalSource.ID) localNames.currentUrlOf(url) else url, source)
         }
     }
 
@@ -54,7 +60,10 @@ class BackupEntryResolver(
         val byUrl = episodeIdsByAnimeId.getOrPut(animeId) {
             getEpisodesByAnimeId.await(animeId).associate { it.url to it.id }
         }
+        // AM (ENCRYPT_ONE): a local one can have been encrypted or decrypted since the backup.
         return byUrl[episodeUrl]
+            ?: byUrl[localNames.currentUrlOf(episodeUrl)]
+            ?: byUrl[LocalFileEncrypter.counterpartOf(episodeUrl)]
     }
 }
 // <-- AM

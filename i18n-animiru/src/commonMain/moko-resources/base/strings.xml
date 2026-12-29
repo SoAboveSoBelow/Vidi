@@ -562,7 +562,7 @@
     <!-- AM (ENCRYPTED_DOWNLOADS) -->
     <string name="am_encrypt_downloads">Encrypted downloads</string>
     <string name="am_encrypt_downloads_summary">Applies to new downloads. Update full library changes the ones you already have.</string>
-    <string name="am_hide_download_names">Hide download names</string>
+    <string name="am_hide_download_names">Hide file names</string>
     <string name="am_hide_download_names_source">Source folder</string>
     <string name="am_hide_download_names_entry">Entry folder</string>
     <string name="am_hide_download_names_episode">Episode file</string>
@@ -640,8 +640,8 @@
     <string name="am_vault_decrypt_library">Decrypt library</string>
     <string name="am_vault_update_library">Update full library</string>
     <string name="am_vault_update_library_confirm">Change all your downloads to match these settings?</string>
-    <string name="am_vault_in_background">Keep going after I leave Vidi</string>
-    <string name="am_vault_in_background_info">Keeps your pass key in memory until it\'s done.</string>
+    <string name="am_vault_include_local">Include local source</string>
+    <string name="am_vault_waiting">Open Vidi to continue</string>
     <string name="am_vault_updating_library">Updating library</string>
     <string name="am_vault_update_library_summary">Encrypts, decrypts and renames the downloads you already have to match these settings</string>
     <string name="am_app_password_change_summary">Or set a dummy password</string>

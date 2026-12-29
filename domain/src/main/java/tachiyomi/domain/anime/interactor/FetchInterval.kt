@@ -27,9 +27,12 @@ class FetchInterval(
         dateTime: LocalDateTime,
         timeZone: TimeZone,
         window: Pair<Long, Long>,
+        // AM (A_RESTORE_WRITES_ONCE)
+        /** Those that are not of an excluded scanlator, for who has them already. */
+        episodes: List<Episode>? = null,
     ): AnimeUpdate {
         val interval = anime.fetchInterval.takeIf { it < 0 } ?: calculateInterval(
-            episodes = getEpisodesByAnimeId.await(anime.id, applyScanlatorFilter = true),
+            episodes = episodes ?: getEpisodesByAnimeId.await(anime.id, applyScanlatorFilter = true),
             zone = timeZone,
         )
         val currentWindow = if (window.first == 0L && window.second == 0L) {

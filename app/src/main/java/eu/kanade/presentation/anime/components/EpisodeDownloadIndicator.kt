@@ -352,13 +352,25 @@ private fun DownloadedIndicator(
             )
         }
         DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
-            DropdownMenuItem(
-                text = { Text(text = stringResource(MR.strings.action_delete)) },
-                onClick = {
-                    onClick(EpisodeDownloadAction.DELETE)
-                    isMenuExpanded = false
-                },
-            )
+            // AM (ENCRYPT_ONE) -->
+            if (encryption.isChanging) {
+                DropdownMenuItem(
+                    text = { Text(text = stringResource(MR.strings.action_cancel)) },
+                    onClick = {
+                        encryption.onCancel()
+                        isMenuExpanded = false
+                    },
+                )
+            } else {
+                // <-- AM (ENCRYPT_ONE)
+                DropdownMenuItem(
+                    text = { Text(text = stringResource(MR.strings.action_delete)) },
+                    onClick = {
+                        onClick(EpisodeDownloadAction.DELETE)
+                        isMenuExpanded = false
+                    },
+                )
+            }
         }
     }
 }

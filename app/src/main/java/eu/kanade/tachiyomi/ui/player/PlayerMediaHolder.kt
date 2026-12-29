@@ -67,11 +67,13 @@ import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.i18n.animiru.AMMR
+import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.asAnimeCover
 import tachiyomi.domain.episode.interactor.GetEpisode
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.image.LocalCoverManager
 import tachiyomi.source.local.image.LocalEpisodeThumbnailManager
+import tachiyomi.source.local.image.VideoFrameUrl
 import tachiyomi.source.local.isLocal
 // <-- AM (BACKGROUND_SKIP_FIX)
 
@@ -1451,7 +1453,17 @@ class PlayerMediaHolder(
                     // is set together with this.
                     val adultContent = isSessionAdult(animeId, inputs.titleEntryId)
                     // <-- AM (ADULT_NOTIFICATIONS)
-                    val coverData: Any? = if (previewUrl != null) {
+                    // AM (DOWNLOADS_HAVE_THEIR_PICTURES) -->
+                    // Of a download, the picture is in its file, and is not to be
+                    // fetched unless that cannot be read.
+                    val downloadArtwork = previewUrl?.takeUnless(VideoFrameUrl::isFrameUrl)
+                        ?.let { downloadFrameUrlOf(episodeId, anime) }
+                        ?.let { loadArtwork(anime.asAnimeCover().copy(url = it), attempts = 1) }
+                    // <-- AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                    val coverData: Any? = if (downloadArtwork != null) {
+                        preDecodedArtwork = downloadArtwork
+                        null
+                    } else if (previewUrl != null) {
                         preDecodedArtwork = null
                         // AM (A_A_PREVIEW_IS_FETCHED_LIKE_EVERY_OTHER_COVER) -->
                         // Handed to Coil as an AnimeCover rather than as the bare
@@ -1527,7 +1539,12 @@ class PlayerMediaHolder(
                                 episodeArtwork = try {
                                     withContext(Dispatchers.IO) {
                                         episodeThumbnailManager.find(anime.url, "${current.episodeTitle}-thumbnail")
-                                            ?.openInputStream()?.use { BitmapFactory.decodeStream(it) }
+                                            // AM (ENCRYPT_ONE)
+                                            ?.let {
+                                                context.appGraph.vaultFiles.pictureAt(it.uri)?.inputStream()
+                                                    ?: it.openInputStream()
+                                            }
+                                            ?.use { BitmapFactory.decodeStream(it) }
                                     }
                                 } catch (e: Throwable) {
                                     null
@@ -1669,21 +1686,7 @@ class PlayerMediaHolder(
 
                     var artwork: Bitmap? = preDecodedArtwork
                     if (artwork == null && coverData != null) {
-                        for (attempt in 0 until 2) {
-                            if (attempt > 0) delay(300)
-                            artwork = try {
-                                val request = ImageRequest.Builder(context)
-                                    .data(coverData)
-                                    .size(Size.ORIGINAL)
-                                    .build()
-                                context.imageLoader.execute(request).image
-                                    ?.asDrawable(context.resources)
-                                    ?.toBitmap()
-                            } catch (e: Throwable) {
-                                null
-                            }
-                            if (artwork != null) break
-                        }
+                        artwork = loadArtwork(coverData, attempts = 2)
                     }
 
                     // Guard against the episode having moved on during the (up to
@@ -1818,6 +1821,36 @@ class PlayerMediaHolder(
         updateState { it.copy(paused = paused) }
     }
     // <-- AM (SETPAUSED_RESTORED)
+
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES) -->
+    private suspend fun loadArtwork(data: Any, attempts: Int): Bitmap? {
+        repeat(attempts) { attempt ->
+            if (attempt > 0) delay(300)
+            try {
+                val request = ImageRequest.Builder(context)
+                    .data(data)
+                    .size(Size.ORIGINAL)
+                    .build()
+                context.imageLoader.execute(request).image
+                    ?.asDrawable(context.resources)
+                    ?.toBitmap()
+                    ?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e) { "Could not load the artwork" }
+            }
+        }
+        return null
+    }
+
+    /** [anime] is what is played, which for a merged entry is not what the episode is of. */
+    private suspend fun downloadFrameUrlOf(episodeId: Long, anime: Anime): String? {
+        val episode = getEpisode.await(episodeId) ?: return null
+        val owner = if (episode.animeId == anime.id) anime else getAnime.await(episode.animeId) ?: return null
+        return context.appGraph.downloadProvider.frameUrlOf(owner.source, episode.url)
+    }
+    // <-- AM (DOWNLOADS_HAVE_THEIR_PICTURES)
 
     // AM (SHARED_SESSION_SYNC_FIX) -->
     // Replaces two separately-written copies of this exact update -

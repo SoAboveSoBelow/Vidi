@@ -82,7 +82,11 @@ interface SecureActivityDelegate {
         @Synchronized
         private fun update() {
             if (!preferences.useAuthenticator.get()) {
-                lock.forgetIdle()
+                // Unlocked, and not just left alone: a new process starts out locked, and
+                // that would hold from the moment the setting is turned on by something
+                // other than the user, as restoring a backup does, with no prompt for it.
+                lock.unlock()
+                _isLocked.value = false
                 return
             }
             val onScreen = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)

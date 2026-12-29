@@ -8,8 +8,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.util.storage.DiskUtil
-import tachiyomi.core.common.storage.nameWithoutExtension
-import tachiyomi.core.common.util.system.ImageUtil
+import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import java.io.InputStream
 
@@ -20,17 +19,17 @@ private const val DEFAULT_BACKGROUND_NAME = "background.jpg"
 class LocalBackgroundManager(
     private val context: Context,
     private val fileSystem: LocalSourceFileSystem,
+    // AM (ENCRYPT_ONE)
+    private val pictures: LocalPictures,
 ) {
 
     fun find(animeUrl: String): UniFile? {
         return fileSystem.getFilesInAnimeDirectory(animeUrl)
             // Get all file whose names start with 'background'
-            // AM (LOCAL_SOURCE_NO_ISFILE_STAT): isFile is a provider stat per
-            // child; !isDirectory is free from the listing cursor. Same as
-            // LocalCoverManager.find.
-            .filter { !it.isDirectory && it.nameWithoutExtension.equals("background", ignoreCase = true) }
+            // AM (ONE_QUERY_FOR_A_FOLDER): by name first, see LocalCoverManager.find.
+            .filter { Format.pictureTitleOf(it).equals("background", ignoreCase = true) && !it.isDirectory }
             // Get the first actual image
-            .firstOrNull { ImageUtil.isImage(it.name) { it.openInputStream() } }
+            .firstOrNull(Format::isPicture)
     }
 
     fun update(anime: SAnime, inputStream: InputStream): UniFile? {
@@ -40,12 +39,9 @@ class LocalBackgroundManager(
             return null
         }
 
-        val targetFile = find(anime.url) ?: directory.createFile(DEFAULT_BACKGROUND_NAME)!!
-
-        inputStream.use { input ->
-            targetFile.openOutputStream().use { output ->
-                input.copyTo(output)
-            }
+        // AM (ENCRYPT_ONE)
+        val targetFile = inputStream.use {
+            pictures.write(directory, DEFAULT_BACKGROUND_NAME, find(anime.url), null, it)
         }
 
         DiskUtil.createNoMediaFile(directory, context)

@@ -91,7 +91,6 @@ import com.mikepenz.markdown.model.markdownAnnotator
 import com.mikepenz.markdown.model.markdownAnnotatorConfig
 import com.mikepenz.markdown.utils.getUnescapedTextInNode
 import eu.kanade.domain.anime.model.hasCustomBackground
-import eu.kanade.domain.anime.model.hasCustomCover
 import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.animesource.model.SAnime
@@ -453,7 +452,7 @@ private fun AnimeAndSourceTitlesLarge(
         // AY -->
         // Same as above
         val context = LocalContext.current
-        val hasCover = anime.thumbnailUrl != null || anime.hasCustomCover()
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES): also without a url, for what is downloaded.
         val coverRequest = remember(anime.id, anime.thumbnailUrl, anime.coverLastModified) {
             ImageRequest.Builder(context)
                 .data(anime)
@@ -462,7 +461,7 @@ private fun AnimeAndSourceTitlesLarge(
         }
         AnimeCover.Book(
             modifier = Modifier.fillMaxWidth(0.65f),
-            data = coverRequest.takeIf { hasCover },
+            data = coverRequest,
             contentDescription = stringResource(MR.strings.manga_cover),
             onClick = onCoverClick,
         )
@@ -500,7 +499,7 @@ private fun AnimeAndSourceTitlesSmall(
         // AY -->
         // Same fix as above
         val context = LocalContext.current
-        val hasCover = anime.thumbnailUrl != null || anime.hasCustomCover()
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES): also without a url, for what is downloaded.
         val coverRequest = remember(anime.id, anime.thumbnailUrl, anime.coverLastModified) {
             ImageRequest.Builder(context)
                 .data(anime)
@@ -511,7 +510,7 @@ private fun AnimeAndSourceTitlesSmall(
             modifier = Modifier
                 .sizeIn(maxWidth = 100.dp)
                 .align(Alignment.Top),
-            data = coverRequest.takeIf { hasCover },
+            data = coverRequest,
             contentDescription = stringResource(MR.strings.manga_cover),
             onClick = onCoverClick,
         )

@@ -746,6 +746,12 @@ class BrowseSourceViewModel(
         }
     }
 
+    // AM (DEFAULT_CATEGORIES)
+    /** The scroller's heart: adds as everything else does, to the default categories or by asking. */
+    fun toggleFavorite(anime: Anime) {
+        if (anime.favorite) changeAnimeFavorite(anime) else addFavorite(anime)
+    }
+
     fun addFavorite(anime: Anime) {
         viewModelScope.launch {
             val categories = getCategories()

@@ -15,6 +15,7 @@ import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import tachiyomi.data.episode.EpisodeSanitizer
 import tachiyomi.domain.anime.model.Anime
+import tachiyomi.domain.anime.repository.AnimeRepository
 import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
 import tachiyomi.domain.episode.interactor.ShouldUpdateDbEpisode
 import tachiyomi.domain.episode.interactor.UpdateEpisode
@@ -37,6 +38,8 @@ class SyncEpisodesWithSource(
     private val updateEpisode: UpdateEpisode,
     private val getEpisodesByAnimeId: GetEpisodesByAnimeId,
     private val getExcludedScanlators: GetExcludedScanlators,
+    // AM (FIRST_FETCH_IS_NO_UPDATE)
+    private val animeRepository: AnimeRepository,
 ) {
 
     /**
@@ -61,6 +64,15 @@ class SyncEpisodesWithSource(
         val timeZone = TimeZone.currentSystemDefault()
         val now = Clock.System.now().toLocalDateTime(timeZone)
         val nowMillis = now.toInstant(timeZone).toEpochMilliseconds()
+
+        // AM (LOCAL_NAMES): a file can have been renamed since it was listed.
+        if (source.isLocal()) {
+            val listed = rawSourceEpisodes.mapTo(HashSet()) { it.url }
+            rawSourceEpisodes.forEach { episode ->
+                val current = downloadManager.currentLocalUrlOf(episode.url)
+                if (current !in listed) episode.url = current
+            }
+        }
 
         val sourceEpisodes = rawSourceEpisodes
             .distinctBy { it.url }
@@ -235,8 +247,19 @@ class SyncEpisodesWithSource(
         // Date fetch is set in such a way that the upper ones will have bigger value than the lower ones
         // Sources MUST return the episodes from most to less recent, which is common.
         var itemCount = newEpisodes.size
+        // AM (FIRST_FETCH_IS_NO_UPDATE) -->
+        // Updates shows what was fetched after the entry was added. All of a list that was not
+        // there before was out already, so it is dated to when that was. Asked for again, as the
+        // user can have added it while this was loading.
+        val fetchedAt = if (dbEpisodes.isEmpty()) {
+            val addedAt = animeRepository.getAnimeById(anime.id).dateAdded
+            (if (addedAt > 0) addedAt else nowMillis) - newEpisodes.size
+        } else {
+            nowMillis
+        }
+        // <-- AM (FIRST_FETCH_IS_NO_UPDATE)
         var updatedToAdd = newEpisodes.map { toAddItem ->
-            var episode = toAddItem.copy(dateFetch = nowMillis + itemCount--)
+            var episode = toAddItem.copy(dateFetch = fetchedAt + itemCount--)
 
             if (!episode.isRecognizedNumber || episode.episodeNumber !in deletedEpisodeNumbers) return@map episode
 

@@ -39,6 +39,9 @@ object Notifications {
 
     // AM (ENCRYPTED_DOWNLOADS)
     const val ID_LIBRARY_ENCRYPTION = -203
+
+    // AM (KEYS_SET_ASIDE)
+    const val ID_LIBRARY_ENCRYPTION_WAITING = -204
     const val CHANNEL_DOWNLOADER_ERROR = "downloader_error_channel"
     const val ID_DOWNLOAD_EPISODE_ERROR = -202
 

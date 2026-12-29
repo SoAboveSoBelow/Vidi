@@ -7,9 +7,8 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.util.storage.DiskUtil
-import tachiyomi.core.common.storage.nameWithoutExtension
-import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import java.io.InputStream
 
@@ -20,6 +19,8 @@ private const val DEFAULT_COVER_NAME = "cover.jpg"
 class LocalCoverManager(
     private val context: Context,
     private val fileSystem: LocalSourceFileSystem,
+    // AM (ENCRYPT_ONE)
+    private val pictures: LocalPictures,
 ) {
 
     fun find(animeUrl: String): UniFile? {
@@ -34,16 +35,12 @@ class LocalCoverManager(
         val t0 = System.nanoTime()
         // <-- AM
         val result = files
-            // AM (LOCAL_SOURCE_NO_ISFILE_STAT) -->
-            // Get all file whose names start with "cover". This used isFile,
-            // and in UniFile that is a fresh provider stat query PER CHILD -
-            // over hundreds of files it cost seconds (measured ~5.6 ms each
-            // on SAF). !isDirectory answers the same question from the
-            // listing cursor, which already fetched the flags.
-            // <-- AM (LOCAL_SOURCE_NO_ISFILE_STAT)
-            .filter { !it.isDirectory && it.nameWithoutExtension.equals("cover", ignoreCase = true) }
+            // Get all file whose names start with "cover".
+            // AM (ONE_QUERY_FOR_A_FOLDER): by name first. isDirectory is a query for each
+            // file just as isFile is (measured ~5.6 ms on SAF): only the name is listed.
+            .filter { Format.pictureTitleOf(it).equals("cover", ignoreCase = true) && !it.isDirectory }
             // Get the first actual image
-            .firstOrNull { ImageUtil.isImage(it.name) { it.openInputStream() } }
+            .firstOrNull(Format::isPicture)
         // AM (LOCAL_SOURCE_PERF_TRACE) -->
         logcat {
             "[perf] coverManager.find over ${files.size} files: " +
@@ -63,13 +60,8 @@ class LocalCoverManager(
             return null
         }
 
-        val targetFile = find(anime.url) ?: directory.createFile(DEFAULT_COVER_NAME)!!
-
-        inputStream.use { input ->
-            targetFile.openOutputStream().use { output ->
-                input.copyTo(output)
-            }
-        }
+        // AM (ENCRYPT_ONE)
+        val targetFile = inputStream.use { pictures.write(directory, DEFAULT_COVER_NAME, find(anime.url), null, it) }
 
         DiskUtil.createNoMediaFile(directory, context)
 

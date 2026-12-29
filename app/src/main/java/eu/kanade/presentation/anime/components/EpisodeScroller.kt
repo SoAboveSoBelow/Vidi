@@ -646,7 +646,10 @@ private fun EpisodeScrollerCard(
             isAnimeFavorite = card.anime.favorite,
             // The episode's own preview where it has one, the entry's cover
             // otherwise - the rule the rows already follow.
-            url = item.thumbnailUrl ?: item.episode.previewUrl ?: card.anime.thumbnailUrl,
+            // AM (DOWNLOADS_HAVE_THEIR_PICTURES): of a download, the one in its file.
+            url = (item.thumbnailUrl ?: item.episode.previewUrl)?.takeIf { it.isNotBlank() }
+                ?.let { item.downloadFrameUrl ?: it }
+                ?: card.anime.thumbnailUrl,
             lastModified = card.anime.coverLastModified,
         ),
         contentDescription = title,

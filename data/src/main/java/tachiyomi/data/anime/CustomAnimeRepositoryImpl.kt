@@ -44,6 +44,18 @@ class CustomAnimeRepositoryImpl(context: Context) : CustomAnimeRepository {
     }
 
     override fun set(animeInfo: CustomAnimeInfo) {
+        put(animeInfo)
+        saveCustomInfo()
+    }
+
+    // AM (A_RESTORE_WRITES_ONCE): the file has all of them in it, so each write is of all.
+    override fun setAll(animeInfos: Collection<CustomAnimeInfo>) {
+        if (animeInfos.isEmpty()) return
+        animeInfos.forEach(::put)
+        saveCustomInfo()
+    }
+
+    private fun put(animeInfo: CustomAnimeInfo) {
         if (
             animeInfo.title == null &&
             animeInfo.author == null &&
@@ -61,7 +73,6 @@ class CustomAnimeRepositoryImpl(context: Context) : CustomAnimeRepository {
         } else {
             customAnimeMap[animeInfo.id] = animeInfo
         }
-        saveCustomInfo()
     }
 
     private fun saveCustomInfo() {

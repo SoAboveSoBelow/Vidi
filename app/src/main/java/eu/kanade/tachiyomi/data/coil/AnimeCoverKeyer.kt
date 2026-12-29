@@ -15,7 +15,7 @@ class AnimeKeyer : Keyer<DomainAnime> {
             options.useBackground && data.hasCustomBackground() -> "anime;${data.id};${data.backgroundLastModified}"
             options.useBackground -> "anime;${data.backgroundUrl};${data.backgroundLastModified}"
             data.hasCustomCover() -> "anime;${data.id};${data.coverLastModified}"
-            else -> "anime;${data.thumbnailUrl};${data.coverLastModified}"
+            else -> "anime;${urlOrEntry(data.thumbnailUrl, data.id)};${data.coverLastModified}"
         }
         // <-- AY
     }
@@ -28,7 +28,12 @@ class AnimeCoverKeyer(
         return if (coverCache.getCustomCoverFile(data.animeId).exists()) {
             "anime;${data.animeId};${data.lastModified}"
         } else {
-            "anime;${data.url};${data.lastModified}"
+            "anime;${urlOrEntry(data.url, data.animeId)};${data.lastModified}"
         }
     }
 }
+
+// AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+/** Without a url it can still have a picture, which is not that of every other one without. */
+private fun urlOrEntry(url: String?, animeId: Long): String =
+    url?.takeIf { it.isNotBlank() } ?: "of-entry-$animeId"

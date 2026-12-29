@@ -88,6 +88,17 @@ class VideoFrameCache(
         }
     }
 
+    // AM (ENCRYPT_ONE)
+    /** Of a video that is encrypted now. */
+    @Synchronized
+    fun remove(key: String) {
+        try {
+            current()?.remove(key)
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "Could not remove a cached video frame" }
+        }
+    }
+
     // AM (ENCRYPTED_CACHE)
     @Synchronized
     fun clear() {

@@ -1,11 +1,15 @@
 package tachiyomi.source.local.io
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.storage.service.StorageManager
 import tachiyomi.domain.storage.service.StoragePreferences
 
@@ -17,6 +21,8 @@ class LocalSourceFileSystem(
     private val context: Context,
     private val storagePreferences: StoragePreferences,
     // <-- AM (EXTRA_LOCAL_FOLDERS)
+    // AM (LOCAL_NAMES)
+    val names: LocalNames,
 ) {
 
     fun getBaseDirectory(): UniFile? {
@@ -26,6 +32,49 @@ class LocalSourceFileSystem(
     fun getFilesInBaseDirectory(): List<UniFile> {
         return getBaseDirectory()?.listFiles().orEmpty().toList()
     }
+
+    // AM (ONE_QUERY_FOR_A_FOLDER) -->
+    /** A file, and what the listing of its folder says of it. */
+    class Listed(val file: UniFile, val isDirectory: Boolean, val lastModified: Long)
+
+    /**
+     * What is in [dir], or null if it cannot be read. For whoever needs to know this of all of
+     * them: a UniFile knows its name and nothing else, so that asking it for more is a query
+     * for each file, every time, at some milliseconds a piece. This is one for all.
+     */
+    fun list(dir: UniFile): List<Listed>? {
+        val files = dir.listFiles() ?: return null
+        val details = detailsIn(dir)
+        return files.map { file ->
+            details[file.uri]?.let { (isDirectory, lastModified) -> Listed(file, isDirectory, lastModified) }
+                ?: Listed(file, file.isDirectory, file.lastModified())
+        }
+    }
+
+    /** The files in [dir], without the folders. */
+    fun filesIn(dir: UniFile): List<UniFile> = list(dir).orEmpty().filterNot { it.isDirectory }.map { it.file }
+
+    /** Nothing where it is no folder the user has granted, and asking each file costs nothing. */
+    private fun detailsIn(dir: UniFile): Map<Uri, Pair<Boolean, Long>> {
+        val uri = dir.uri
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT || !DocumentsContract.isTreeUri(uri)) return emptyMap()
+        val details = HashMap<Uri, Pair<Boolean, Long>>()
+        try {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getDocumentId(uri))
+            context.contentResolver.query(children, DETAILS, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val child = DocumentsContract.buildDocumentUriUsingTree(uri, cursor.getString(0))
+                    val isDirectory = cursor.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR
+                    details[child] = isDirectory to if (cursor.isNull(2)) -1L else cursor.getLong(2)
+                }
+            }
+        } catch (e: Exception) {
+            // They are asked one by one, then.
+            logcat(LogPriority.WARN, e) { "ONE_QUERY_FOR_A_FOLDER could not list the details" }
+        }
+        return details
+    }
+    // <-- AM (ONE_QUERY_FOR_A_FOLDER)
 
     // AM (EXTRA_LOCAL_FOLDERS) -->
 
@@ -121,11 +170,8 @@ class LocalSourceFileSystem(
     /** [isAppGroup] over an already-listed [children], from [visibleChildren]. */
     fun isAppGroup(children: List<UniFile>): Boolean {
         if (children.isEmpty()) return false
-        // AM (LOCAL_SOURCE_NO_ISFILE_STAT): isFile is a provider stat query per
-        // child; !isDirectory is the same answer from the listing cursor, free.
-        // The old form scanned every child of a group with a stat each, and a
-        // group can hold hundreds.
-        return children.none { !it.isDirectory && Format.isSupported(it) } &&
+        // AM (ONE_QUERY_FOR_A_FOLDER): by name first, as isDirectory is a query for each.
+        return children.none { Format.isSupported(it) && !it.isDirectory } &&
             children.any { it.isDirectory }
     }
 
@@ -172,10 +218,58 @@ class LocalSourceFileSystem(
     fun getEntryTitle(url: String, file: UniFile?): String {
         if (firstSegmentGrant(url) != null) {
             val name = file?.name ?: resolveUrl(url)?.name
-            return name.orEmpty().ifBlank { url.substringAfterLast('/') }
+            // AM (LOCAL_NAMES)
+            return names.realNameOf(name.orEmpty()).ifBlank { url.substringAfterLast('/') }
         }
-        return url.substringAfterLast('/')
+        // AM (LOCAL_NAMES)
+        return names.realNameOf(url.substringAfterLast('/'))
     }
+
+    // AM (LOCAL_NAMES) -->
+    /** The folder called [name] in [parent], by the name it has or the one that is hidden. */
+    fun findDirectory(parent: UniFile, name: String): UniFile? {
+        parent.findFile(name)?.takeIf { it.isDirectory }?.let { return it }
+        return parent.listFiles().orEmpty().firstOrNull { child ->
+            if (!names.isHidden(child.name.orEmpty()) || !child.isDirectory) return@firstOrNull false
+            names.learn(child)
+            names.realNameOf(child.name.orEmpty()).equals(name, ignoreCase = true)
+        }
+    }
+
+    /**
+     * What the entry that was at [url] is at, whose name can have been hidden since, or shown.
+     * [title] is what to look for where nothing says what the hidden one was.
+     */
+    fun findEntryUrl(url: String, title: String): String {
+        if (url.isBlank() || resolve(url) != null) return url
+        val segments = url.split('/')
+        val grant = firstSegmentGrant(url)
+        var dir = (if (grant != null) extraRoot(grant) else getBaseDirectory()) ?: return url
+        val found = ArrayList<String>()
+        if (grant != null) found += segments.first()
+        for (index in found.size..segments.lastIndex) {
+            val segment = segments[index]
+            val real = names.realNameOf(segment)
+            val name = if (names.isHidden(real) && index == segments.lastIndex) title else real
+            dir = dir.findFile(segment)?.takeIf { it.isDirectory } ?: findDirectory(dir, name) ?: return url
+            found += dir.name ?: return url
+        }
+        return found.joinToString("/")
+    }
+
+    /** Whether [url] is that of a folder the user has granted, whose name is not Vidi's to change. */
+    fun isGrantedFolder(url: String): Boolean = '/' !in url && firstSegmentGrant(url) != null
+
+    /** The folders that everything is in, with null for one that cannot be reached now. */
+    fun getRoots(): List<UniFile?> = listOf(getBaseDirectory()) + extraRootUris().map(::extraRoot)
+
+    /** The file or folder at [url], and what it is in. */
+    fun findWithParent(url: String): Pair<UniFile, UniFile>? {
+        val above = url.substringBeforeLast('/', "")
+        val parent = (if (above.isEmpty()) getBaseDirectory() else resolveUrl(above)) ?: return null
+        return parent.findFile(url.substringAfterLast('/'))?.let { parent to it }
+    }
+    // <-- AM (LOCAL_NAMES)
 
     /** The granted folder [url]'s first segment names, or null when it names none. */
     private fun firstSegmentGrant(url: String): String? {
@@ -193,6 +287,12 @@ class LocalSourceFileSystem(
      * why extra folders need no change at those call sites.
      */
     private fun resolveUrl(url: String): UniFile? {
+        // AM (LOCAL_NAMES): or did, for who has looked it up before it was renamed.
+        val current = names.currentUrlOf(url)
+        return resolve(url) ?: if (current != url) resolve(current) else null
+    }
+
+    private fun resolve(url: String): UniFile? {
         if (url.isBlank()) return null
         firstSegmentGrant(url)?.let { treeUri ->
             val root = extraRoot(treeUri) ?: return null
@@ -218,5 +318,14 @@ class LocalSourceFileSystem(
 
     fun getFilesInAnimeDirectory(name: String): List<UniFile> {
         return getAnimeDirectory(name)?.listFiles().orEmpty().toList()
+    }
+
+    // AM (ONE_QUERY_FOR_A_FOLDER)
+    private companion object {
+        val DETAILS = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
     }
 }

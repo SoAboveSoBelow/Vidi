@@ -14,8 +14,11 @@ class ExtensionsRestorer(
 ) {
 
     fun restoreExtensions(extensions: List<BackupExtension>) {
+        if (extensions.isEmpty()) return
+        // AM (A_RESTORE_WRITES_ONCE)
+        val installed = context.packageManager.getInstalledPackages(0).mapTo(HashSet()) { it.packageName }
         extensions.forEach {
-            if (context.packageManager.getInstalledPackages(0).none { pkg -> pkg.packageName == it.pkgName }) {
+            if (it.pkgName !in installed) {
                 // save apk in files dir and open installer dialog
                 val file = File(context.cacheDir, "${it.pkgName}.apk")
                 file.writeBytes(it.apk)

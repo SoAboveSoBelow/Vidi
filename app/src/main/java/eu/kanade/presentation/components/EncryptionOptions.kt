@@ -26,6 +26,8 @@ data class FileEncryption(
     val isChanging: Boolean = false,
     /** In percent, or 0 while it waits its turn. */
     val progress: Int = 0,
+    /** Leaves it as it is, while it [isChanging]. */
+    val onCancel: () -> Unit = {},
 )
 
 @Composable
@@ -39,7 +41,12 @@ fun fileEncryptionOf(episodeId: Long): FileEncryption {
             .map { progress -> progress?.takeIf { it.episodeId == episodeId }?.percent ?: 0 }
             .distinctUntilChanged()
     }.collectAsState(initial = 0)
-    return FileEncryption(encryption.isAvailable, isChanging, progress)
+    return FileEncryption(
+        canChange = encryption.isAvailable,
+        isChanging = isChanging,
+        progress = progress,
+        onCancel = remember(episodeId) { { encryption.apply(listOf(episodeId), null) } },
+    )
 }
 
 /** What there is to choose for [episodeIds], kept up as it is carried out. */

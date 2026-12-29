@@ -2405,16 +2405,20 @@ private fun LazyGridScope.sharedEpisodeItems(
                     // let local/torrent one-file entries show a row thumbnail
                     // where extension entries correctly show none.
                     previewUrl = (
+                        // AM (THUMBNAIL_ON_DEMAND)
+                        // AM (DOWNLOADS_HAVE_THEIR_PICTURES): that of a download first,
+                        // as it needs no fetching.
                         if (item.singleEpisodeSource) {
-                            item.thumbnailUrl
+                            // Of one in a merge, also where its source has no cover.
+                            item.downloadFrameUrl
+                                .takeIf { item.sourcePictureUrl != null || anime.source == MERGED_SOURCE_ID }
+                                ?: item.sourcePictureUrl
                         } else {
-                            item.thumbnailUrl
-                                ?: item.episode.previewUrl?.takeIf { it.isNotBlank() }
-                                // AM (THUMBNAIL_ON_DEMAND)
-                                ?: item.downloadFrameUrl
+                            item.downloadFrameUrl ?: item.sourcePictureUrl
                         }
                         )
                         .takeIf { !it.isNullOrBlank() && showPreviews },
+                    otherPreviewUrl = item.sourcePictureUrl.takeIf { item.downloadFrameUrl != null },
                     // <-- AY
                     seen = item.episode.seen,
                     bookmark = item.episode.bookmark,

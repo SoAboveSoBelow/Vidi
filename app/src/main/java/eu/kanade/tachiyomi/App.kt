@@ -43,6 +43,7 @@ import eu.kanade.tachiyomi.data.coil.AnimeCoverKeyer
 import eu.kanade.tachiyomi.data.coil.AnimeImageFetcher
 import eu.kanade.tachiyomi.data.coil.AnimeKeyer
 import eu.kanade.tachiyomi.data.coil.BufferedSourceFetcher
+import eu.kanade.tachiyomi.data.coil.EncryptedPictureFetcher
 import eu.kanade.tachiyomi.data.coil.VideoFrameFetcher
 import eu.kanade.tachiyomi.data.connection.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connection.syncmiru.SyncDataJob
@@ -373,14 +374,19 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(this).apply {
             val callFactoryLazy = lazy { networkHelper.client }
+            // AM (ENCRYPT_ONE)
+            val vaultFilesLazy = lazy { graph.vaultFiles }
             // AM (THUMBNAIL_ON_DEMAND) -->
+            val downloadProviderLazy = lazy { graph.downloadProvider }
             val videoFrameFactory = VideoFrameFetcher.Factory(
                 frameCacheLazy = lazy { graph.videoFrameCache },
-                downloadProviderLazy = lazy { graph.downloadProvider },
+                downloadProviderLazy = downloadProviderLazy,
                 // AM (ENCRYPTED_DOWNLOADS)
-                vaultFilesLazy = lazy { graph.vaultFiles },
+                vaultFilesLazy = vaultFilesLazy,
             )
             // <-- AM (THUMBNAIL_ON_DEMAND)
+            // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+            val downloadedCoverLazy = lazy { graph.downloadedCover }
             components {
                 // NetworkFetcher.Factory
                 add(OkHttpNetworkFetcherFactory(callFactoryLazy::value))
@@ -393,6 +399,10 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                         graph.cacheFiles,
                         sourceManager,
                         videoFrameFactory,
+                        // AM (ENCRYPT_ONE)
+                        vaultFilesLazy,
+                        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                        downloadedCoverLazy,
                     ),
                 )
                 add(
@@ -403,10 +413,17 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                         backgroundCache,
                         sourceManager,
                         videoFrameFactory,
+                        // AM (ENCRYPT_ONE)
+                        vaultFilesLazy,
+                        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                        downloadProviderLazy,
+                        downloadedCoverLazy,
                     ),
                 )
                 // AM (THUMBNAIL_ON_DEMAND)
                 add(videoFrameFactory)
+                // AM (ENCRYPT_ONE)
+                add(EncryptedPictureFetcher.Factory(vaultFilesLazy))
                 // Keyer
                 add(AnimeCoverKeyer(coverCache))
                 add(AnimeKeyer())

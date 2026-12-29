@@ -179,6 +179,11 @@ class SecurityPreferences(
     val vaultIsUpdatingLibrary: Preference<Boolean> =
         preferenceStore.getBoolean(Preference.appStateKey("vault_is_updating_library"), false)
 
+    // AM (LOCAL_NAMES)
+    /** The names of local files there are are to follow the settings as well. */
+    val vaultUpdatesLocal: Preference<Boolean> =
+        preferenceStore.getBoolean(Preference.appStateKey("vault_updates_local"), false)
+
     /** The download being replaced with an encrypted one, and where the old one is, until it is gone. */
     val vaultReplacing: Preference<String> =
         preferenceStore.getString(Preference.appStateKey("vault_replacing"), "")
@@ -231,7 +236,7 @@ class SecurityPreferences(
         get() = listOf(
             vaultPassword, vaultOnDevice, vaultKeptUntil, vaultOtherPasswords, vaultOldPasswords,
             vaultIsPasswordNew, vaultIsUnencrypting, vaultIsUpdatingLibrary, vaultToUpdate, vaultToDecrypt,
-            vaultUnopened, vaultChosen,
+            vaultUnopened, vaultChosen, vaultUpdatesLocal,
         )
 
     // AM (DUMMY_PASSWORD)
@@ -243,7 +248,7 @@ class SecurityPreferences(
             vaultBackupKey, vaultBackupHeader, vaultBackupPasswords, vaultBackupFor, vaultOtherPasswords,
             vaultOldPasswords, overwritePasswords, vaultIsPasswordNew, vaultIsUnencrypting, vaultToUpdate, vaultToDecrypt,
             vaultIsUpdatingLibrary, vaultReplacing, vaultUnopened, encryptedDownloadsToFind, encryptedDownloadsFound, hasAskedForDownloads,
-            isCacheEncrypted, vaultChosen,
+            isCacheEncrypted, vaultChosen, vaultUpdatesLocal,
         )
     // <-- AM (ENCRYPTED_DOWNLOADS)
 

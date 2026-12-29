@@ -16,7 +16,10 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.cache.BackgroundCache
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.coil.AnimeImageFetcher.Companion.USE_CUSTOM_COVER_KEY
+import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.vault.VaultFiles
 import eu.kanade.tachiyomi.network.await
+import kotlinx.coroutines.CancellationException
 import logcat.LogPriority
 import okhttp3.CacheControl
 import okhttp3.Call
@@ -28,6 +31,7 @@ import okio.Source
 import okio.buffer
 import okio.source
 import tachiyomi.core.common.cache.CacheFiles
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeCover
@@ -48,7 +52,8 @@ import java.io.IOException
  */
 class AnimeImageFetcher(
     private val url: String?,
-    private val isLibraryAnime: Boolean,
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES): not only of what is in the library.
+    private val isKeptLazy: Lazy<Boolean>,
     private val options: Options,
     private val coverFileLazy: Lazy<File?>,
     private val customCoverFileLazy: Lazy<File>,
@@ -60,6 +65,11 @@ class AnimeImageFetcher(
     private val cacheFiles: CacheFiles,
     // AM (THUMBNAIL_ON_DEMAND)
     private val videoFrameFactory: VideoFrameFetcher.Factory,
+    // AM (ENCRYPT_ONE)
+    private val vaultFilesLazy: Lazy<VaultFiles>,
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+    /** The url of a picture for where there is none, or it cannot be had. */
+    private val otherUrlOf: suspend () -> String?,
 ) : Fetcher {
 
     private val diskCacheKey: String
@@ -76,9 +86,45 @@ class AnimeImageFetcher(
             }
         }
 
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES) -->
+        return try {
+            fetchFromUrl()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fetchOther() ?: throw e
+        }
+    }
+
+    private suspend fun fetchOther(): FetchResult? = try {
+        withIOContext { otherUrlOf() }?.let { other ->
+            if (VideoFrameUrl.isFrameUrl(other)) {
+                videoFrameFactory.create(other, options).fetch()
+            } else {
+                // Beside a local file, or in it.
+                withIOContext { vaultFilesLazy.value.pictureAt(other.toUri()) }
+                    ?.let(EncryptedPictureFetcher::resultOf)
+                    ?: fileUriLoader(other)
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logcat(LogPriority.VERBOSE, e) { "No picture in what is downloaded either" }
+        null
+    }
+
+    private suspend fun fetchFromUrl(): FetchResult {
+        // <-- AM (DOWNLOADS_HAVE_THEIR_PICTURES)
         // diskCacheKey is thumbnail_url
         if (url == null) error("No cover specified")
-        return when (getResourceType(url)) {
+        val type = getResourceType(url)
+        // AM (ENCRYPT_ONE)
+        if (type == Type.File || type == Type.URI) {
+            withIOContext { vaultFilesLazy.value.pictureAt(url.toUri()) }
+                ?.let { return EncryptedPictureFetcher.resultOf(it) }
+        }
+        return when (type) {
             Type.File -> fileLoader(File(url.substringAfter("file://")))
             Type.URI -> fileUriLoader(url)
             Type.URL -> httpLoader()
@@ -114,16 +160,21 @@ class AnimeImageFetcher(
     }
 
     private suspend fun httpLoader(): FetchResult {
-        // Only cache separately if it's a library item
-        val libraryCoverCacheFile = if (isLibraryAnime) {
-            coverFileLazy.value ?: error("No cover specified")
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES): one that has been kept is there for whoever asks,
+        // also where nothing says what it was kept for.
+        val coverCacheFile = coverFileLazy.value
+        // AM (ENCRYPTED_CACHE)
+        if (
+            coverCacheFile != null && options.diskCachePolicy.readEnabled &&
+            withIOContext { cacheFiles.isReadable(coverCacheFile) }
+        ) {
+            return fileLoader(coverCacheFile)
+        }
+        // Only cache separately if it's a library item, or has downloads
+        val libraryCoverCacheFile = if (isKeptLazy.value) {
+            coverCacheFile ?: error("No cover specified")
         } else {
             null
-        }
-        // AM (ENCRYPTED_CACHE)
-        val isKept = libraryCoverCacheFile?.let(cacheFiles::isReadable) == true
-        if (libraryCoverCacheFile != null && isKept && options.diskCachePolicy.readEnabled) {
-            return fileLoader(libraryCoverCacheFile)
         }
 
         var snapshot = readFromDiskCache()
@@ -326,6 +377,11 @@ class AnimeImageFetcher(
         private val sourceManager: SourceManager,
         // AM (THUMBNAIL_ON_DEMAND)
         private val videoFrameFactory: VideoFrameFetcher.Factory,
+        // AM (ENCRYPT_ONE)
+        private val vaultFilesLazy: Lazy<VaultFiles>,
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+        private val downloadProviderLazy: Lazy<DownloadProvider>,
+        private val downloadedCoverLazy: Lazy<DownloadedCover>,
     ) : Fetcher.Factory<Anime> {
 
         override fun create(data: Anime, options: Options, imageLoader: ImageLoader): Fetcher {
@@ -348,7 +404,7 @@ class AnimeImageFetcher(
 
             return AnimeImageFetcher(
                 url = url,
-                isLibraryAnime = data.favorite,
+                isKeptLazy = lazy { data.favorite || downloadProviderLazy.value.hasDownloads(data) },
                 options = options,
                 coverFileLazy = coverCacheLazy,
                 customCoverFileLazy = customCoverCacheLazy,
@@ -360,6 +416,10 @@ class AnimeImageFetcher(
                 cacheFiles = cacheFiles,
                 // AM (THUMBNAIL_ON_DEMAND)
                 videoFrameFactory = videoFrameFactory,
+                // AM (ENCRYPT_ONE)
+                vaultFilesLazy = vaultFilesLazy,
+                // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                otherUrlOf = { if (isBackground) null else downloadedCoverLazy.value.frameUrlOf(data.id, url) },
             )
         }
     }
@@ -372,12 +432,16 @@ class AnimeImageFetcher(
         private val sourceManager: SourceManager,
         // AM (THUMBNAIL_ON_DEMAND)
         private val videoFrameFactory: VideoFrameFetcher.Factory,
+        // AM (ENCRYPT_ONE)
+        private val vaultFilesLazy: Lazy<VaultFiles>,
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+        private val downloadedCoverLazy: Lazy<DownloadedCover>,
     ) : Fetcher.Factory<AnimeCover> {
 
         override fun create(data: AnimeCover, options: Options, imageLoader: ImageLoader): Fetcher {
             return AnimeImageFetcher(
                 url = data.url,
-                isLibraryAnime = data.isAnimeFavorite,
+                isKeptLazy = lazyOf(data.isAnimeFavorite),
                 options = options,
                 coverFileLazy = lazy { coverCache.getCoverFile(data.url) },
                 customCoverFileLazy = lazy { coverCache.getCustomCoverFile(data.animeId) },
@@ -389,6 +453,10 @@ class AnimeImageFetcher(
                 cacheFiles = cacheFiles,
                 // AM (THUMBNAIL_ON_DEMAND)
                 videoFrameFactory = videoFrameFactory,
+                // AM (ENCRYPT_ONE)
+                vaultFilesLazy = vaultFilesLazy,
+                // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                otherUrlOf = { downloadedCoverLazy.value.frameUrlOf(data.animeId, data.url) },
             )
         }
     }

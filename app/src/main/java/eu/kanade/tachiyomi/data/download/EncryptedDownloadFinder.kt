@@ -11,6 +11,8 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences.HiddenName
+import eu.kanade.tachiyomi.data.cache.VideoFrameCache
+import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.trash.TrashManager
 import eu.kanade.tachiyomi.data.vault.AgeFile
 import eu.kanade.tachiyomi.data.vault.EncryptedDownload
@@ -18,8 +20,10 @@ import eu.kanade.tachiyomi.data.vault.EpisodeDetails
 import eu.kanade.tachiyomi.data.vault.Scrypt
 import eu.kanade.tachiyomi.data.vault.Vault
 import eu.kanade.tachiyomi.data.vault.VaultFiles
+import eu.kanade.tachiyomi.data.vault.WorkKeys
 import eu.kanade.tachiyomi.ui.player.PlayerMediaHolder
 import eu.kanade.tachiyomi.util.storage.DiskUtil
+import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.toast
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -38,8 +42,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
@@ -62,6 +66,7 @@ import tachiyomi.domain.storage.service.StorageManager
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.source.local.LocalSource
 import java.util.concurrent.atomic.AtomicBoolean
+import tachiyomi.source.local.image.VideoFrameUrl
 
 /**
  * Finds out what the encrypted downloads are that Vidi has no record of - after a
@@ -92,6 +97,7 @@ class EncryptedDownloadFinder(
     // AM (ENCRYPT_ONE) -->
     private val choices: EncryptionChoices,
     private val localFiles: LocalFileEncrypter,
+    private val videoFrameCache: VideoFrameCache,
     // <-- AM (ENCRYPT_ONE)
 ) {
 
@@ -147,10 +153,11 @@ class EncryptedDownloadFinder(
             while (true) {
                 if (wake.tryReceive().isFailure) {
                     // All there was to do is done, or cannot be for now.
-                    stopInBackground()
+                    libraryWork.value = emptyList()
+                    vault.endWork()
+                    _isUpdating.value = false
                     wake.receive()
                 }
-                if (isHoldWanted.getAndSet(false)) vault.hold()
                 try {
                     goThrough()
                 } catch (e: CancellationException) {
@@ -160,38 +167,174 @@ class EncryptedDownloadFinder(
                 }
             }
         }
-        vault.onResumed.onEach { check() }.launchIn(scope)
+        vault.onResumed.onEach {
+            // AM (ENCRYPT_ONE): the system lets it run for so long, and longer once the user is back.
+            if (choices.progress.value != null || isUpdating.value) LibraryEncryptionJob.keepRunning(context)
+            // AM (KEYS_SET_ASIDE)
+            context.cancelNotification(Notifications.ID_LIBRARY_ENCRYPTION_WAITING)
+            check()
+        }.launchIn(scope)
         // AM (ENCRYPT_ONE)
         choices.chosen.onEach { if (it.isNotEmpty()) check() }.launchIn(scope)
-        choices.progress.map { it != null }.distinctUntilChanged().filter { it }
+        merge(choices.progress.map { it != null }.distinctUntilChanged(), isUpdating).filter { it }
             .onEach { LibraryEncryptionJob.start(context) }.launchIn(scope)
-        // The pass key can be wiped meanwhile, and that ends it.
-        vault.isHeld.drop(1).filter { !it }.onEach { _isInBackground.value = false }.launchIn(scope)
+        // AM (KEYS_SET_ASIDE)
+        scope.launch { prepareAhead() }
         check()
     }
 
-    private val isHoldWanted = AtomicBoolean()
-    private val _isInBackground = MutableStateFlow(false)
+    private val _isUpdating = MutableStateFlow(false)
 
-    /** Whether what the user asked for goes on after they leave. See LibraryEncryptionJob. */
-    val isInBackground = _isInBackground.asStateFlow()
+    /** Whether any of [changesLeft] is being changed, with the user there or not. */
+    val isUpdating = _isUpdating.asStateFlow()
 
-    /** It goes on while Vidi is open, then. */
-    fun stopInBackground() {
-        // One that has been asked for since is still to begin.
-        if (isHoldWanted.get()) return
-        vault.release()
-        _isInBackground.value = false
+    /** The user does not want the rest of [updateLibrary] any more. */
+    @Volatile
+    private var isCancelled = false
+
+    /** Whether [cancelUpdating] stops any of it. A new password goes on to all there is. */
+    val canCancel: Boolean
+        get() = preferences.vaultIsUpdatingLibrary.get() || preferences.vaultIsUnencrypting.get() ||
+            preferences.vaultToDecrypt.get().isNotEmpty()
+
+    /** Leaves the one that has begun as it was, and those after it. */
+    fun cancelUpdating() {
+        // In this order, or it could begin on them between the two.
+        preferences.vaultIsUpdatingLibrary.set(false)
+        preferences.vaultUpdatesLocal.set(false)
+        preferences.vaultIsUnencrypting.set(false)
+        vault.noteDecrypted(preferences.vaultToDecrypt.get())
+        isCancelled = true
     }
 
-    private fun begin(inBackground: Boolean) {
-        if (inBackground) {
-            isHoldWanted.set(true)
-            _isInBackground.value = true
-            LibraryEncryptionJob.start(context)
+    private fun stopIfCancelled() {
+        if (isCancelled) throw EncryptionChoices.Stopped()
+    }
+
+    // AM (KEYS_SET_ASIDE) -->
+    /** Something to change, known by [name], and the keys that takes, by what each is for. */
+    private class Work(val name: String, val needs: suspend () -> Map<String, WorkKeys.Needs>)
+
+    /** What there is to do beside what the user has chosen, in that order. */
+    private val libraryWork = MutableStateFlow(emptyList<Work>())
+
+    /** Whether there is more to do once the user opens Vidi. */
+    val isWaiting: Boolean
+        get() = vault.hasPassword && !vault.isOpen.value && (
+            choices.left > 0 || canCancel ||
+                preferences.vaultIsPasswordNew.get() || preferences.vaultToUpdate.get().isNotEmpty()
+            )
+
+    /**
+     * Has the keys set aside to what is to be done, as long as the vault is open: whatever there
+     * are keys to by the time the user leaves goes on without them.
+     */
+    private suspend fun prepareAhead() {
+        while (true) {
+            val next = nextToPrepare()
+            if (next.isEmpty()) {
+                combine(vault.isOpen, vault.readyWork, choices.chosen, libraryWork) { _, _, _, _ -> }
+                    .first { nextToPrepare().isNotEmpty() }
+                continue
+            }
+            val needs = HashMap<String, WorkKeys.Needs>()
+            for (work in next) {
+                try {
+                    // What it shares with another is there already, or comes with that.
+                    needs += work.needs().filterKeys { it !in needs && it !in vault.readyWork.value }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.WARN, e) { "ENCRYPTED_DOWNLOADS could not look into what to change" }
+                }
+                // Whatever is wrong with it comes out when its turn does.
+                needs.getOrPut(work.name) { WorkKeys.Needs() }
+            }
+            try {
+                vault.prepareWork(needs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "ENCRYPTED_DOWNLOADS could not set keys aside" }
+                delay(1.seconds)
+            }
         }
-        check()
     }
+
+    private fun nextToPrepare(): List<Work> {
+        // AM (DUMMY_PASSWORD)
+        if (!vault.isOpen.value || Decoy.isActive(context)) return emptyList()
+        val ready = vault.readyWork.value
+        val chosen = choices.chosen.value.asSequence().map { (episodeId, isToEncrypt) ->
+            val name = choices.noteOf(episodeId, isToEncrypt)
+            Work(name) { needsOfChosen(name, episodeId, isToEncrypt) }
+        }
+        return (chosen + libraryWork.value).filter { it.name !in ready }.take(PREPARED_AT_ONCE).toList()
+    }
+
+    private suspend fun needsOfChosen(
+        name: String,
+        episodeId: Long,
+        isToEncrypt: Boolean,
+    ): Map<String, WorkKeys.Needs> {
+        val episode = episodeRepository.getEpisodeById(episodeId) ?: return emptyMap()
+        val anime = animeRepository.getAnimeById(episode.animeId)
+        if (anime.source == LocalSource.ID) {
+            return folderNeeds(anime, isToEncrypt) + (name to localFiles.needsOf(anime, episode, isToEncrypt))
+        }
+        val location = registry.snapshot.locate(anime.source, episode.url) ?: return emptyMap()
+        return mapOf(name to if (isToEncrypt) WorkKeys.Needs(newFiles = 1) else needsOf(location))
+    }
+
+    /** Only once for all that are in it. */
+    private fun folderNeeds(anime: Anime, isToEncrypt: Boolean): Map<String, WorkKeys.Needs> {
+        val name = "folder:${anime.id}:$isToEncrypt"
+        if (name in vault.readyWork.value) return emptyMap()
+        return mapOf(name to localFiles.needsOfFolder(anime.url, isToEncrypt))
+    }
+
+    /** What it takes to have [location] follow the settings, or be decrypted. */
+    private fun needsOf(location: DownloadRegistry.Location): WorkKeys.Needs {
+        if (!location.isEncrypted) return WorkKeys.Needs(newFiles = 1)
+        val header = provider.resolve(location)?.takeIf(VaultFiles::isEncrypted)?.let(vaultFiles::headerOf)
+        return WorkKeys.Needs(files = listOfNotNull(header))
+    }
+
+    private fun workOf(location: DownloadRegistry.Location): Work {
+        val name = nameOf(location)
+        return Work(name) { mapOf(name to needsOf(location)) }
+    }
+
+    private fun nameOf(location: DownloadRegistry.Location): String =
+        "download:${location.sourceId}:${location.episodeKey}"
+
+    private fun workOfNames(animeId: Long): Work {
+        val name = namesOf(animeId)
+        return Work(name) {
+            val anime = animeRepository.getAnimeById(animeId)
+            folderNeeds(anime, isToEncrypt = false) + (name to localFiles.needsOfNames(anime))
+        }
+    }
+
+    private fun namesOf(animeId: Long): String = "names:$animeId"
+
+    /**
+     * Returns once there are the keys to do what [name] stands for. False if that takes the
+     * user, as the vault closed before there were. It is to be one of [libraryWork].
+     */
+    private suspend fun awaitReady(name: String): Boolean {
+        combine(vault.isOpen, vault.readyWork) { isOpen, ready -> !isOpen || name in ready }.first { it }
+        return name in vault.readyWork.value
+    }
+
+    /** What the user has chosen that can be done next. Null if there is nothing, or it takes them. */
+    private suspend fun nextChosen(): Pair<Long, Boolean>? {
+        fun ready() = choices.next { it in vault.readyWork.value }
+        combine(vault.isOpen, vault.readyWork, choices.chosen) { _, _, _ -> }
+            .first { !vault.isOpen.value || choices.next() == null || ready() != null }
+        return ready()
+    }
+    // <-- AM (KEYS_SET_ASIDE)
 
     private fun check() {
         wake.trySend(Unit)
@@ -221,23 +364,49 @@ class EncryptedDownloadFinder(
         return sample.isNotEmpty() && vault.askForDownloads(sample)
     }
 
-    /** Has every download follow the settings as they are, or decrypted if they are not to be encrypted. */
-    suspend fun updateLibrary(inBackground: Boolean) {
+    /**
+     * Has every download follow the settings as they are, or decrypted if they are not to be
+     * encrypted. And all there is in the local source, if [includesLocal].
+     */
+    suspend fun updateLibrary(includesLocal: Boolean) {
         if (!vault.encryptsDownloads) {
-            // Which asks about the background along with the password.
-            vault.awaitUnencrypt(::begin)
+            vault.awaitUnencrypt { isLocalToo ->
+                updateLocal(isLocalToo, isToEncrypt = false)
+                check()
+            }
         } else if (vault.awaitOpen()) {
             preferences.vaultIsUpdatingLibrary.set(true)
-            begin(inBackground)
+            updateLocal(includesLocal, isToEncrypt = true)
+            check()
         }
     }
+
+    // AM (LOCAL_NAMES)
+    private fun updateLocal(isIncluded: Boolean, isToEncrypt: Boolean) {
+        preferences.vaultUpdatesLocal.set(isIncluded)
+        if (isIncluded) choices.applyToLocal(isToEncrypt)
+    }
+
+    // AM (ENCRYPT_ONE)
+    /** Whether the pictures of local files have been gone through since Vidi started. */
+    private val arePicturesChanged = AtomicBoolean()
 
     private suspend fun goThrough() {
         // AM (DUMMY_PASSWORD): not even that there are any.
         if (Decoy.isActive(context)) return
+        isCancelled = false
         vaultFiles.finishRelocking()
         // AM (ENCRYPT_ONE): ahead of the rest, as the user is waiting for it.
+        // AM (LOCAL_NAMES): before anything goes by the names in it.
+        localFiles.finishMove()
         changeChosen()
+        if (vault.hasPassword && vault.isOpen.value) {
+            // AM (KEYS_SET_ASIDE)
+            localFiles.finishFolders()
+            // One set while the vault was closed is encrypted as soon as it is not.
+            val isAnyLeft = localFiles.isAnyPictureLeft.getAndSet(false)
+            if (arePicturesChanged.compareAndSet(false, true) || isAnyLeft) localFiles.changeAllPictures()
+        }
         // Read before looking: whatever is asked for from here on is for the next time.
         val reasons = preferences.encryptedDownloadsToFind.get()
         val isFinding = reasons != preferences.encryptedDownloadsFound.get()
@@ -246,15 +415,36 @@ class EncryptedDownloadFinder(
         val toDecrypt = preferences.vaultToDecrypt.get()
         val isUnencrypting = preferences.vaultIsUnencrypting.get()
         val isUpdatingLibrary = preferences.vaultIsUpdatingLibrary.get()
-        val isUpdating = isUpdatingLibrary || isPasswordNew || isUnencrypting || toUpdate.isNotEmpty() || toDecrypt.isNotEmpty()
+        // AM (LOCAL_NAMES)
+        val isUpdatingLocal = preferences.vaultUpdatesLocal.get()
+        val isUpdating = isUpdatingLibrary || isUpdatingLocal || isPasswordNew || isUnencrypting ||
+            toUpdate.isNotEmpty() || toDecrypt.isNotEmpty()
         if (!isFinding && !isUpdating) return
         // Without a password there is nothing to do but ask, and that is done once.
         if (!vault.hasPassword && preferences.hasAskedForDownloads.get() && lockedAt == reasons) return
-        if (vault.hasPassword && !vault.canWork) return
+        if (vault.hasPassword && !vault.isOpen.value) return
+        // AM (LOCAL_NAMES): only named again, so the user need not wait for the downloads.
+        if (vault.hasPassword && isUpdatingLocal) {
+            val ids = localFiles.entriesToName()
+            // AM (KEYS_SET_ASIDE): to all of it, as the user can leave during this.
+            libraryWork.value = ids.map(::workOfNames) +
+                if (isUpdatingLibrary) changingDownloads().values.flatten().map(::workOf) else emptyList()
+            if (ids.isNotEmpty()) _isUpdating.value = true
+            val isDone = localFiles.followNames(ids) { id ->
+                changeChosen()
+                !isCancelled && awaitReady(namesOf(id))
+            }
+            if (!isDone) {
+                if (isUpdatingLibrary) followSettings(emptyList())
+                return
+            }
+            preferences.vaultUpdatesLocal.set(false)
+        }
 
         val files = walk() ?: return
         // AM (ENCRYPT_ONE)
-        val local = if (isPasswordNew || toUpdate.isNotEmpty()) localFiles.findEncrypted() else emptyList()
+        val isForLocal = vault.hasPassword && (isFinding || isPasswordNew || toUpdate.isNotEmpty())
+        val local = if (isForLocal) localFiles.findEncrypted() else emptyList()
         if (files.isEmpty() && local.isEmpty()) {
             setLocked(emptyList())
             preferences.encryptedDownloadsFound.set(reasons)
@@ -277,7 +467,7 @@ class EncryptedDownloadFinder(
             return
         }
         if (isFinding) {
-            if (!find(files)) return
+            if (!find(files + local)) return
             preferences.encryptedDownloadsFound.set(reasons)
         }
         if (isPasswordNew || isUnencrypting) {
@@ -333,7 +523,9 @@ class EncryptedDownloadFinder(
         val locked = ArrayList<Found>()
         val scrypt = Scrypt()
         while (left.isNotEmpty()) {
-            if (!vault.canWork) return false
+            // AM (ENCRYPT_ONE): each of these takes a while, and the user is waiting for that.
+            changeChosen()
+            if (!vault.isOpen.value) return false
             val shown = onScreen?.let { (sourceId, url) -> sourceId to DownloadRegistry.key(url) }
             val next = next(left, known, shown) { it.folder }
             left -= next
@@ -341,13 +533,15 @@ class EncryptedDownloadFinder(
             if (!vault.canOpen(file)) {
                 if (!vault.unlockWithKnown(file, scrypt)) {
                     // Closed since, rather than none of the passwords being the one.
-                    if (!vault.canWork) return false
+                    if (!vault.isOpen.value) return false
+                    // AM (ENCRYPT_ONE): one of those is asked for when it is played.
+                    if (next.isLocal) continue
                     known.addLocked(next.folder)
                     if (file.hasPassword) locked += next
                     continue
                 }
             }
-            if (next.path !in recorded) record(next, known)
+            if (!next.isLocal && next.path !in recorded) record(next, known)
         }
         setLocked(locked)
         return true
@@ -392,13 +586,22 @@ class EncryptedDownloadFinder(
         val (decrypting, locking) = changes.partition { it.isToDecrypt }
         val left = AtomicInteger(changes.size)
         _changesLeft.value = left.get()
+        if (changes.isNotEmpty()) _isUpdating.value = true
         val failed = ConcurrentHashMap.newKeySet<String>()
+
+        // AM (KEYS_SET_ASIDE)
+        fun nameOf(change: Change) = "file:${change.id}"
+
+        // Another password takes the user's, and so the user. For decrypting each has its own key.
+        suspend fun mayChange(change: Change): Boolean =
+            if (change.isToDecrypt) awaitReady(nameOf(change)) else vault.isOpen.value
 
         /** Whether it got to the end of them: something new for all of them starts this over. */
         suspend fun work(changes: ConcurrentLinkedQueue<Change>, change: suspend (Found) -> Boolean): Boolean {
             while (true) {
                 if (isInterrupted()) return false
                 val next = changes.poll() ?: return true
+                if (!mayChange(next)) return false
                 try {
                     if (!change(next.found)) {
                         logcat(LogPriority.WARN) { "ENCRYPTED_DOWNLOADS ${next.found.name} stays as it is" }
@@ -406,8 +609,10 @@ class EncryptedDownloadFinder(
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (_: EncryptionChoices.Stopped) {
+                    logcat { "ENCRYPTED_DOWNLOADS ${next.found.name} was cancelled" }
                 } catch (e: Exception) {
-                    if (!vault.canWork) return false
+                    if (!mayChange(next)) return false
                     // Another time, then. One that is to be decrypted most likely lacks the room.
                     logcat(LogPriority.ERROR, e) { "ENCRYPTED_DOWNLOADS could not change ${next.found.name}" }
                     if (!next.isToDecrypt) failed += next.id
@@ -420,10 +625,23 @@ class EncryptedDownloadFinder(
             }
         }
 
+        // AM (KEYS_SET_ASIDE)
+        libraryWork.value = decrypting.map { change ->
+            Work(nameOf(change)) {
+                mapOf(nameOf(change) to WorkKeys.Needs(listOfNotNull(vaultFiles.headerOf(change.found.file))))
+            }
+        } + if (preferences.vaultIsUpdatingLibrary.get()) {
+            // Which comes after this.
+            changingDownloads().values.flatten().map(::workOf)
+        } else {
+            emptyList()
+        }
+
         // The time goes into the password, which each file has to be given apart, and not
         // into reading and writing. So as many at once as there are cores and memory for.
         val queue = ConcurrentLinkedQueue(locking)
-        val workers = Scrypt.workersFor(minOf(MAX_WORKERS, Runtime.getRuntime().availableProcessors() / 2, locking.size))
+        val cores = Runtime.getRuntime().availableProcessors() / 2
+        val workers = Scrypt.workersFor(minOf(Vault.MAX_WORKERS, cores, locking.size))
         val isLocked = coroutineScope {
             List(workers) {
                 async {
@@ -434,7 +652,10 @@ class EncryptedDownloadFinder(
         }
         if (!isLocked) return
         // One left as it is counts as well: turning encryption on calls the rest of them off.
-        if (!work(ConcurrentLinkedQueue(decrypting)) { vault.encryptsDownloads || decrypt(it) }) return
+        val isDecrypted = work(ConcurrentLinkedQueue(decrypting)) { found ->
+            vault.encryptsDownloads || isCancelled || decrypt(found) { stopIfCancelled() }
+        }
+        if (!isDecrypted) return
         // Whatever is left is no download, or gone.
         vault.noteUpdated(toUpdate - failed)
         vault.noteDecrypted(toDecrypt)
@@ -444,7 +665,7 @@ class EncryptedDownloadFinder(
     }
 
     private fun isInterrupted(): Boolean =
-        preferences.vaultIsPasswordNew.get() || preferences.vaultIsUnencrypting.get() || !vault.canWork
+        preferences.vaultIsPasswordNew.get() || preferences.vaultIsUnencrypting.get()
 
     // --- A download that is locked -----------------------------------------------------
 
@@ -492,21 +713,24 @@ class EncryptedDownloadFinder(
      * out from what is there each time, so it can stop anywhere and go on another time.
      */
     private suspend fun followSettings(files: List<Found>) {
+        if (isCancelled) return
         finishReplacing()
+        val hides = vault.hiddenDownloadNames
+        val changing = changingDownloads(hides)
+        // AM (KEYS_SET_ASIDE)
+        libraryWork.value = changing.values.flatten().map(::workOf)
         // A source is named by its extension, which may not have loaded yet.
         withTimeoutOrNull(30.seconds) { sourceManager.isInitialized.first { it } }
-        val hides = vault.hiddenDownloadNames
         if (preferences.overwritePasswords.get()) {
             val others = files.mapNotNull { vaultFiles.headerOf(it.file) }.filter(vault::isOthers)
             if (others.isNotEmpty()) vault.noteToUpdate(others.mapTo(HashSet(), vault::idOf))
         }
 
-        val changing = registry.snapshot.all()
-            .filterNot { follows(it, hides) || isTrashed(it) }
-            .distinctBy { it.path }
-            .groupBy { it.sourceId to it.animeKey }
         var left = changing.values.sumOf { it.size }
+        if (left > 0) _isUpdating.value = true
         var putOff = 0
+        // AM (KEYS_SET_ASIDE)
+        var waiting = 0
         val entriesOf = HashMap<Long, Map<Long, Anime>>()
         for ((owner, locations) in changing) {
             val (sourceId, animeKey) = owner
@@ -518,6 +742,10 @@ class EncryptedDownloadFinder(
             for (location in locations) {
                 // AM (ENCRYPT_ONE): there can be hours of these, and the user is waiting for that.
                 changeChosen()
+                if (isCancelled) {
+                    _changesLeft.value = 0
+                    return
+                }
                 _changesLeft.value = left
                 if (!vault.encryptsDownloads) {
                     preferences.vaultIsUpdatingLibrary.set(false)
@@ -526,7 +754,8 @@ class EncryptedDownloadFinder(
                 }
                 // Something new for all of them, which starts this over.
                 if (preferences.vaultIsPasswordNew.get() || hides != vault.hiddenDownloadNames) return check()
-                if (!vault.canWork) return
+                // AM (KEYS_SET_ASIDE)
+                if (!awaitReady(nameOf(location))) return
                 // AM (ENCRYPT_ONE): what is not encrypted yet can be while it plays.
                 if (location.isEncrypted && isInPlayer(location)) {
                     putOff++
@@ -537,22 +766,27 @@ class EncryptedDownloadFinder(
                     val episode = episodes[location.episodeKey]
                     when {
                         location.isEncrypted -> rename(location, hides)
-                        anime != null && episode != null -> encrypt(location, anime, episode, hides)
+                        anime != null && episode != null ->
+                            encrypt(location, anime, episode, hides) { stopIfCancelled() }
                         else -> false
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (_: EncryptionChoices.Stopped) {
+                    false
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e) { "ENCRYPTED_DOWNLOADS could not change ${location.name}" }
                     false
                 }
                 if (!isDone) logcat(LogPriority.WARN) { "ENCRYPTED_DOWNLOADS ${location.name} stays as it is" }
+                // AM (KEYS_SET_ASIDE): for when it is open again, in case that was all it took.
+                if (!isDone && !isCancelled && !vault.isOpen.value) waiting++
             }
         }
-        _changesLeft.value = putOff
-        if (putOff == 0) {
+        _changesLeft.value = putOff + waiting
+        if (putOff == 0 && waiting == 0) {
             preferences.vaultIsUpdatingLibrary.set(false)
-        } else {
+        } else if (putOff > 0) {
             scope.launch {
                 delay(PUT_OFF_FOR)
                 check()
@@ -560,6 +794,14 @@ class EncryptedDownloadFinder(
         }
         if (preferences.vaultToUpdate.get().isNotEmpty()) check()
     }
+
+    /** Those that do not follow the settings yet, by the entry they are of. */
+    private fun changingDownloads(
+        hides: Set<HiddenName> = vault.hiddenDownloadNames,
+    ): Map<Pair<Long, Long>, List<DownloadRegistry.Location>> = registry.snapshot.all()
+        .filterNot { follows(it, hides) || isTrashed(it) }
+        .distinctBy { it.path }
+        .groupBy { it.sourceId to it.animeKey }
 
     private fun follows(location: DownloadRegistry.Location, hides: Set<HiddenName>): Boolean =
         location.isEncrypted &&
@@ -588,10 +830,12 @@ class EncryptedDownloadFinder(
     }
 
     private suspend fun changeAllChosen() {
-        while (vault.canWork) {
-            val (episodeId, isToEncrypt) = choices.next() ?: return
-            val episode = episodeRepository.getEpisodeById(episodeId)
+        // AM (DUMMY_PASSWORD): there is nothing of it in the other Vidi.
+        while (!Decoy.isActive(context)) {
+            val (episodeId, isToEncrypt) = nextChosen() ?: return
+            var episode: Episode? = null
             val isDone = try {
+                episode = episodeRepository.getEpisodeById(episodeId)
                 if (episode == null) true else changeChosen(episode, isToEncrypt)
             } catch (e: CancellationException) {
                 throw e
@@ -601,8 +845,11 @@ class EncryptedDownloadFinder(
                 logcat(LogPriority.ERROR, e) { "ENCRYPTED_DOWNLOADS could not change ${episode?.name}" }
                 false
             }
-            // The vault closed on it, and it is done when that opens again.
-            if (!isDone && !vault.canWork) return
+            // It can have taken more keys than were there, and is done when the vault opens again.
+            if (!isDone && !vault.isOpen.value) {
+                vault.prepareAgain(choices.noteOf(episodeId, isToEncrypt))
+                continue
+            }
             choices.done(episodeId, isToEncrypt)
             if (!isDone) {
                 val message = if (isToEncrypt) AMMR.strings.am_encrypt_failed else AMMR.strings.am_decrypt_failed
@@ -634,7 +881,7 @@ class EncryptedDownloadFinder(
             val size = provider.resolve(location)?.let(provider::videoFileOf)?.length() ?: 0L
             // Made an MKV with all in it, written and then read back.
             return choices.following(episode.id, isToEncrypt, size * 3) { onBytes ->
-                encrypt(location, anime, episode, vault.hiddenDownloadNames, vault::newKeys, onBytes)
+                encrypt(location, anime, episode, vault.hiddenDownloadNames, onBytes)
             }
         }
         val (sourceDir, dir) = provider.foldersOf(location) ?: return false
@@ -653,7 +900,6 @@ class EncryptedDownloadFinder(
         episode: Episode,
         hides: Set<HiddenName>,
         // AM (ENCRYPT_ONE)
-        takeKeys: suspend () -> Vault.ReadyKeys? = vault::takeKeys,
         onBytes: (Long) -> Unit = {},
     ): Boolean {
         val entry = provider.resolve(location)?.takeUnless(VaultFiles::isEncrypted) ?: return false
@@ -672,7 +918,7 @@ class EncryptedDownloadFinder(
         val size = video.length() + (audio?.length() ?: 0)
         if (space != -1L && space < size * 2 + SPARE_SPACE) return false
 
-        val encrypted = takeKeys()?.let(::EncryptedDownload) ?: return false
+        val encrypted = vault.newKeys()?.let(::EncryptedDownload) ?: return false
         encrypter.begin(encrypted)
         var isDone = false
         try {
@@ -725,6 +971,8 @@ class EncryptedDownloadFinder(
             audio?.let { vaultFiles.replaced(it, new, VaultFiles.Part.Audio) }
             // <-- AM (ENCRYPT_ONE)
             entry.delete()
+            // AM (ENCRYPT_ONE)
+            videoFrameCache.remove(VideoFrameUrl.ofDownload(location.sourceId, location.episodeKey))
             preferences.vaultReplacing.delete()
             vault.noteFinished(encrypted.ready)
             oldFolders?.let(::deleteEmpty)
@@ -939,8 +1187,9 @@ class EncryptedDownloadFinder(
     companion object {
         private const val SAMPLE_SIZE = 8
 
-        /** Each takes 64 MB, and slows what is on screen down. */
-        private const val MAX_WORKERS = 4
+        // AM (KEYS_SET_ASIDE)
+        /** How many to set keys aside to at once: enough to have more than one worker at it. */
+        private const val PREPARED_AT_ONCE = 8
 
         /** How long to keep the user waiting for a download that may not be there. */
         private val FINDING_LASTS = 20.seconds

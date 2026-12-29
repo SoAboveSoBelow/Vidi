@@ -20,13 +20,13 @@ internal class AppLock(private val now: () -> Long) {
     /** The phone's screen has been off at some point since [idleSince]. */
     private var screenWentOff = false
 
+    /** By the user, or because the setting is off. */
     fun unlock() {
         isLocked = false
         forgetIdle()
     }
 
-    /** Nothing is locked, or timed, while the setting is off. */
-    fun forgetIdle() {
+    private fun forgetIdle() {
         idleSince = null
         screenWentOff = false
     }
