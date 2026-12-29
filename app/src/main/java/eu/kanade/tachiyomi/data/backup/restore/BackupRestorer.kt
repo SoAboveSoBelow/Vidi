@@ -33,7 +33,9 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.vault.VaultBackups
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import logcat.LogPriority
@@ -42,13 +44,16 @@ import tachiyomi.core.common.util.system.createFileInCacheDir
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.data.Database
 import tachiyomi.domain.anime.interactor.GetAnimeByUrlAndSourceId
+import tachiyomi.domain.anime.model.CustomAnimeInfo
 import tachiyomi.domain.episode.interactor.GetEpisodesByAnimeId
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
+import tachiyomi.source.local.io.LocalNames
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -87,6 +92,8 @@ class BackupRestorer(
     // <-- AM
     // AM (ENCRYPTED_BACKUPS)
     private val vaultBackups: VaultBackups,
+    // AM (LOCAL_NAMES)
+    private val localNames: LocalNames,
 ) {
 
     @AssistedFactory
@@ -176,11 +183,15 @@ class BackupRestorer(
         // <-- AM
 
         coroutineScope {
-            if (options.categories) {
-                restoreCategories(backup.backupCategories)
-            }
+            // AM (A_RESTORE_WRITES_ONCE): what is filed under them, and the settings that name
+            // them, are told which is which only once.
+            val categories = if (options.categories) restoreCategories(backup.backupCategories) else null
             if (options.appSettings) {
-                restoreAppPreferences(backup.backupPreferences, backup.backupCategories.takeIf { options.categories })
+                restoreAppPreferences(
+                    backup.backupPreferences,
+                    backup.backupCategories.takeIf { options.categories },
+                    after = categories,
+                )
             }
             if (options.sourceSettings) {
                 // AM (KOMIKKU_BROWSE)
@@ -191,7 +202,11 @@ class BackupRestorer(
                 )
             }
             if (options.libraryEntries) {
-                restoreAnime(backup.backupAnime, if (options.categories) backup.backupCategories else emptyList())
+                restoreAnime(
+                    backup.backupAnime,
+                    if (options.categories) backup.backupCategories else emptyList(),
+                    after = categories,
+                )
             }
             if (options.extensionStores) {
                 restoreExtensionStores(backup.backupExtensionStores)
@@ -243,40 +258,35 @@ class BackupRestorer(
     private suspend fun restoreEntryStructure(
         backupAnimes: List<BackupAnime>,
         options: RestoreOptions,
-    ) = coroutineScope {
-        val resolver = BackupEntryResolver(getAnimeByUrlAndSourceId, getEpisodesByAnimeId)
+    ) {
+        val resolver = BackupEntryResolver(getAnimeByUrlAndSourceId, getEpisodesByAnimeId, localNames)
 
-        backupAnimes.forEach { backupAnime ->
-            ensureActive()
+        inBatches(backupAnimes) { backupAnime ->
+            val anime = resolver.anime(backupAnime.source, backupAnime.url) ?: return@inBatches null
 
-            val anime = resolver.anime(backupAnime.source, backupAnime.url) ?: return@forEach
-
-            try {
-                entryExtrasRestorer.restore(anime, backupAnime, resolver)
-                // AM (A_BACKUP_CARRIES_WHAT_A_MERGE_IS_MADE_OF) -->
-                // A merge that came back holding less than it had is reported
-                // where every other restore problem already is. Silence here is
-                // how an entry built from a hundred sources could restore as
-                // thirty and still look like a clean finish.
-                val mergeResult = mergeRestorer.restore(anime, backupAnime, resolver)
-                if (!mergeResult.complete) {
-                    val sourceName = sourceMapping[backupAnime.source] ?: backupAnime.source.toString()
-                    val detail = if (mergeResult.keptExisting) {
-                        "kept this device's ${mergeResult.declared - mergeResult.resolved} " +
-                            "unmatched sources instead of replacing them"
-                    } else {
-                        "${mergeResult.declared - mergeResult.resolved} of " +
-                            "${mergeResult.declared} merged sources not found"
-                    }
-                    errors.add(Date() to "${backupAnime.title} [$sourceName]: $detail")
-                }
-                // <-- AM (A_BACKUP_CARRIES_WHAT_A_MERGE_IS_MADE_OF)
-                downloadStateRestorer.restore(anime, backupAnime, resolver)
-            } catch (e: Exception) {
-                ensureActive()
+            entryExtrasRestorer.restore(anime, backupAnime, resolver)
+            // AM (A_BACKUP_CARRIES_WHAT_A_MERGE_IS_MADE_OF) -->
+            // A merge that came back holding less than it had is reported
+            // where every other restore problem already is. Silence here is
+            // how an entry built from a hundred sources could restore as
+            // thirty and still look like a clean finish.
+            val mergeResult = mergeRestorer.restore(anime, backupAnime, resolver)
+            val message = if (mergeResult.complete) {
+                null
+            } else {
                 val sourceName = sourceMapping[backupAnime.source] ?: backupAnime.source.toString()
-                errors.add(Date() to "${backupAnime.title} [$sourceName]: ${e.message}")
+                val detail = if (mergeResult.keptExisting) {
+                    "kept this device's ${mergeResult.declared - mergeResult.resolved} " +
+                        "unmatched sources instead of replacing them"
+                } else {
+                    "${mergeResult.declared - mergeResult.resolved} of " +
+                        "${mergeResult.declared} merged sources not found"
+                }
+                "${backupAnime.title} [$sourceName]: $detail"
             }
+            // <-- AM (A_BACKUP_CARRIES_WHAT_A_MERGE_IS_MADE_OF)
+            downloadStateRestorer.restore(anime, backupAnime, resolver)
+            message
         }
 
         val progress = restoreProgress.incrementAndFetch()
@@ -305,7 +315,10 @@ class BackupRestorer(
     private fun CoroutineScope.restoreAnime(
         backupAnimes: List<BackupAnime>,
         backupCategories: List<BackupCategory>,
+        after: Job?,
     ) = launch {
+        after?.join()
+        val categoryIds = animeRestorer.categoryIdsByOrder(backupCategories)
         // AM (SEASON_PARENT_LINK): the backup's own row id for each entry mapped to
         // the one this device assigned. Seasons name their parent by the former, so
         // they can only be linked once every entry has been through the loop below.
@@ -314,15 +327,20 @@ class BackupRestorer(
         animeRestorer.sortByNew(backupAnimes)
             .chunked(100)
             .forEach { chunk ->
+                // AM (A_RESTORE_WRITES_ONCE): of those that are there in the end.
+                val editedInfo = ArrayList<CustomAnimeInfo>()
+                suspend fun restore(backupAnime: BackupAnime) {
+                    val restored = animeRestorer.restore(backupAnime, categoryIds)
+                    backupAnime.id?.let { backupId -> restoredIdByBackupId[backupId] = restored.id }
+                    // AM (CUSTOM_INFORMATION)
+                    backupAnime.getCustomAnimeInfo()?.let { editedInfo += it.copy(id = restored.id) }
+                }
+
                 val restoredAsBatch = try {
                     database.transaction {
                         chunk.forEach {
                             ensureActive()
-                            // AM (CUSTOM_INFORMATION) -->
-                            val customInfo = it.getCustomAnimeInfo()
-                            // <-- AM (CUSTOM_INFORMATION)
-                            val restored = animeRestorer.restore(it, backupCategories, customInfo)
-                            it.id?.let { backupId -> restoredIdByBackupId[backupId] = restored.id }
+                            restore(it)
                         }
                     }
                     true
@@ -335,31 +353,73 @@ class BackupRestorer(
                 if (restoredAsBatch) {
                     restoreProgress.addAndFetch(chunk.size)
                 } else {
-                    chunk.forEach {
-                        ensureActive()
-
-                        try {
-                            // AM (CUSTOM_INFORMATION) -->
-                            val customInfo = it.getCustomAnimeInfo()
-                            // <-- AM (CUSTOM_INFORMATION)
-                            val restored = animeRestorer.restore(it, backupCategories, customInfo)
-                            it.id?.let { backupId -> restoredIdByBackupId[backupId] = restored.id }
-                        } catch (e: Exception) {
+                    // Of rows that were taken back with the rest of the batch.
+                    editedInfo.clear()
+                    chunk.forEach { restoredIdByBackupId.remove(it.id) }
+                    try {
+                        chunk.forEach {
                             ensureActive()
-                            val sourceName = sourceMapping[it.source] ?: it.source.toString()
-                            errors.add(Date() to "${it.title} [$sourceName]: ${e.message}")
-                        }
 
-                        restoreProgress.incrementAndFetch()
+                            try {
+                                restore(it)
+                            } catch (e: Exception) {
+                                ensureActive()
+                                val sourceName = sourceMapping[it.source] ?: it.source.toString()
+                                errors.add(Date() to "${it.title} [$sourceName]: ${e.message}")
+                            }
+
+                            restoreProgress.incrementAndFetch()
+                        }
+                    } catch (e: CancellationException) {
+                        animeRestorer.restoreEditedInfo(editedInfo)
+                        throw e
                     }
                 }
 
+                animeRestorer.restoreEditedInfo(editedInfo)
                 notifier.showRestoreProgress(chunk.last().title, restoreProgress.load(), restoreAmount, isSync)
             }
 
         // AM (SEASON_PARENT_LINK) -->
         linkSeasonsToParents(backupAnimes, restoredIdByBackupId)
         // <-- AM (SEASON_PARENT_LINK)
+    }
+
+    // AM (A_RESTORE_WRITES_ONCE)
+    /**
+     * Has [restore] done for each of [backupAnimes], many to a transaction: every one apart is
+     * written out, and read again by whatever screen shows some of it. A batch that fails is done
+     * over one by one, for only what cannot be restored to be left out.
+     *
+     * @param restore returns what the user has to be told of it, if anything.
+     */
+    private suspend fun inBatches(backupAnimes: List<BackupAnime>, restore: suspend (BackupAnime) -> String?) {
+        backupAnimes.chunked(100).forEach { chunk ->
+            val messages = ArrayList<Pair<Date, String>>()
+            try {
+                database.transaction {
+                    chunk.forEach { backupAnime ->
+                        currentCoroutineContext().ensureActive()
+                        restore(backupAnime)?.let { messages += Date() to it }
+                    }
+                }
+                errors.addAll(messages)
+                return@forEach
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                logcat(LogPriority.WARN, e) { "Batch restore failed, retrying entry by entry" }
+            }
+            chunk.forEach {
+                currentCoroutineContext().ensureActive()
+                try {
+                    restore(it)?.let { message -> errors.add(Date() to message) }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    val sourceName = sourceMapping[it.source] ?: it.source.toString()
+                    errors.add(Date() to "${it.title} [$sourceName]: ${e.message}")
+                }
+            }
+        }
     }
 
     // AM (SEASON_PARENT_LINK) -->
@@ -380,18 +440,12 @@ class BackupRestorer(
         backupAnimes: List<BackupAnime>,
         restoredIdByBackupId: Map<Long, Long>,
     ) {
-        backupAnimes.forEach { backupAnime ->
-            val backupParentId = backupAnime.parentId ?: return@forEach
-            val backupId = backupAnime.id ?: return@forEach
-            val animeId = restoredIdByBackupId[backupId] ?: return@forEach
-            val parentId = restoredIdByBackupId[backupParentId] ?: return@forEach
-
-            try {
-                animeRestorer.linkToParent(animeId = animeId, parentId = parentId)
-            } catch (e: Exception) {
-                val sourceName = sourceMapping[backupAnime.source] ?: backupAnime.source.toString()
-                errors.add(Date() to "${backupAnime.title} [$sourceName]: ${e.message}")
-            }
+        val seasons = backupAnimes.filter { it.parentId != null && it.id != null }
+        inBatches(seasons) { backupAnime ->
+            val animeId = restoredIdByBackupId[backupAnime.id] ?: return@inBatches null
+            val parentId = restoredIdByBackupId[backupAnime.parentId] ?: return@inBatches null
+            animeRestorer.linkToParent(animeId = animeId, parentId = parentId)
+            null
         }
     }
     // <-- AM (SEASON_PARENT_LINK)
@@ -399,7 +453,9 @@ class BackupRestorer(
     private fun CoroutineScope.restoreAppPreferences(
         preferences: List<BackupPreference>,
         categories: List<BackupCategory>?,
+        after: Job?,
     ) = launch {
+        after?.join()
         ensureActive()
         preferenceRestorer.restoreApp(
             preferences,

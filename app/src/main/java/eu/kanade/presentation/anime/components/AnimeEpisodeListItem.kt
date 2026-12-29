@@ -120,6 +120,9 @@ fun AnimeEpisodeListItem(
     isCurrentlyPlaying: Boolean = false,
     // <-- AM (NOW_PLAYING_INDICATOR)
     modifier: Modifier = Modifier,
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+    /** What to draw should there be nothing to be had at [previewUrl]. */
+    otherPreviewUrl: String? = null,
 ) {
     val start = getSwipeAction(
         action = episodeSwipeStartAction,
@@ -233,6 +236,8 @@ fun AnimeEpisodeListItem(
                     // AM (MINIMAL_EPISODE_LIST) -->
                     EpisodeThumbnail(
                         previewUrl = previewUrl,
+                        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                        otherPreviewUrl = otherPreviewUrl,
                         watchProgress = watchProgress.takeIf { minimalView },
                     )
                     // <-- AM (MINIMAL_EPISODE_LIST)
@@ -575,12 +580,16 @@ private val swipeActionThreshold = 56.dp
 @Composable
 private fun EpisodeThumbnail(
     previewUrl: String?,
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+    otherPreviewUrl: String? = null,
     // AM (MINIMAL_EPISODE_LIST) -->
     watchProgress: String? = null,
     // <-- AM (MINIMAL_EPISODE_LIST)
 ) {
     val targetWidth = ((LocalConfiguration.current.screenWidthDp * 0.4f).coerceAtMost(250f))
     if (previewUrl != null) {
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+        var isUnreadable by remember(previewUrl) { mutableStateOf(false) }
         Box(
             modifier = Modifier
                 .width(targetWidth.dp)
@@ -589,8 +598,9 @@ private fun EpisodeThumbnail(
             AnimeCover.Thumb(
                 modifier = Modifier.fillMaxWidth(),
                 data = ImageRequest.Builder(LocalContext.current)
-                    .data(previewUrl)
+                    .data(otherPreviewUrl?.takeIf { isUnreadable } ?: previewUrl)
                     .crossfade(true)
+                    .listener(onError = { _, _ -> isUnreadable = true })
                     .build(),
             )
 

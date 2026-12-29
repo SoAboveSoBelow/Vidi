@@ -105,7 +105,8 @@ class EncryptionChoices(
         return work { bytes ->
             val percent = (done.addAndGet(bytes) * 100 / maxOf(total, 1)).coerceAtMost(100).toInt()
             if (shown.getAndSet(percent) != percent) {
-                if (read(preferences.vaultChosen.get())[episodeId] != isToEncrypt) throw Stopped()
+                // Not by reading all of them, which for a long list takes longer than the work.
+                if (noteOf(episodeId, isToEncrypt) !in preferences.vaultChosen.get()) throw Stopped()
                 _progress.value = Progress(episodeId, isToEncrypt, percent)
             }
         }
@@ -207,6 +208,15 @@ class EncryptionChoices(
         scope.launch { if (isToEncrypt == null) stopAll(animeIds) else chooseAll(animeIds, isToEncrypt) }
     }
 
+    // AM (LOCAL_NAMES)
+    /** [apply], to all there is in the local source. */
+    fun applyToLocal(isToEncrypt: Boolean) {
+        scope.launch {
+            val ids = withContext(Dispatchers.IO) { animeRepository.getAllBySourceId(LocalSource.ID).map { it.id } }
+            chooseAll(ids, isToEncrypt)
+        }
+    }
+
     /** Asks for the pass key first if it takes that, and does nothing if there is none given. */
     private suspend fun choose(episodeIds: Collection<Long>, isToEncrypt: Boolean) {
         if (!isAvailable || episodeIds.isEmpty() || !vault.awaitOpen()) return
@@ -239,8 +249,14 @@ class EncryptionChoices(
     private suspend fun stopAll(animeIds: Collection<Long>) =
         withContext(Dispatchers.IO) { stop(statesIn(animeIds).keys) }
 
-    internal fun next(): Pair<Long, Boolean>? =
-        read(preferences.vaultChosen.get()).entries.firstOrNull()?.toPair()
+    // AM (KEYS_SET_ASIDE)
+    /** How many of [chosen] there are, which can be a moment behind. */
+    internal val left: Int get() = preferences.vaultChosen.get().size
+
+    /** The first there is that [isReady], by its [noteOf]. */
+    internal fun next(isReady: (String) -> Boolean = { true }): Pair<Long, Boolean>? =
+        read(preferences.vaultChosen.get()).entries
+            .firstOrNull { (id, isToEncrypt) -> isReady(noteOf(id, isToEncrypt)) }?.toPair()
 
     /** Not if the user has chosen the other way since. */
     internal fun done(episodeId: Long, isToEncrypt: Boolean) =
@@ -251,8 +267,10 @@ class EncryptionChoices(
         val before = read(preferences.vaultChosen.get())
         val after = transform(before)
         if (after == before) return
-        preferences.vaultChosen.set(after.mapTo(HashSet()) { (id, isToEncrypt) -> "$id:$isToEncrypt" })
+        preferences.vaultChosen.set(after.mapTo(HashSet()) { (id, isToEncrypt) -> noteOf(id, isToEncrypt) })
     }
+
+    internal fun noteOf(episodeId: Long, isToEncrypt: Boolean): String = "$episodeId:$isToEncrypt"
 
     private fun read(chosen: Set<String>): Map<Long, Boolean> =
         chosen.associate { it.substringBefore(':').toLong() to it.substringAfter(':').toBoolean() }

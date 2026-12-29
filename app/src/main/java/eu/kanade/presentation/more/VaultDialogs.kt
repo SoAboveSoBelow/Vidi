@@ -194,12 +194,13 @@ private fun VaultDialog(vault: Vault, request: Vault.Request) {
                     )
                 }?.let { Text(it) }
                 if (request.kind == Vault.Request.Kind.Unencrypt) {
-                    var inBackground by remember(request) { mutableStateOf(request.inBackground) }
-                    InBackgroundOption(
-                        isOn = inBackground,
+                    // AM (LOCAL_NAMES)
+                    var includesLocal by remember(request) { mutableStateOf(request.includesLocal) }
+                    IncludeLocalOption(
+                        isOn = includesLocal,
                         onChange = {
-                            inBackground = it
-                            request.inBackground = it
+                            includesLocal = it
+                            request.includesLocal = it
                         },
                     )
                 }
@@ -330,20 +331,15 @@ private fun VaultDialog(vault: Vault, request: Vault.Request) {
     )
 }
 
-/** Whether going through the library goes on after the user leaves. */
+// AM (LOCAL_NAMES)
+/** Whether going through the library changes the files of the local source too. */
 @Composable
-fun InBackgroundOption(isOn: Boolean, onChange: (Boolean) -> Unit) {
-    Column {
-        LabeledCheckbox(
-            label = stringResource(AMMR.strings.am_vault_in_background),
-            checked = isOn,
-            onCheckedChange = onChange,
-        )
-        Text(
-            text = stringResource(AMMR.strings.am_vault_in_background_info),
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
+fun IncludeLocalOption(isOn: Boolean, onChange: (Boolean) -> Unit) {
+    LabeledCheckbox(
+        label = stringResource(AMMR.strings.am_vault_include_local),
+        checked = isOn,
+        onCheckedChange = onChange,
+    )
 }
 
 /** With what clears the pass key from this phone at its end, while there is one to clear. */

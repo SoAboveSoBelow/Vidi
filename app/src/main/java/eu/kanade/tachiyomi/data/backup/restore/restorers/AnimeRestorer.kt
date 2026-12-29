@@ -9,6 +9,8 @@ import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupEpisode
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupTracking
+import eu.kanade.tachiyomi.data.download.LocalFileEncrypter
+import eu.kanade.tachiyomi.data.download.LocalNameStore
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import tachiyomi.data.Database
@@ -28,6 +30,11 @@ import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.InsertTrack
 import tachiyomi.domain.track.model.Track
+import tachiyomi.domain.history.model.HistoryOrigin
+import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.image.VideoFrameUrl
+import tachiyomi.source.local.io.Format
+import tachiyomi.source.local.io.LocalSourceFileSystem
 import java.util.Date
 import kotlin.math.max
 import kotlin.time.Clock
@@ -44,6 +51,10 @@ class AnimeRestorer(
     // AM (CUSTOM_INFORMATION) -->
     private val setCustomAnimeInfo: SetCustomAnimeInfo,
     // <-- AM (CUSTOM_INFORMATION)
+    // AM (ENCRYPT_ONE)
+    private val localFileSystem: LocalSourceFileSystem,
+    // AM (LOCAL_NAMES)
+    private val localNames: LocalNameStore,
     fetchInterval: FetchInterval,
 ) {
 
@@ -116,11 +127,11 @@ class AnimeRestorer(
      */
     suspend fun restore(
         backupAnime: BackupAnime,
-        backupCategories: List<BackupCategory>,
-        // AM (CUSTOM_INFORMATION) -->
-        customInfo: CustomAnimeInfo?,
-        // <-- AM (CUSTOM_INFORMATION)
+        // AM (A_RESTORE_WRITES_ONCE): see [categoryIdsByOrder].
+        categoryIdsByOrder: Map<Long, Long>,
     ): Anime {
+        // AM (ENCRYPT_ONE)
+        if (backupAnime.source == LocalSource.ID) findLocalEpisodes(backupAnime)
         return database.transactionWithResult {
             val dbAnime = findExistingAnime(backupAnime)
             // AM (SEASON_PARENT_LINK): dropped here rather than trusted - it is an
@@ -136,18 +147,97 @@ class AnimeRestorer(
                 anime = restoredAnime,
                 episodes = backupAnime.episodes,
                 categories = backupAnime.categories,
-                backupCategories = backupCategories,
+                categoryIdsByOrder = categoryIdsByOrder,
                 history = backupAnime.history,
                 tracks = backupAnime.tracking,
                 excludedScanlators = backupAnime.excludedScanlators,
-                // AM (CUSTOM_INFORMATION) -->
-                customInfo = customInfo,
-                // <-- AM (CUSTOM_INFORMATION)
+                // AM (A_RESTORE_WRITES_ONCE)
+                isNew = dbAnime == null,
             )
 
             restoredAnime
         }
     }
+
+    // AM (ENCRYPT_ONE) -->
+    /**
+     * Has the episodes in [backup] go by what their files are called now. Encrypting or
+     * decrypting one changes that, and so does hiding their names or showing them again. It
+     * would come back as another episode next to the one there is.
+     *
+     * One that is known here stays what it is known as. Of both, or neither, it is the one
+     * there is a file of.
+     */
+    private suspend fun findLocalEpisodes(backup: BackupAnime) {
+        // AM (LOCAL_NAMES)
+        val backedUpUrl = backup.url
+        backup.url = localFileSystem.findEntryUrl(backedUpUrl, backup.title)
+        val known = findExistingAnime(backup)?.let { getEpisodesByAnimeId.await(it.id) }.orEmpty()
+            .mapTo(HashSet()) { it.url }
+        val dir = localFileSystem.getAnimeDirectory(backup.url)
+        val children = dir?.listFiles().orEmpty().filterNot { it.isDirectory }
+        if (dir != null) localNames.learn(dir, children)
+        val files = children.associateBy { "${backup.url}/${it.name}" }
+        // The same for a file whether or not it is encrypted, or its name hidden.
+        fun nameOf(url: String): String =
+            LocalFileEncrypter.plain(localNames.realNameOf(url.substringAfterLast('/'))).lowercase()
+        val videos = files.filterValues(Format::isSupported).keys
+        val byName = (known + videos).groupBy(::nameOf)
+        val byTitle = videos.groupBy { Format.titleOf(nameOf(it)) }
+        val urls = HashMap<String, String>()
+        fun currentUrlOf(url: String, title: String? = null): String = urls.getOrPut(url) {
+            // It is in the same folder, whatever that is called now.
+            val here = backup.url + url.removePrefix(backedUpUrl)
+            val name = nameOf(here)
+            val possible = byName[name]
+                // Hidden when the backup was made, and nothing says any more what it was.
+                ?: title?.takeIf { localNames.isHidden(name) }?.let { byTitle[it.lowercase()] }
+            possible?.minWithOrNull(compareBy({ it !in known }, { it !in files }, { it != here })) ?: here
+        }
+
+        backup.episodes.forEach { episode ->
+            val url = currentUrlOf(episode.url, episode.name)
+            if (url == episode.url) return@forEach
+            episode.url = url
+            // Of the file that is gone.
+            if (episode.previewUrl?.let(VideoFrameUrl::isFrameUrl) == true) {
+                episode.previewUrl = files[url]?.let { VideoFrameUrl.ofFile(it.uri, it.lastModified()) }
+            }
+        }
+        // Which are encrypted along with them.
+        fun pictureAt(title: String): String? = children
+            .firstOrNull { Format.pictureTitleOf(it).equals(title, ignoreCase = true) && Format.isPicture(it) }
+            ?.uri?.toString()
+        backup.thumbnailUrl = pictureAt("cover") ?: backup.thumbnailUrl
+        backup.backgroundUrl = pictureAt("background") ?: backup.backgroundUrl
+        // A backup from when there were two of them.
+        backup.episodes = backup.episodes.groupBy { it.url }.values.map { it.reduce(::combine) }
+        backup.history = backup.history.groupBy { currentUrlOf(it.url) }.map { (url, rows) ->
+            rows.maxBy { it.lastSeen }.copy(
+                url = url,
+                origin = if (rows.any { it.origin == HistoryOrigin.Player.value }) {
+                    HistoryOrigin.Player.value
+                } else {
+                    rows.first().origin
+                },
+            )
+        }
+        // AM (LOCAL_NAMES): the rest of the backup goes by what they were.
+        localNames.noteMoved(urls + (backedUpUrl to backup.url))
+    }
+
+    private fun combine(episode: BackupEpisode, other: BackupEpisode): BackupEpisode = episode.apply {
+        seen = seen || other.seen
+        bookmark = bookmark || other.bookmark
+        fillermark = fillermark || other.fillermark
+        lastSecondSeen = max(lastSecondSeen, other.lastSecondSeen)
+        totalSeconds = max(totalSeconds, other.totalSeconds)
+        lastModifiedAt = max(lastModifiedAt, other.lastModifiedAt)
+        version = max(version, other.version)
+        customName = customName ?: other.customName
+        tags = tags.ifEmpty { other.tags }
+    }
+    // <-- AM (ENCRYPT_ONE)
 
     // AM (SEASON_PARENT_LINK) -->
     /**
@@ -249,7 +339,12 @@ class AnimeRestorer(
         )
     }
 
-    private suspend fun restoreEpisodes(anime: Anime, backupEpisodes: List<BackupEpisode>) {
+    private suspend fun restoreEpisodes(anime: Anime, backupEpisodes: List<BackupEpisode>, isNew: Boolean) {
+        // AM (A_RESTORE_WRITES_ONCE): there are none yet to look for.
+        if (isNew) {
+            insertNewEpisodes(backupEpisodes.map { it.toEpisodeImpl().copy(animeId = anime.id) })
+            return
+        }
         val dbEpisodesByUrl = getEpisodesByAnimeId.await(anime.id)
             .associateBy { it.url }
 
@@ -409,25 +504,46 @@ class AnimeRestorer(
         anime: Anime,
         episodes: List<BackupEpisode>,
         categories: List<Long>,
-        backupCategories: List<BackupCategory>,
+        categoryIdsByOrder: Map<Long, Long>,
         history: List<BackupHistory>,
         tracks: List<BackupTracking>,
         excludedScanlators: List<String>,
-        // AM (CUSTOM_INFORMATION) -->
-        customInfo: CustomAnimeInfo?,
-        // <-- AM (CUSTOM_INFORMATION)
+        // AM (A_RESTORE_WRITES_ONCE)
+        isNew: Boolean,
     ): Anime {
-        restoreCategories(anime, categories, backupCategories)
-        restoreEpisodes(anime, episodes)
-        restoreTracking(anime, tracks)
-        restoreHistory(anime, history)
+        restoreCategories(anime, categories, categoryIdsByOrder)
+        restoreEpisodes(anime, episodes, isNew)
+        restoreTracking(anime, tracks, isNew)
+        restoreHistory(anime, history, isNew)
         restoreExcludedScanlators(anime, excludedScanlators)
-        // AM (CUSTOM_INFORMATION) -->
-        restoreEditedInfo(customInfo?.copy(id = anime.id))
-        // <-- AM (CUSTOM_INFORMATION)
-        updateAnime.awaitUpdateFetchInterval(anime, timeZone, now, currentFetchWindow)
+        updateAnime.awaitUpdateFetchInterval(
+            anime,
+            timeZone,
+            now,
+            currentFetchWindow,
+            // AM (A_RESTORE_WRITES_ONCE): of a new one, there are just these.
+            episodes = if (isNew) {
+                episodes.filter { it.scanlator == null || it.scanlator !in excludedScanlators }
+                    .map { it.toEpisodeImpl() }
+            } else {
+                null
+            },
+        )
         return anime
     }
+
+    // AM (A_RESTORE_WRITES_ONCE) -->
+    /** The categories there are here for those of a backup, which an entry in it names by their order. */
+    suspend fun categoryIdsByOrder(backupCategories: List<BackupCategory>): Map<Long, Long> {
+        if (backupCategories.isEmpty()) return emptyMap()
+        val idsByName = getCategories.await().associate { it.name to it.id }
+        return backupCategories.mapNotNull { category -> idsByName[category.name]?.let { category.order to it } }
+            .toMap()
+    }
+
+    /** Keeps what the user has edited of some entries, by [CustomAnimeInfo.id]. */
+    fun restoreEditedInfo(edited: Collection<CustomAnimeInfo>) = setCustomAnimeInfo.setAll(edited)
+    // <-- AM (A_RESTORE_WRITES_ONCE)
 
     /**
      * Restores the categories an anime is in.
@@ -438,19 +554,10 @@ class AnimeRestorer(
     private suspend fun restoreCategories(
         anime: Anime,
         categories: List<Long>,
-        backupCategories: List<BackupCategory>,
+        categoryIdsByOrder: Map<Long, Long>,
     ) {
-        val dbCategories = getCategories.await()
-        val dbCategoriesByName = dbCategories.associateBy { it.name }
-
-        val backupCategoriesByOrder = backupCategories.associateBy { it.order }
-
-        val animeCategoriesToUpdate = categories.mapNotNull { backupCategoryOrder ->
-            backupCategoriesByOrder[backupCategoryOrder]?.let { backupCategory ->
-                dbCategoriesByName[backupCategory.name]?.let { dbCategory ->
-                    Pair(anime.id, dbCategory.id)
-                }
-            }
+        val animeCategoriesToUpdate = categories.mapNotNull { order ->
+            categoryIdsByOrder[order]?.let { anime.id to it }
         }
 
         if (animeCategoriesToUpdate.isNotEmpty()) {
@@ -463,7 +570,7 @@ class AnimeRestorer(
         }
     }
 
-    private suspend fun restoreHistory(anime: Anime, backupHistory: List<BackupHistory>) {
+    private suspend fun restoreHistory(anime: Anime, backupHistory: List<BackupHistory>, isNew: Boolean) {
         if (backupHistory.isEmpty()) return
 
         // AM (A_RESTORE_RESOLVES_HISTORY_IN_BULK) -->
@@ -481,10 +588,15 @@ class AnimeRestorer(
             .getEpisodeIdsAndUrlsByAnimeId(anime.id) { id, url -> url to id }
             .awaitAsList()
             .toMap()
-        val existingByEpisodeId = database.historyQueries
-            .getHistoryByAnimeId(anime.id, HistoryMapper::mapHistory)
-            .awaitAsList()
-            .associateBy { it.episodeId }
+        // AM (A_RESTORE_WRITES_ONCE)
+        val existingByEpisodeId = if (isNew) {
+            emptyMap()
+        } else {
+            database.historyQueries
+                .getHistoryByAnimeId(anime.id, HistoryMapper::mapHistory)
+                .awaitAsList()
+                .associateBy { it.episodeId }
+        }
 
         val toUpdate = backupHistory.mapNotNull { history ->
             val episodeId = episodeIdByUrl[history.url]
@@ -536,8 +648,10 @@ class AnimeRestorer(
         }
     }
 
-    private suspend fun restoreTracking(anime: Anime, backupTracks: List<BackupTracking>) {
-        val dbTrackByTrackerId = getTracks.await(anime.id).associateBy { it.trackerId }
+    private suspend fun restoreTracking(anime: Anime, backupTracks: List<BackupTracking>, isNew: Boolean) {
+        // AM (A_RESTORE_WRITES_ONCE): most have none, or are new.
+        if (backupTracks.isEmpty()) return
+        val dbTrackByTrackerId = (if (isNew) emptyList() else getTracks.await(anime.id)).associateBy { it.trackerId }
 
         val (existingTracks, newTracks) = backupTracks
             .mapNotNull {
@@ -607,11 +721,4 @@ class AnimeRestorer(
             database.excluded_scanlatorsQueries.insert(anime.id, it)
         }
     }
-
-    // AM (CUSTOM_INFORMATION) -->
-    private fun restoreEditedInfo(animeJson: CustomAnimeInfo?) {
-        animeJson ?: return
-        setCustomAnimeInfo.set(animeJson)
-    }
-    // <-- AM (CUSTOM_INFORMATION)
 }

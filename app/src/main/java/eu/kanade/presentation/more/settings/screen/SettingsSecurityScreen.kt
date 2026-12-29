@@ -16,7 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import eu.kanade.presentation.more.ForgetVaultOnDialog
-import eu.kanade.presentation.more.InBackgroundOption
+import eu.kanade.presentation.more.IncludeLocalOption
 import eu.kanade.presentation.more.label
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
@@ -184,7 +184,8 @@ object SettingsSecurityScreen : SearchableSettings {
         val forgetWrongTries by securityPreferences.forgetVaultWrongTries.collectAsState()
         var isChoosingForgetOn by rememberSaveable { mutableStateOf(false) }
         var isUpdatingLibrary by rememberSaveable { mutableStateOf(false) }
-        var updatesInBackground by rememberSaveable { mutableStateOf(false) }
+        // AM (LOCAL_NAMES)
+        var updatesLocal by rememberSaveable { mutableStateOf(false) }
 
         if (isUpdatingLibrary) {
             AlertDialog(
@@ -193,14 +194,14 @@ object SettingsSecurityScreen : SearchableSettings {
                 text = {
                     Column {
                         Text(stringResource(AMMR.strings.am_vault_update_library_confirm))
-                        InBackgroundOption(updatesInBackground, onChange = { updatesInBackground = it })
+                        IncludeLocalOption(updatesLocal, onChange = { updatesLocal = it })
                     }
                 },
                 confirmButton = {
                     TextButton(
                         onClick = {
                             isUpdatingLibrary = false
-                            scope.launch { finder.updateLibrary(updatesInBackground) }
+                            scope.launch { finder.updateLibrary(updatesLocal) }
                         },
                     ) {
                         Text(stringResource(MR.strings.action_ok))
@@ -281,7 +282,8 @@ object SettingsSecurityScreen : SearchableSettings {
                         }
                     },
                     title = stringResource(AMMR.strings.am_hide_download_names),
-                    enabled = encryptsDownloads,
+                    // AM (LOCAL_NAMES): those encrypted one by one follow it as well.
+                    enabled = hasPassword,
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = securityPreferences.overwritePasswords,
@@ -301,7 +303,7 @@ object SettingsSecurityScreen : SearchableSettings {
                         if (encryptsDownloads) {
                             isUpdatingLibrary = true
                         } else {
-                            scope.launch { finder.updateLibrary(inBackground = false) }
+                            scope.launch { finder.updateLibrary(includesLocal = false) }
                         }
                     },
                 ),

@@ -82,7 +82,10 @@ class NotificationReceiver : BroadcastReceiver() {
             // Cancel library update and dismiss notification
             ACTION_CANCEL_LIBRARY_UPDATE -> cancelLibraryUpdate(context)
             // AM (ENCRYPT_ONE)
-            ACTION_STOP_ENCRYPTING -> downloadManager.encryption.stopEverything()
+            ACTION_STOP_ENCRYPTING -> {
+                downloadManager.encryption.stopEverything()
+                context.appGraph.encryptedDownloadFinder.cancelUpdating()
+            }
             // Open player activity
             ACTION_OPEN_EPISODE -> {
                 openEpisode(

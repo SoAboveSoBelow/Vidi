@@ -328,7 +328,7 @@ data class BrowseSourceScreen(
                 displayMode = viewModel.displayMode,
                 // AM (BROWSE_SCROLLER)
                 selectionMode = state.selectionMode,
-                onAnimeFavoriteClick = viewModel::changeAnimeFavorite,
+                onAnimeFavoriteClick = viewModel::toggleFavorite,
                 // AM (BROWSE_SCROLLER_CARD_ACTIONS) -->
                 onAnimeFavoriteLongClick = { anime -> viewModel.openChangeCategoryDialog(anime) },
                 onTagSearch = viewModel::searchGenre,

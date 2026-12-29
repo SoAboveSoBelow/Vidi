@@ -171,12 +171,12 @@ class LocalSource(
         // what browse needs to SHOW the entry (title, cover, fetch type,
         // mtime) - the episode list is still read when the entry is opened,
         // as it always was.
-        val snapshot = loadSnapshot()
+        val snapshot = perf("load snapshot", ::loadSnapshot)
         if (snapshot != null) {
             refreshSnapshotInBackground()
-            AnimesPage(snapshotAnimes(snapshot, query, filters), false)
+            AnimesPage(perf("browse from snapshot") { snapshotAnimes(snapshot, query, filters) }, false)
         } else {
-            val scanned = scanNow()
+            val scanned = perf("browse, no snapshot: scan") { scanNow() }
             storeSnapshot(scanned)
             AnimesPage(snapshotAnimes(scanned, query, filters), false)
         }
@@ -222,6 +222,14 @@ class LocalSource(
             url = this@toSAnime.url
             fetch_type = this@toSAnime.fetchType
             coverUri?.let { thumbnail_url = it }
+        }
+    }
+
+    // AM (LOCAL_SOURCE_PERF_TRACE)
+    private inline fun <T> perf(what: String, block: () -> T): T {
+        val start = System.nanoTime()
+        return block().also {
+            logcat(LogPriority.INFO) { "[perf] local $what: ${(System.nanoTime() - start) / 1_000_000} ms" }
         }
     }
 
@@ -278,7 +286,7 @@ class LocalSource(
         refreshRunning = true
         refreshScope.launch {
             try {
-                val fresh = scanNow()
+                val fresh = perf("background scan") { scanNow() }
                 // Ignore the timestamp when diffing - a refresh that found
                 // nothing must not invalidate the page.
                 val changed = fresh.copy(takenAtMillis = 0) != snapshot?.copy(takenAtMillis = 0)
@@ -378,9 +386,7 @@ class LocalSource(
                 .filter { it.file.isDirectory && !it.file.name.orEmpty().startsWith('.') }
                 .distinctBy { it.url }
                 .map { dir ->
-                    async {
-                        ScannedEntry(dir, fileSystem.visibleChildren(dir.file))
-                    }
+                    async { scan(dir) }
                 }
                 .awaitAll()
         }
@@ -401,7 +407,9 @@ class LocalSource(
                             fetchType = fetchTypeManager.find(entry.children),
                             coverUri = coverManager.find(entry.children)?.uri?.toString(),
                             lastModified = entry.dir.file.lastModified(),
-                            hasEncrypted = entry.children.any { it.extension.equals("age", ignoreCase = true) },
+                            hasEncrypted = entry.children.any { it.extension.equals("age", ignoreCase = true) } ||
+                                // AM (LOCAL_NAMES): as is all that is in one of these.
+                                fileSystem.names.isHidden(entry.dir.file.name.orEmpty()),
                         )
                     }
                 }
@@ -442,9 +450,16 @@ class LocalSource(
         coroutineScope {
             filter { it.file.isDirectory && !it.file.name.orEmpty().startsWith('.') }
                 .distinctBy { it.url }
-                .map { dir -> async { ScannedEntry(dir, fileSystem.visibleChildren(dir.file)) } }
+                .map { dir -> async { scan(dir) } }
                 .awaitAll()
         }
+
+    private fun scan(dir: LocalSourceFileSystem.EntryDirectory): ScannedEntry {
+        val children = fileSystem.visibleChildren(dir.file)
+        // AM (LOCAL_NAMES)
+        fileSystem.names.learn(dir.file, children)
+        return ScannedEntry(dir, children)
+    }
     // <-- AM (LOCAL_SOURCE_SINGLE_LISTING)
 
     // AY -->
@@ -501,7 +516,11 @@ class LocalSource(
         // Only the both-wanted case is ordered; either one alone is unchanged,
         // and nothing else about the scan is serialised.
         val newEpisodes = if (fetchEpisodes) getOldEpisodeList(anime) else null
-        val asyncAnime = if (fetchDetails) async { getOldAnimeDetails(anime) } else null
+        val asyncAnime = if (fetchDetails) {
+            async { perf("details") { getOldAnimeDetails(anime) } }
+        } else {
+            null
+        }
         SAnimeEpisodeUpdate(asyncAnime?.await() ?: anime, newEpisodes ?: episodes)
         // <-- AM (LOCAL_COVER_ON_FIRST_SCAN)
     }
@@ -561,17 +580,24 @@ class LocalSource(
     // AY -->
     // Seasons
     private suspend fun getOldSeasonList(anime: SAnime): List<SAnime> = withIOContext {
-        val animeDirs = fileSystem.getFilesInAnimeDirectory(anime.url)
+        // AM (LOCAL_NAMES)
+        val animeUrl = currentUrlOf(anime)
+        // AM (ONE_QUERY_FOR_A_FOLDER)
+        val animeDirs = fileSystem.getAnimeDirectory(animeUrl)?.let(fileSystem::list).orEmpty()
+            .filter { it.isDirectory }
+            .map { it.file }
             // Filter out files that are hidden and is not a folder
-            .filter { it.isDirectory && !it.name.orEmpty().startsWith('.') }
+            .filterNot { it.name.orEmpty().startsWith('.') }
             .distinctBy { it.name }
 
         animeDirs
             .map { animeDir ->
                 async {
+                    // AM (LOCAL_NAMES)
+                    fileSystem.names.learn(animeDir)
                     val url = animeDir.name?.let { season ->
                         buildString {
-                            append(anime.url)
+                            append(animeUrl)
                             append(File.separator)
                             append(season)
                         }
@@ -584,6 +610,13 @@ class LocalSource(
     }
     // <-- AY
 
+    // AM (LOCAL_NAMES)
+    /** Not where it was before its folder was renamed, unless there is one there again. */
+    private fun currentUrlOf(anime: SAnime): String {
+        val current = fileSystem.names.currentUrlOf(anime.url)
+        return if (current != anime.url && fileSystem.findWithParent(anime.url) == null) current else anime.url
+    }
+
     // Episodes
     // AM (PARTIAL_EPISODE_SYNC) -->
     // Upstream's original implementation extracted a thumbnail per episode inline here,
@@ -591,7 +624,7 @@ class LocalSource(
     // just scans (see scanEpisodeFiles below), and an episode without a thumbnail gets a
     // url that reads one out of the video when it is drawn (THUMBNAIL_ON_DEMAND).
     private suspend fun getOldEpisodeList(anime: SAnime): List<SEpisode> = withIOContext {
-        val episodes = scanEpisodeFiles(anime)
+        val episodes = perf("episodes") { scanEpisodeFiles(anime) }
         // <-- AM (PARTIAL_EPISODE_SYNC)
 
         // Generate the cover from the first episode found if not available
@@ -603,7 +636,9 @@ class LocalSource(
                     // AY -->
                     val tempFileSuffix = anime.title + DEFAULT_COVER_NAME
                     val updateCover: (InputStream) -> Unit = { coverManager.update(anime, it) }
-                    updateImageFromVideo(episode, anime, tempFileSuffix, updateCover)
+                    perf("cover out of a video") {
+                        updateImageFromVideo(episode, anime, tempFileSuffix, updateCover)
+                    }
                     // <-- AY
                 }
             } catch (e: Exception) {
@@ -618,7 +653,9 @@ class LocalSource(
                 episodes.lastOrNull(::hasReadableFrame)?.let { episode ->
                     val tempFileSuffix = anime.title + DEFAULT_BACKGROUND_NAME
                     val updateBackground: (InputStream) -> Unit = { backgroundManager.update(anime, it) }
-                    updateImageFromVideo(episode, anime, tempFileSuffix, updateBackground)
+                    perf("background out of a video") {
+                        updateImageFromVideo(episode, anime, tempFileSuffix, updateBackground)
+                    }
                 }
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR) { "Couldn't extract background from video: $e" }
@@ -651,7 +688,15 @@ class LocalSource(
         // AM (LOCAL_SOURCE_SINGLE_LISTING): the directory was listed twice here,
         // once for episodes.json and once for the videos - the same listing
         // answers both.
-        val animeDirFiles = fileSystem.getFilesInAnimeDirectory(anime.url)
+        // AM (LOCAL_NAMES) -->
+        val animeUrl = currentUrlOf(anime)
+        val animeDir = fileSystem.getAnimeDirectory(animeUrl)
+        // AM (ONE_QUERY_FOR_A_FOLDER)
+        val listed = animeDir?.let(fileSystem::list).orEmpty()
+        val lastModifiedOf = listed.associate { it.file to it.lastModified }
+        val animeDirFiles = listed.map { it.file }
+        if (animeDir != null) fileSystem.names.learn(animeDir, animeDirFiles)
+        // <-- AM (LOCAL_NAMES)
 
         val episodesData = animeDirFiles
             .firstOrNull {
@@ -665,7 +710,7 @@ class LocalSource(
         // folder(s) fresh per episode - fine for one lookup, but an O(n) directory listing
         // for each of n episodes adds up fast on a big folder. Doing it once up front here
         // turns that into a single listing plus an O(1) map lookup per episode below.
-        val existingThumbnails = thumbnailManager.findExistingBatch(anime.url)
+        val existingThumbnails = thumbnailManager.findExistingBatch(animeUrl)
         // <-- AM (LOCAL_THUMBNAIL_LOOKUP)
 
         animeDirFiles
@@ -675,13 +720,13 @@ class LocalSource(
             // AM (TRASH): a trashed file of an entry that is itself still here.
             // Keyed by the same url the episode below is given, which is what
             // the trash row holds for it.
-            .filterNot { trashIndex.isLocalTrashed("${anime.url}/${it.name}") }
+            .filterNot { trashIndex.isLocalTrashed("$animeUrl/${it.name}") }
             .map { episodeFile ->
                 SEpisode.create().apply {
-                    url = "${anime.url}/${episodeFile.name}"
+                    url = "$animeUrl/${episodeFile.name}"
                     // AM (ENCRYPT_ONE)
-                    name = Format.titleOf(episodeFile)
-                    val lastModified = episodeFile.lastModified()
+                    name = Format.titleOf(fileSystem.names.realNameOf(episodeFile.name.orEmpty()))
+                    val lastModified = lastModifiedOf.getValue(episodeFile)
                     date_upload = lastModified
 
                     val episodeNumber = EpisodeRecognition
@@ -705,7 +750,8 @@ class LocalSource(
                     // AM (THUMBNAIL_ON_DEMAND): without one, the url of the video's
                     // own frame, which costs nothing until a row draws it. A
                     // torrent file has no frame to read.
-                    preview_url = existingThumbnails[thumbnailManager.batchKeyFor(this.name)]?.uri?.toString()
+                    preview_url = sequenceOf(this.name, Format.titleOf(episodeFile))
+                        .firstNotNullOfOrNull { existingThumbnails[thumbnailManager.batchKeyFor(it)] }?.uri?.toString()
                         ?: VideoFrameUrl.ofFile(episodeFile.uri, lastModified)
                             .takeUnless { episodeFile.extension.equals("torrent", ignoreCase = true) }
                     // <-- AM (LOCAL_THUMBNAIL_LOOKUP)

@@ -25,6 +25,8 @@ import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.storage.service.StorageManager
 import tachiyomi.i18n.MR
+import tachiyomi.source.local.image.VideoFrameUrl
+import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.isLocal
 import java.io.IOException
@@ -192,6 +194,16 @@ class DownloadProvider(
         return "$sourceDirName/${getAnimeDirName(animeTitle)}/$name"
     }
 
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES) -->
+    /** Whether anything of [anime] is recorded as downloaded. */
+    fun hasDownloads(anime: Anime): Boolean = registry.snapshot.ofAnime(anime.source, anime.url).isNotEmpty()
+
+    /** The url of a frame of the download of the episode at [episodeUrl], if there is one. */
+    fun frameUrlOf(sourceId: Long, episodeUrl: String): String? =
+        registry.snapshot.locate(sourceId, episodeUrl)
+            ?.let { VideoFrameUrl.ofDownload(sourceId, DownloadRegistry.key(episodeUrl)) }
+    // <-- AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+
     /** The recorded download of the episode [episodeKey] of [sourceId], if it is on disk. */
     fun findDownload(sourceId: Long, episodeKey: Long): UniFile? =
         registry.snapshot.locateKey(sourceId, episodeKey)?.let { resolve(it) }
@@ -302,7 +314,8 @@ class DownloadProvider(
      * carrying the same failure every other directory step here reports.
      */
     private fun UniFile.createChildDirectory(name: String): Result<UniFile> {
-        val child = createDirectory(name)
+        // AM (LOCAL_NAMES)
+        val child = localFileSystem.findDirectory(this, name) ?: createDirectory(name)
         if (child == null) {
             val displayablePath = displayablePath + "/$name"
             logcat(LogPriority.ERROR) { "Failed to create local source directory: $displayablePath" }
@@ -322,12 +335,14 @@ class DownloadProvider(
      */
     fun findLocalSourceFile(target: LocalSourceTarget, fileName: String): UniFile? {
         val seasonDir = localFileSystem.getBaseDirectory()
-            ?.findFile(DiskUtil.buildValidFilename(target.entryName))
-            ?.findFile(DiskUtil.buildValidFilename(target.seasonName))
+            // AM (LOCAL_NAMES)
+            ?.let { localFileSystem.findDirectory(it, DiskUtil.buildValidFilename(target.entryName)) }
+            ?.let { localFileSystem.findDirectory(it, DiskUtil.buildValidFilename(target.seasonName)) }
             ?: return null
         val wanted = DiskUtil.buildValidFilename(fileName)
         return seasonDir.listFiles()?.firstOrNull { file ->
-            file.isFile && file.name?.substringBeforeLast('.') == wanted
+            // AM (LOCAL_NAMES): encrypted since, or not.
+            file.isFile && Format.titleOf(localFileSystem.names.realNameOf(file.name.orEmpty())) == wanted
         }
     }
     // <-- AM (LOCAL_SOURCE_DOWNLOAD)

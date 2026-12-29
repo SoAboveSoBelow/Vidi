@@ -476,6 +476,8 @@ abstract class BaseSourcePagingSource(
         // <-- AM (A_BROWSE_HAS_A_REQUEST_BUDGET)
 
         return try {
+            // AM (LOCAL_SOURCE_PERF_TRACE)
+            val startedAt = System.nanoTime()
             val animesPage = withIOContext {
                 requestNextPage(page.toInt())
                     .takeIf { it.animes.isNotEmpty() }
@@ -494,9 +496,17 @@ abstract class BaseSourcePagingSource(
             // and the url the filter keys on - at the cost of resolving the few
             // entries a page repeats, which it would have resolved anyway on
             // their first appearance.
+            // AM (LOCAL_SOURCE_PERF_TRACE)
+            val requestedAt = System.nanoTime()
             val pageAnime = animesPage.animes
                 .map { it.toDomainAnime(source.id) }
                 .let { networkToLocalAnime(it) }
+            // AM (LOCAL_SOURCE_PERF_TRACE)
+            logcat(LogPriority.INFO) {
+                "[perf] page $page of ${source.name}, ${pageAnime.size} entries: " +
+                    "source ${(requestedAt - startedAt) / 1_000_000} ms, " +
+                    "database ${(System.nanoTime() - requestedAt) / 1_000_000} ms"
+            }
 
             // AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS) -->
             // Asked of every page as it lands, whatever page it is and whether

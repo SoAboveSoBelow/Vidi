@@ -25,6 +25,20 @@ object NotificationHandler {
         )
     }
 
+    // AM (KEYS_SET_ASIDE)
+    /** Brings Vidi back as it was left. */
+    internal fun openAppPendingActivity(context: Context): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            Notifications.ID_LIBRARY_ENCRYPTION_WAITING,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     /** Opens [uri] in a gallery app. */
     internal fun openImagePendingActivity(context: Context, uri: Uri): PendingIntent {
         val intent = Intent(Intent.ACTION_VIEW).apply {

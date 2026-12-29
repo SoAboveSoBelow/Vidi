@@ -5,6 +5,7 @@ import android.app.Notification
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
@@ -12,6 +13,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.cancelNotification
@@ -34,7 +36,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * Keeps Vidi running while EncryptedDownloadFinder goes through the library, or through what
  * the user has chosen of it, and shows how far it is. Started over in another process it has
- * nothing to do: the key to go on with was only in memory, and the rest is done when Vidi is
+ * nothing to do: the keys to go on with were only in memory, and the rest is done when Vidi is
  * next open.
  */
 class LibraryEncryptionJob(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
@@ -45,8 +47,8 @@ class LibraryEncryptionJob(context: Context, parameters: WorkerParameters) : Cor
     // AM (ENCRYPT_ONE) -->
     private val choices = context.appGraph.downloadManager.encryption
     private var mostChosen = 0
-    private val isBusy = combine(finder.isInBackground, choices.progress) { isInBackground, progress ->
-        isInBackground || progress != null
+    private val isBusy = combine(finder.isUpdating, choices.progress) { isUpdating, progress ->
+        isUpdating || progress != null
     }
     // <-- AM (ENCRYPT_ONE)
 
@@ -71,9 +73,11 @@ class LibraryEncryptionJob(context: Context, parameters: WorkerParameters) : Cor
                 isBusy.first { !it }
                 showing.cancel()
             }
+            // AM (KEYS_SET_ASIDE)
+            if (finder.isWaiting) {
+                applicationContext.notify(Notifications.ID_LIBRARY_ENCRYPTION_WAITING, waitingNotification())
+            }
         } finally {
-            // Stopped from the notification, or by the system.
-            finder.stopInBackground()
             applicationContext.cancelNotification(Notifications.ID_LIBRARY_ENCRYPTION)
         }
         return Result.success()
@@ -97,6 +101,7 @@ class LibraryEncryptionJob(context: Context, parameters: WorkerParameters) : Cor
             }
             setProgress(mostChosen * 100, (mostChosen - left) * 100 + progress.percent, false)
             setSmallIcon(R.drawable.ic_refresh_24dp)
+            setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             setOngoing(true)
             setOnlyAlertOnce(true)
             addAction(
@@ -119,25 +124,50 @@ class LibraryEncryptionJob(context: Context, parameters: WorkerParameters) : Cor
             }
             setProgress(most, most - left, left == 0)
             setSmallIcon(R.drawable.ic_refresh_24dp)
+            setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             setOngoing(true)
             setOnlyAlertOnce(true)
-            addAction(
-                R.drawable.ic_close_24dp,
-                applicationContext.stringResource(MR.strings.action_cancel),
-                WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
-            )
+            if (finder.canCancel) {
+                addAction(
+                    R.drawable.ic_close_24dp,
+                    applicationContext.stringResource(MR.strings.action_cancel),
+                    NotificationReceiver.stopEncryptingPendingBroadcast(applicationContext),
+                )
+            }
+        }.build()
+    }
+
+    // AM (KEYS_SET_ASIDE)
+    /** There were no keys to the rest yet when the user left. */
+    private fun waitingNotification(): Notification {
+        val left = choices.left + finder.changesLeft.value
+        return applicationContext.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_PROGRESS) {
+            setContentTitle(applicationContext.stringResource(AMMR.strings.am_vault_waiting))
+            if (left > 0) {
+                setContentText(
+                    applicationContext.pluralStringResource(AMMR.plurals.am_vault_update_library_left, left, left),
+                )
+            }
+            setSmallIcon(R.drawable.ic_refresh_24dp)
+            setAutoCancel(true)
+            setContentIntent(NotificationHandler.openAppPendingActivity(applicationContext))
         }.build()
     }
 
     companion object {
         private const val TAG = "LibraryEncryption"
 
-        fun start(context: Context) {
+        // AM (ENCRYPT_ONE): one that is there may be about to end. If it is not, it waits
+        // for the same thing, and this has nothing left to do after it.
+        fun start(context: Context) = enqueue(context, ExistingWorkPolicy.APPEND_OR_REPLACE)
+
+        /** [start], if it was stopped while there is still something to do. */
+        fun keepRunning(context: Context) = enqueue(context, ExistingWorkPolicy.KEEP)
+
+        private fun enqueue(context: Context, policy: ExistingWorkPolicy) {
             WorkManager.getInstance(context).enqueueUniqueWork(
                 TAG,
-                // AM (ENCRYPT_ONE): one that is there may be about to end. If it is not, it waits
-                // for the same thing, and this has nothing left to do after it.
-                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                policy,
                 OneTimeWorkRequestBuilder<LibraryEncryptionJob>().addTag(TAG).build(),
             )
         }

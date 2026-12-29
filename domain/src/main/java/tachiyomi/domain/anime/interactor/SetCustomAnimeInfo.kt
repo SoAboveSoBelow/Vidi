@@ -10,5 +10,8 @@ class SetCustomAnimeInfo(
     private val customAnimeRepository: CustomAnimeRepository,
 ) {
     fun set(animeInfo: CustomAnimeInfo) = customAnimeRepository.set(animeInfo)
+
+    // AM (A_RESTORE_WRITES_ONCE)
+    fun setAll(animeInfos: Collection<CustomAnimeInfo>) = customAnimeRepository.setAll(animeInfos)
 }
 // <-- AM (CUSTOM_INFORMATION)

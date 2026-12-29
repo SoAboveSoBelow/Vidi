@@ -24,6 +24,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
+import java.io.EOFException
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
@@ -96,7 +97,9 @@ class VaultFiles(
     // AM (OPEN_ENCRYPTED_FILE) -->
     /** The file that [address], one [addressOf] gave, is for. Null for any other. */
     fun fileAt(address: Uri): Uri? =
-        address.takeIf { it.scheme == "content" && it.authority == authority }?.getQueryParameter(FILE)?.let(Uri::parse)
+        address.takeIf { it.scheme == "content" && it.authority == authority }?.getQueryParameter(FILE)
+            // AM (LOCAL_NAMES)
+            ?.let { nowAt(Uri.parse(it)) }
 
     /** What another app has just opened with Vidi, and Vidi may not be let open again. */
     @Volatile
@@ -171,7 +174,34 @@ class VaultFiles(
      * nothing else: a list shows many at once, and opening every one's video for its
      * picture is what the master key is sealed to avoid.
      */
-    fun thumbnailOf(file: UniFile): ByteArray? = try {
+    fun thumbnailOf(file: UniFile): ByteArray? = pictureOf(file, ::coverIn)
+
+    // AM (ENCRYPT_ONE) -->
+    /**
+     * The picture at [address], or null if it is not encrypted. Throws if it cannot be opened
+     * now. [address] can be from before it was encrypted, or decrypted.
+     */
+    fun pictureAt(address: Uri): ByteArray? {
+        val current = currentAddressOf(address)
+        val file = fileAt(current)
+            ?: current.takeIf { it.lastPathSegment.orEmpty().endsWith(".${AgeFile.EXTENSION}") }
+            ?: return null
+        decrypted[file.toString()]?.let { (now, _) ->
+            return ParcelFileDescriptor.AutoCloseInputStream(descriptorOf(now, "r")).use { it.readBytes() }
+        }
+        return UniFile.fromUri(context, file)?.let { pictureOf(it, ::allOf) }
+            ?: throw IOException("The vault is closed, or there is no picture at $file")
+    }
+
+    private fun allOf(file: UniFile): ByteArray? = contentsOf(file.uri)?.use { contents ->
+        val bytes = ByteBuffer.allocate(Math.toIntExact(contents.size()))
+        contents.position(0)
+        while (bytes.hasRemaining()) if (contents.read(bytes) < 0) throw EOFException()
+        bytes.array()
+    }
+    // <-- AM (ENCRYPT_ONE)
+
+    private fun pictureOf(file: UniFile, coverIn: (UniFile) -> ByteArray?): ByteArray? = try {
         channelOf(file.uri).use(AgeFile::read).let { age ->
             val key = vault.detailsKey(age) ?: return@let coverIn(file)
             erasing(key) {
@@ -248,8 +278,40 @@ class VaultFiles(
         handedOver?.takeIf { it.first == file.toString() }?.let { PositionedChannel(it.second) }
             ?: ParcelFileDescriptor.AutoCloseInputStream(descriptorOf(file, "r")).channel
 
-    private fun descriptorOf(file: Uri, mode: String): ParcelFileDescriptor =
-        context.contentResolver.openFileDescriptor(file, mode) ?: throw FileNotFoundException("Nothing at $file")
+    private fun descriptorOf(file: Uri, mode: String): ParcelFileDescriptor {
+        val descriptor = try {
+            context.contentResolver.openFileDescriptor(file, mode)
+        } catch (e: Exception) {
+            // AM (LOCAL_NAMES): from before it was renamed.
+            val now = nowAt(file)
+            if (now == file) throw e
+            context.contentResolver.openFileDescriptor(now, mode)
+        }
+        return descriptor ?: throw FileNotFoundException("Nothing at $file")
+    }
+
+    // AM (LOCAL_NAMES) -->
+    /** Files that were renamed while Vidi is open. */
+    private val moved = ConcurrentHashMap<String, Uri>()
+
+    private fun nowAt(file: Uri): Uri = moved[file.toString()] ?: file
+
+    /** Has whoever was given where the files in [places] were find them where they are now. */
+    internal fun moved(places: Map<Uri, Uri>) {
+        val byName = places.filter { (old, new) -> old != new }.mapKeys { (old, _) -> old.toString() }
+        if (byName.isEmpty()) return
+        moved.replaceAll { _, at -> byName[at.toString()] ?: at }
+        moved += byName
+        moved -= byName.values.mapTo(HashSet()) { it.toString() }
+    }
+
+    /** All that is in [file], or null if there is no key to it now. */
+    internal fun readAll(file: UniFile): ByteArray? = allOf(file)
+
+    /** Writes [target] with [bytes] in it, which are no picture. */
+    internal fun encryptBytes(target: UniFile, download: EncryptedDownload, bytes: ByteArray) =
+        writeAndReadBack(target, download, bytes.inputStream(), cover = null, onBytes = {})
+    // <-- AM (LOCAL_NAMES)
 
     // --- Writing --------------------------------------------------------------
 
@@ -367,6 +429,10 @@ class VaultFiles(
         val inside = channelOf(target.uri).use { AgeFile.read(it).open(it, download.keys.content).size() }
         if (inside != size) throw IOException("Not all of ${file.name} was read")
     }
+
+    /** Writes [target] with [picture] in it. */
+    fun encryptPicture(target: UniFile, download: EncryptedDownload, picture: ByteArray) =
+        writeAndReadBack(target, download, picture.inputStream(), cover = picture, onBytes = {})
 
     /** Whether [plain] is what is in [encrypted]. Reads all of both. */
     internal fun holds(encrypted: UniFile, plain: UniFile): Boolean {
@@ -633,6 +699,8 @@ class VaultFiles(
     internal fun replaced(plain: UniFile, file: UniFile, part: Part) {
         // It can be back under the name it had before.
         decrypted -= file.uri.toString()
+        // AM (LOCAL_NAMES)
+        moved -= file.uri.toString()
         encrypted[plain.uri.toString()] = addressOf(file, part)
     }
 
@@ -640,7 +708,11 @@ class VaultFiles(
      * Where to open what was at [address]. What is open already goes on as it is, as a file
      * that is deleted is there for as long as something has it open.
      */
-    fun currentAddressOf(address: Uri): Uri = encrypted[address.toString()] ?: address
+    fun currentAddressOf(address: Uri): Uri {
+        // AM (LOCAL_NAMES)
+        val now = nowAt(address)
+        return encrypted[address.toString()] ?: encrypted[now.toString()] ?: now
+    }
     // <-- AM (ENCRYPT_ONE)
 
     /** [file] is about to go, and [video] and [audio] are there instead. */
@@ -664,7 +736,8 @@ class VaultFiles(
             )
         }
         val part = Part.entries.firstOrNull { it.name == path.firstOrNull() }
-        val file = address.getQueryParameter(FILE)?.let(Uri::parse)
+        // AM (LOCAL_NAMES)
+        val file = address.getQueryParameter(FILE)?.let { nowAt(Uri.parse(it)) }
         if (part == null || file == null) throw FileNotFoundException("Not an address of this vault: $address")
 
         decrypted[file.toString()]?.let { (video, audio) ->

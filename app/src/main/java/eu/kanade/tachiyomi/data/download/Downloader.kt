@@ -21,6 +21,9 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import animiru.domain.player.service.PlayerPreferences
+import coil3.imageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
 import eu.kanade.tachiyomi.animesource.UnmeteredSource
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.HttpServer
@@ -28,6 +31,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.core.security.SecurityPreferences.HiddenName
+import eu.kanade.tachiyomi.data.coil.useBackground
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.download.model.LocalSourceTarget
 // AM (REDOWNLOAD)
@@ -696,6 +700,8 @@ class Downloader(
                     // AM (ENCRYPTED_DOWNLOADS)
                     isEncrypted = encryptedFile != null,
                 )
+                // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                keepPictures(download.anime)
             } else {
                 flattenIntoLocalSource(animeDir, episodeDirname)
                 _localSourceSaved.tryEmit(localTarget)
@@ -740,6 +746,27 @@ class Downloader(
                 encrypter.end(encrypted, animeDir, isDone = download.status == Download.State.DOWNLOADED)
             }
             // <-- AM (ENCRYPTED_DOWNLOADS)
+        }
+    }
+
+    // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+    /**
+     * Has the cover and background of [anime] be on the phone, so that they need not be
+     * fetched to show what is downloaded. Once it has downloads they are kept as those of the
+     * library are, and nothing is fetched that is there already.
+     */
+    private fun keepPictures(anime: Anime) {
+        listOf(false to anime.thumbnailUrl, true to anime.backgroundUrl).forEach { (isBackground, url) ->
+            if (url.isNullOrBlank()) return@forEach
+            context.imageLoader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(anime)
+                    .useBackground(isBackground)
+                    // Only for the file: nothing is about to draw it.
+                    .size(1)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build(),
+            )
         }
     }
 

@@ -29,6 +29,7 @@ import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.episode.repository.EpisodeRepository
 import tachiyomi.domain.storage.service.StorageManager
+import tachiyomi.source.local.image.VideoFrameUrl
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.isLocal
 import kotlin.time.Clock
@@ -137,7 +138,11 @@ class TrashManager(
                 episodeId = episode.id,
                 title = anime.title,
                 subtitle = episode.name,
-                thumbnailUrl = episode.previewUrl ?: anime.thumbnailUrl,
+                // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+                thumbnailUrl = provider.frameUrlOf(anime.source, episode.url)
+                    ?: provider.videoFileOf(dir)?.let { VideoFrameUrl.ofFile(it.uri, it.lastModified()) }
+                    ?: episode.previewUrl
+                    ?: anime.thumbnailUrl,
                 size = dir.size(),
                 dateTrashed = now,
             )
@@ -541,7 +546,11 @@ class TrashManager(
                 episodeId = episode.id,
                 title = anime.title,
                 subtitle = episode.name,
-                thumbnailUrl = episode.previewUrl ?: anime.thumbnailUrl,
+                // AM (DOWNLOADS_HAVE_THEIR_PICTURES): by its place, as it is recorded no more.
+                thumbnailUrl = provider.videoFileOf(existing)
+                    ?.let { VideoFrameUrl.ofFile(it.uri, it.lastModified()) }
+                    ?: episode.previewUrl
+                    ?: anime.thumbnailUrl,
                 size = existing.size(),
                 dateTrashed = Clock.System.now().toEpochMilliseconds(),
             ),

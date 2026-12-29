@@ -4603,13 +4603,18 @@ sealed class EpisodeList {
 
         // AM (THUMBNAIL_ON_DEMAND) -->
         /**
-         * A frame of this episode's download, for a source that publishes no
-         * preview of its own. A local episode's previewUrl already is one.
+         * A frame of this episode's download, which is on the phone while what the
+         * source publishes is to be fetched. A local episode's previewUrl already is one.
          */
         val downloadFrameUrl: String?
             get() = owner
                 ?.takeIf { isDownloaded && !it.isLocal() }
                 ?.let { VideoFrameUrl.ofDownload(it.source, DownloadKey.of(episode.url)) }
         // <-- AM (THUMBNAIL_ON_DEMAND)
+
+        // AM (DOWNLOADS_HAVE_THEIR_PICTURES)
+        /** What the source has to show for this episode, which has to be fetched. */
+        val sourcePictureUrl: String?
+            get() = thumbnailUrl ?: episode.previewUrl?.takeIf { it.isNotBlank() && !singleEpisodeSource }
     }
 }

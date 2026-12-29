@@ -8,6 +8,7 @@ import tachiyomi.domain.anime.interactor.FetchInterval
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeUpdate
 import tachiyomi.domain.anime.repository.AnimeRepository
+import tachiyomi.domain.episode.model.Episode
 import kotlin.time.Clock
 
 @Inject
@@ -29,9 +30,11 @@ class UpdateAnime(
         timeZone: TimeZone = TimeZone.currentSystemDefault(),
         dateTime: LocalDateTime = Clock.System.now().toLocalDateTime(timeZone),
         window: Pair<Long, Long> = fetchInterval.getWindow(dateTime.date, timeZone),
+        // AM (A_RESTORE_WRITES_ONCE)
+        episodes: List<Episode>? = null,
     ): Boolean {
         return animeRepository.update(
-            fetchInterval.toAnimeUpdate(anime, dateTime, timeZone, window),
+            fetchInterval.toAnimeUpdate(anime, dateTime, timeZone, window, episodes),
         )
     }
 

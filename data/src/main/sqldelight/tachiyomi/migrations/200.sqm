@@ -1,0 +1,5 @@
+-- AM (AN_ENTRY_IS_FOUND_BY_URL_AND_SOURCE) -->
+-- With one index for each, SQLite took that of the source, and read all entries it has.
+DROP INDEX IF EXISTS animes_url_index;
+CREATE INDEX animes_url_index ON animes(url, source);
+-- <-- AM (AN_ENTRY_IS_FOUND_BY_URL_AND_SOURCE)

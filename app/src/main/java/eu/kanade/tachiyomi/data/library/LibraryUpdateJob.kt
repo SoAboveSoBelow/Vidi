@@ -453,10 +453,15 @@ class LibraryUpdateJob(private val context: Context, workerParams: WorkerParamet
                                                 hasDownloads.store(true)
                                             }
 
-                                            libraryPreferences.newUpdatesCount.getAndSet { it + newEpisodes.size }
+                                            // AM (FIRST_FETCH_IS_NO_UPDATE): only what Updates shows.
+                                            val dateAdded = getAnime.await(anime.id)?.dateAdded ?: 0L
+                                            val updates = newEpisodes.filter { it.dateFetch > dateAdded }
+                                            if (updates.isNotEmpty()) {
+                                                libraryPreferences.newUpdatesCount.getAndSet { it + updates.size }
 
-                                            // Convert to the anime that contains new episodes
-                                            newUpdates.add(anime to newEpisodes.toTypedArray())
+                                                // Convert to the anime that contains new episodes
+                                                newUpdates.add(anime to updates.toTypedArray())
+                                            }
                                         }
                                     } catch (e: Throwable) {
                                         val errorMessage = when (e) {

@@ -9,8 +9,7 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.util.storage.DiskUtil
-import tachiyomi.core.common.storage.nameWithoutExtension
-import tachiyomi.core.common.util.system.ImageUtil
+import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import java.io.InputStream
 
@@ -26,6 +25,8 @@ private const val THUMBNAILS_DIR_NAME = ".thumbnails"
 class LocalEpisodeThumbnailManager(
     private val context: Context,
     private val fileSystem: LocalSourceFileSystem,
+    // AM (ENCRYPT_ONE)
+    private val pictures: LocalPictures,
 ) {
 
     // AM (THUMBNAILS_SUBFOLDER) -->
@@ -40,9 +41,9 @@ class LocalEpisodeThumbnailManager(
     private fun findIn(directory: UniFile?, fileName: String): UniFile? {
         return directory?.listFiles().orEmpty()
             // Get all file whose names contain the episode name and the word 'thumbnail'
-            .filter { !it.isDirectory && it.nameWithoutExtension.equals(fileName, ignoreCase = true) }
+            .filter { Format.pictureTitleOf(it).equals(fileName, ignoreCase = true) && !it.isDirectory }
             // Get the first actual image
-            .firstOrNull { ImageUtil.isImage(it.name) { it.openInputStream() } }
+            .firstOrNull(Format::isPicture)
     }
     // <-- AM (THUMBNAILS_SUBFOLDER)
 
@@ -71,13 +72,12 @@ class LocalEpisodeThumbnailManager(
 
         val result = mutableMapOf<String, UniFile>()
 
-        fun keyOf(file: UniFile) = file.nameWithoutExtension.orEmpty().lowercase()
+        fun keyOf(file: UniFile) = Format.pictureTitleOf(file).lowercase()
         fun isThumbnailFile(file: UniFile): Boolean {
-            // AM (LOCAL_SOURCE_NO_ISFILE_STAT): !isDirectory instead of isFile
-            // - see LocalCoverManager.find.
-            return !file.isDirectory &&
-                keyOf(file).endsWith("-$DEFAULT_THUMBNAIL_SUFFIX") &&
-                ImageUtil.isImage(file.name) { file.openInputStream() }
+            // AM (ONE_QUERY_FOR_A_FOLDER): by name first, see LocalCoverManager.find.
+            return keyOf(file).endsWith("-$DEFAULT_THUMBNAIL_SUFFIX") &&
+                !file.isDirectory &&
+                Format.isPicture(file)
         }
 
         // Only files matching the "{episode name}-thumbnail" pattern qualify, so this
@@ -116,22 +116,23 @@ class LocalEpisodeThumbnailManager(
         // lookup key must be passed without one - otherwise it can never match
         // and a new file gets created every time instead of overwriting.
         // AM (THUMBNAILS_SUBFOLDER): over the one there is, wherever that is.
-        val targetFile = find(anime.url, "${episode.name}-$DEFAULT_THUMBNAIL_SUFFIX") ?: run {
-            val directory = animeDir.createDirectory(THUMBNAILS_DIR_NAME)
-            val file = directory?.createFile("${episode.name}-$DEFAULT_THUMBNAIL_NAME")
-            if (file == null) {
-                inputStream.close()
-                return null
-            }
-            DiskUtil.createNoMediaFile(directory, context)
-            file
+        // AM (LOCAL_NAMES): which says no more than that of the episode does.
+        val fileTitle = Format.titleOf(fileSystem.names.currentUrlOf(episode.url).substringAfterLast('/'))
+        val title = if (fileSystem.names.isHidden(fileTitle)) fileTitle else episode.name
+        val fileName = "$title-$DEFAULT_THUMBNAIL_SUFFIX"
+        // AM (ENCRYPT_ONE): and by way of its folder, where one that is encrypted is put as well.
+        val inRoot = findIn(animeDir, fileName)
+        val directory = if (inRoot != null) animeDir else animeDir.createDirectory(THUMBNAILS_DIR_NAME)
+        if (directory == null) {
+            inputStream.close()
+            return null
         }
+        val existing = inRoot ?: findIn(directory, fileName)
+        if (existing == null) DiskUtil.createNoMediaFile(directory, context)
         // <-- AM (LOCAL_THUMBNAIL_LOOKUP)
 
-        inputStream.use { input ->
-            targetFile.openOutputStream().use { output ->
-                input.copyTo(output)
-            }
+        val targetFile = inputStream.use {
+            pictures.write(directory, "$title-$DEFAULT_THUMBNAIL_NAME", existing, episode.url, it)
         }
 
         episode.preview_url = targetFile.uri.toString()

@@ -44,7 +44,8 @@ CREATE TABLE animes(
 );
 
 CREATE INDEX library_favorite_index ON animes(favorite) WHERE favorite = 1;
-CREATE INDEX animes_url_index ON animes(url);
+-- AM (AN_ENTRY_IS_FOUND_BY_URL_AND_SOURCE): both in one, or SQLite reads all entries of the source.
+CREATE INDEX animes_url_index ON animes(url, source);
 CREATE INDEX idx_animes_source ON animes(source);
 -- AY -->
 CREATE INDEX animes_parent_id ON animes(parent_id);
