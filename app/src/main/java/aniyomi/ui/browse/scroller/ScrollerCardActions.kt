@@ -18,21 +18,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import animiru.domain.player.model.slotCapacity
+import eu.kanade.presentation.anime.EpisodeOptionsDialogScreen
 import eu.kanade.presentation.anime.components.EpisodeDownloadAction
 import eu.kanade.presentation.anime.components.EpisodeDownloadIndicator
-import eu.kanade.presentation.components.EncryptionMenu
 import eu.kanade.presentation.components.FileEncryption
+import eu.kanade.presentation.components.NavigatorAdaptiveSheet
 import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.launch
+import mihon.app.di.appGraph
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.source.local.isLocal
 
 // AM (SCROLLER_CARD_ACTIONS_ROW) -->
 /**
@@ -167,7 +175,8 @@ fun ScrollerWebViewButton(onClick: () -> Unit) {
  * The state and the actions are the feed's (see
  * ScrollerPlaybackState.downloadState), so a download started here is the same
  * queue entry the entry screen shows, and one started there shows here.
- * Qualities are not offered: that sheet is the entry screen's.
+ * Holding it opens the sheet the entry screen's does - see
+ * AM (SCROLLER_DOWNLOAD_HOLD) below.
  */
 @Composable
 fun ScrollerListingDownloadButton(
@@ -178,28 +187,59 @@ fun ScrollerListingDownloadButton(
 ) {
     val download by remember(playback, anime.id) { playback.downloadState(anime) }
         .collectAsState(initial = ScrollerPlaybackState.CardDownload.None)
-    // AM (ENCRYPT_ONE)
-    var isEncryptionShown by remember { mutableStateOf(false) }
+    // AM (SCROLLER_DOWNLOAD_HOLD) -->
+    // What the entry screen opens on the same hold: the qualities to download,
+    // copy or play, and encrypting the copy there is. That sheet is asked for an
+    // episode, which a listing entry has no row of until something fetches it.
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var held by remember(anime.id) { mutableStateOf<ScrollerPlaybackState.HeldDownload?>(null) }
+    var isAsking by remember(anime.id) { mutableStateOf(false) }
+    // <-- AM (SCROLLER_DOWNLOAD_HOLD)
     EpisodeDownloadIndicator(
         enabled = enabled,
         downloadStateProvider = { download.state },
         downloadProgressProvider = { download.progress },
         onClick = { action ->
-            // AM (ENCRYPT_ONE): all that holding it can be for here.
+            // AM (SCROLLER_DOWNLOAD_HOLD)
             if (action == EpisodeDownloadAction.SHOW_QUALITIES) {
-                isEncryptionShown = true
+                if (!isAsking) {
+                    isAsking = true
+                    scope.launch {
+                        try {
+                            held = playback.heldDownload(anime, source)
+                            if (held == null) context.toast(AYMR.strings.no_episodes_error)
+                        } finally {
+                            isAsking = false
+                        }
+                    }
+                }
             } else {
                 playback.runDownloadAction(anime, source, action)
             }
         },
         fileSize = null,
-        canRedownload = false,
+        // AM (SCROLLER_DOWNLOAD_HOLD): the entry screen's rule.
+        canRedownload = !anime.isLocal(),
         // AM (ENCRYPT_ONE)
         encryption = download.episodeId?.let { fileEncryptionOf(it) } ?: FileEncryption(),
     )
-    // AM (ENCRYPT_ONE)
-    download.episodeId?.let { episodeId ->
-        if (isEncryptionShown) EncryptionMenu(episodeId, onDismissRequest = { isEncryptionShown = false })
+    // AM (SCROLLER_DOWNLOAD_HOLD) -->
+    held?.let { target ->
+        val dismiss = { held = null }
+        EpisodeOptionsDialogScreen.onDismissDialog = dismiss
+        NavigatorAdaptiveSheet(
+            screen = EpisodeOptionsDialogScreen(
+                useExternalDownloader = remember { context.appGraph.downloadPreferences.useExternalDownloader.get() },
+                episodeTitle = target.episode.name,
+                episodeId = target.episode.id,
+                animeId = anime.id,
+                sourceId = source.id,
+                replaceExisting = target.replacesExisting,
+            ),
+            onDismissRequest = dismiss,
+        )
     }
+    // <-- AM (SCROLLER_DOWNLOAD_HOLD)
 }
 // <-- AM (SCROLLER_CARD_ACTIONS_ROW)

@@ -1,0 +1,10 @@
+# AM (FEEDS_SHARE_THEIR_PLAYERS): the scroller, which the generated profile beside this one
+# never opens. In a file of its own, as that one is overwritten each time it is generated.
+HSPLaniyomi/ui/browse/scroller/**->**(**)**
+HSPLaniyomi/player/clip/**->**(**)**
+HSPLeu/kanade/presentation/anime/components/EpisodeScroller**->**(**)**
+HSPLeu/kanade/presentation/browse/components/BrowseSourceScroller**->**(**)**
+HSPLeu/kanade/tachiyomi/ui/player/components/MpvSurface**->**(**)**
+HSPLeu/kanade/tachiyomi/ui/player/components/PinnedVideoSurface**->**(**)**
+Laniyomi/ui/browse/scroller/**;
+Laniyomi/player/clip/**;

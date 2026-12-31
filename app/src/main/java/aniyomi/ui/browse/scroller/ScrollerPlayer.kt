@@ -1,14 +1,14 @@
 package aniyomi.ui.browse.scroller
 
-import android.graphics.Bitmap
-import android.view.TextureView
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import aniyomi.player.clip.ClipPlayback
 import eu.kanade.tachiyomi.ui.player.RecentPositionManager
 import eu.kanade.tachiyomi.ui.player.SessionKey
 import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
-import kotlin.math.abs
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 
 // AM (BROWSE_SCROLLER) -->
 /**
@@ -27,7 +27,7 @@ import kotlin.math.abs
  * audio instance, the readiness gate, the loop, the buffer, mute and audio
  * focus - moved to [ClipPlayback], which the real player now plays the same
  * entries with. What is left here is what a card has and a player session does
- * not: a TextureView to read a placeholder frame out of.
+ * not: a place in a feed, which decides whether it plays and makes sound.
  */
 class ScrollerPlayer(
     videoPlayer: MPVPlayer,
@@ -47,15 +47,45 @@ class ScrollerPlayer(
     // <-- AM (SESSION_KEYED_TEMP_POSITIONS)
 ) {
 
+    // AM (A_FEED_CAN_MOVE_ON): a pair's end, which only ClipPlayback can say.
+    private val pairEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
     private val clip = ClipPlayback(
         videoPlayer,
         audioFactory = { audioPlayer },
         // The feed decides which card makes sound and holds focus for it.
         managesAudio = true,
+        // AM (A_FEED_CAN_MOVE_ON)
+        onEntryEnded = { pairEnded.tryEmit(Unit) },
     )
 
     /** The instance this card draws, for MpvSurface. */
     val player: MPVPlayer get() = clip.video
+
+    // AM (A_FEED_CAN_MOVE_ON) -->
+    /**
+     * Emits when this card has played to its end, picture and sound both.
+     *
+     * One stream is finished once mpv is holding it at its end AND has paused
+     * it there: eof-reached alone comes while the output still has sound to
+     * play - see ClipPlayback.outputFinished, which asks a pair the same. So
+     * either property changing is a reason to look, and both have to hold.
+     */
+    val ended: Flow<Unit> = merge(
+        pairEnded,
+        clip.video.eventFlow
+            .filter { event ->
+                (event is MPVPlayer.Event.EOF && event.value) ||
+                    (event is MPVPlayer.Event.PauseChanged && event.paused)
+            }
+            .filter {
+                !clip.isSplit &&
+                    player.mpv.getPropertyBoolean("eof-reached") == true &&
+                    clip.isPaused
+            }
+            .map { },
+    )
+    // <-- AM (A_FEED_CAN_MOVE_ON)
 
     val isMuted: Boolean get() = clip.isMuted
 
@@ -77,6 +107,9 @@ class ScrollerPlayer(
         // audio track reactively. Nothing does that for this instance, so
         // without this a card plays silently however it is unmuted.
         player.mpv.setPropertyString("aid", "auto")
+        // AM (A_FEED_CAN_MOVE_ON): what [ended] is read off. Stated rather than
+        // inherited, as the companion's is, so a user mpv.conf cannot take it.
+        player.mpv.setOptionString("keep-open-pause", "yes")
         // Starts silent whatever the feed setting is: nothing is the active
         // card at construction, and only the active card makes sound.
         player.mpv.setPropertyBoolean("mute", true)
@@ -181,91 +214,71 @@ class ScrollerPlayer(
     fun play() = clip.play()
 
     fun pause() {
+        role = null
+        stopPlaying()
+    }
+
+    private fun stopPlaying() {
         rememberPosition()
         clip.pause()
     }
 
-    fun togglePaused() = clip.togglePaused()
+    fun togglePaused() {
+        clip.togglePaused()
+        // A card started from its own controls without being the watched one is
+        // the feed's to stop again, so it is not left counted as stopped.
+        if (role?.watched == false) role = null
+    }
+
+    // AM (A_CARD_IS_TOLD_ONLY_WHAT_CHANGED) -->
+    /** What the feed last asked of this instance. Null when that no longer says what it is doing. */
+    private data class Role(val watched: Boolean, val muted: Boolean)
+
+    private var role: Role? = null
+
+    /**
+     * Plays and sounds as the feed's one watched card, or holds still as any
+     * other.
+     *
+     * The feed says this to every card it holds each time one of them moves,
+     * and for most of them nothing has changed. Saying it again was not free:
+     * mute, pause, and the reads that a pause and a remembered position take
+     * are each a blocking call into mpv from the main thread - the shape that
+     * A_UNCHANGED_TIER_NEEDS_NO_ROUND_TRIP records an ANR from - and the
+     * position went to the database again besides. Nor was it harmless: it
+     * played a watched card on that the viewer had paused.
+     */
+    fun setRole(watched: Boolean, muted: Boolean) {
+        val last = role
+        val next = Role(watched, muted)
+        if (last == next) return
+        role = next
+        // Mute state before play state: only the watched card may hold audio
+        // focus, and any other holding it is what paused the playing one for good.
+        clip.setMuted(muted, mayHoldAudioFocus = watched)
+        if (last?.watched == watched) return
+        if (watched) clip.play() else stopPlaying()
+    }
+
+    /** Has the next [setRole] carried out whatever it says, for a card moved off its end. */
+    fun forgetRole() {
+        role = null
+    }
+    // <-- AM (A_CARD_IS_TOLD_ONLY_WHAT_CHANGED)
 
     fun seekBy(seconds: Int) = clip.seekBy(seconds)
 
     fun seekTo(seconds: Float) = clip.seekTo(seconds)
 
-    fun setMuted(muted: Boolean, mayHoldAudioFocus: Boolean) = clip.setMuted(muted, mayHoldAudioFocus)
+    fun setMuted(muted: Boolean, mayHoldAudioFocus: Boolean) {
+        clip.setMuted(muted, mayHoldAudioFocus)
+        // AM (A_CARD_IS_TOLD_ONLY_WHAT_CHANGED)
+        role = role?.takeIf { it.watched == mayHoldAudioFocus }?.copy(muted = muted)
+    }
 
     fun hasRenderedFrame(): Boolean = clip.hasRenderedFrame()
 
     fun videoAspectRatio(): Float? = clip.videoAspectRatio()
-
-    /**
-     * The view this instance renders into, handed over by MpvSurface.
-     *
-     * The frame is read from here rather than from mpv: mpv's own
-     * screenshot-raw reads the decoded frame, which a hardware decoder need
-     * not expose at all, so with hwdec on it returns nothing. The TextureView
-     * always holds the composited result.
-     */
-    private var textureView: TextureView? = null
-
-    fun onViewAvailable(view: TextureView) {
-        textureView = view
-    }
-
-    /**
-     * The frame on screen, for use as this card's placeholder later.
-     *
-     * Two things this does not do, both of which were bugs.
-     *
-     * It does not read the view at full size. `TextureView.bitmap` allocates a
-     * bitmap the size of the view, which for a tall video on a phone is around
-     * eight megabytes - and with a cache of them that is an out-of-memory
-     * crash, reached soonest by exactly the tall videos that make the views
-     * biggest. A small bitmap is requested instead.
-     *
-     * And it does not keep the letterboxing. The view fills the card's box
-     * while mpv renders the video fitted inside it, so a raw capture is the
-     * video surrounded by bars. Drawn fitted into the box again, that reads as
-     * two rectangles layered on each other - which is what it looked like.
-     * [videoAspectRatio] says where the video actually is in that frame, so
-     * the bars are cropped off and what is kept is just the video.
-     */
-    fun captureFrame(): ImageBitmap? {
-        val view = textureView?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 } ?: return null
-
-        val viewRatio = view.width.toFloat() / view.height.toFloat()
-        val scale = (CAPTURE_MAX_EDGE.toFloat() / maxOf(view.width, view.height)).coerceAtMost(1f)
-        val width = (view.width * scale).toInt().coerceAtLeast(1)
-        val height = (view.height * scale).toInt().coerceAtLeast(1)
-
-        val raw = runCatching { view.getBitmap(width, height) }.getOrNull() ?: return null
-
-        val videoRatio = videoAspectRatio()
-        val cropped = if (videoRatio == null || !videoRatio.isFinite() || videoRatio <= 0f) {
-            raw
-        } else {
-            runCatching { cropToRatio(raw, viewRatio, videoRatio) }.getOrDefault(raw)
-        }
-        return cropped.asImageBitmap()
-    }
-
-    /** Takes the centre region of [source] whose shape is [videoRatio]. */
-    private fun cropToRatio(source: Bitmap, viewRatio: Float, videoRatio: Float): Bitmap {
-        // Within a tolerance there are no bars to remove, and cropping would
-        // only lose a row of pixels.
-        if (abs(viewRatio - videoRatio) < CROP_TOLERANCE) return source
-
-        return if (videoRatio > viewRatio) {
-            // Wider than the box: bars above and below.
-            val height = (source.width / videoRatio).toInt().coerceIn(1, source.height)
-            val top = ((source.height - height) / 2).coerceAtLeast(0)
-            Bitmap.createBitmap(source, 0, top, source.width, height)
-        } else {
-            // Taller than the box: bars left and right.
-            val width = (source.height * videoRatio).toInt().coerceIn(1, source.width)
-            val left = ((source.width - width) / 2).coerceAtLeast(0)
-            Bitmap.createBitmap(source, left, 0, width, source.height)
-        }
-    }
 
     /** Called while playing, so progress survives a kill mid-clip. */
     fun notePosition() = rememberPosition()
@@ -321,6 +334,8 @@ class ScrollerPlayer(
     fun reset() {
         rememberPosition()
         loadedKey = null
+        // AM (A_CARD_IS_TOLD_ONLY_WHAT_CHANGED)
+        role = null
         // AM (SESSION_KEYED_TEMP_POSITIONS): with the file. This instance is
         // about to be loaded with a different entry, and a key left behind
         // would write that entry's position against the previous one's episode.
@@ -333,18 +348,8 @@ class ScrollerPlayer(
         rememberPosition()
         loadedKey = null
         sessionKey = null
-        textureView = null
         clip.release()
     }
 }
 
-/**
- * Long edge of a captured placeholder. It stands in for a video at card size,
- * so it does not need the view's own resolution - and holding several at full
- * size is what runs the app out of memory.
- */
-private const val CAPTURE_MAX_EDGE = 480
-
-/** Ratios within this of each other are treated as the same shape. */
-private const val CROP_TOLERANCE = 0.01f
 // <-- AM (BROWSE_SCROLLER)

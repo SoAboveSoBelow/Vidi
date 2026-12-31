@@ -60,15 +60,6 @@ fun MpvSurface(
      */
     forceWindow: Boolean = true,
     // <-- AM (AN_OFFSCREEN_INSTANCE_FORCES_NO_WINDOW)
-    // AM (BROWSE_SCROLLER) -->
-    /**
-     * Hands out the TextureView, for a consumer that needs to read the frame
-     * being displayed. mpv's own screenshot-raw reads the decoded frame, which
-     * a hardware decoder need not expose; the view always has the composited
-     * result. Null, and the view never escapes, for every other caller.
-     */
-    onViewAvailable: ((TextureView) -> Unit)? = null,
-    // <-- AM (BROWSE_SCROLLER)
 ) {
     val context = LocalContext.current
     val decoderPreferences: DecoderPreferences = context.appGraph.decoderPreferences
@@ -160,8 +151,6 @@ fun MpvSurface(
             modifier = modifier.fillMaxSize(),
             factory = { context ->
                 TextureView(context).apply {
-                    // AM (BROWSE_SCROLLER)
-                    onViewAvailable?.invoke(this)
                     // AM (ATTACH_IS_A_VIEW_PROPERTY)
                     val view = this
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {

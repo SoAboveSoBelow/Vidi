@@ -71,6 +71,7 @@ import eu.kanade.tachiyomi.ui.browse.extension.details.SourcePreferencesScreen
 import eu.kanade.tachiyomi.ui.browse.migration.merge.MigrateMergeScreen
 import eu.kanade.tachiyomi.ui.browse.migration.season.MigrateSeasonSelectScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
+import eu.kanade.tachiyomi.ui.browse.source.browse.pushListing
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
@@ -387,7 +388,8 @@ class AnimeScreen(
                 }
                 is AnimeViewModel.Dialog.ShowQualities -> {
                     EpisodeOptionsDialogScreen.onDismissDialog = onDismissRequest
-                    val episodeTitle = if (dialog.anime.displayMode == Anime.EPISODE_DISPLAY_NUMBER) {
+                    // AM (MERGED_SOURCES): named the way this screen's rows are.
+                    val episodeTitle = if (successState.anime.displayMode == Anime.EPISODE_DISPLAY_NUMBER) {
                         stringResource(
                             AYMR.strings.display_mode_episode,
                             formatEpisodeNumber(dialog.episode.episodeNumber),
@@ -918,8 +920,8 @@ class AnimeScreen(
                 previousController.search(query)
             }
             is BrowseSourceScreen -> {
-                navigator.pop()
-                previousController.search(query)
+                // AM (A_SEARCH_IS_A_PAGE): over the entry, which back returns to.
+                navigator.pushListing(previousController.pageFor(query))
             }
         }
     }
@@ -936,8 +938,9 @@ class AnimeScreen(
 
         val previousController = navigator.items[navigator.size - 2]
         if (previousController is BrowseSourceScreen && source is AnimeHttpSource) {
-            navigator.pop()
-            previousController.searchGenre(genreName)
+            // AM (A_SEARCH_IS_A_PAGE): over the entry, or back to the listing where it is of that tag.
+            val page = previousController.pageForTag(genreName)
+            if (page != null) navigator.pushListing(page) else navigator.pop()
         } else {
             performSearch(navigator, genreName, global = false)
         }

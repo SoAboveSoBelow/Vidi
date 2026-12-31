@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
@@ -33,6 +34,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import aniyomi.ui.browse.scroller.ScrollSpeedTracker
+import aniyomi.ui.browse.scroller.ScrollerAwakeOverlay
 import aniyomi.ui.browse.scroller.ScrollerCard
 import aniyomi.ui.browse.scroller.ScrollerCardRef
 import aniyomi.ui.browse.scroller.ScrollerCardSpacing
@@ -47,16 +49,16 @@ import aniyomi.ui.browse.scroller.ScrollerViewportAnchorEffect
 // <-- AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
 import aniyomi.ui.browse.scroller.cancelHorizontalInset
 import aniyomi.ui.browse.scroller.rememberScrollSpeedTracker
+import aniyomi.ui.browse.scroller.rememberScrollerCardState
 import aniyomi.ui.browse.scroller.rememberScrollerPlayback
+import aniyomi.ui.browse.scroller.scrollerLoadTier
+import aniyomi.ui.browse.scroller.whileSlow
 import eu.kanade.presentation.anime.AnimeScreenItem
 import eu.kanade.presentation.components.fileEncryptionOf
 import eu.kanade.presentation.util.formatEpisodeNumber
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.ui.anime.EpisodeList
-// AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
-import eu.kanade.tachiyomi.ui.player.components.SystemAwakeOverlay
-import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -111,6 +113,21 @@ class EpisodeScrollerState internal constructor(
     /** The card being looked at, as an index into the episode items. */
     internal var activeIndex by mutableIntStateOf(-1)
 
+    // AM (A_FEED_BEING_WATCHED_HAS_NO_CONTINUE_BUTTON) -->
+    /**
+     * Whether the feed is what the screen is showing rather than the entry's
+     * header - the answer that decides whether a card plays, kept for whatever
+     * else turns on it. See EpisodeScrollerActiveCardEffect, which writes it.
+     */
+    internal var watchingFeed by mutableStateOf(false)
+
+    /**
+     * Whether the entry's continue button is out of the way: while the feed is
+     * being watched, by the rule above. Only once scrolled, because in the wide
+     * layout the header is beside the feed, and the feed is always showing.
+     */
+    fun hidesContinueButton(gridState: LazyGridState): Boolean = watchingFeed && gridState.canScrollBackward
+    // <-- AM (A_FEED_BEING_WATCHED_HAS_NO_CONTINUE_BUTTON)
 
     /**
      * AM (MERGED_SOURCES): the source a card's own episode comes from, which
@@ -193,7 +210,8 @@ fun rememberEpisodeScrollerState(
     // unconditionally like everything above, so switching the view mode does
     // not move the slots; with no feed there is nothing playing and the
     // timeout is the system's.
-    SystemAwakeOverlay(paused = playback?.isPlayingClip != true)
+    // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES)
+    ScrollerAwakeOverlay(playback)
 
     val sourceManager = remember { context.appGraph.sourceManager }
     val state = remember(playback, speed, source, anime.id, sourceManager) {
@@ -228,15 +246,14 @@ fun EpisodeScrollerActiveCardEffect(
     //
     // Only when a card WAS being watched: an entry screen is also read, and a
     // user rotating while the header has the screen is looking at the header,
-    // which the grid keeps in place by itself. [watchingFeed] is the last
+    // which the grid keeps in place by itself. watchingFeed is the last
     // answer the header rule gave for a settled layout - that rule is gated on
     // the anchor below, so the half-laid-out frame of the new width cannot
     // overwrite what the user was doing before it.
     val viewportAnchor = remember(state) { ScrollerViewportAnchor() }
-    var watchingFeed by remember(state) { mutableStateOf(false) }
     ScrollerViewportAnchorEffect(gridState, viewportAnchor) {
         val expanded = state.playback?.fullscreenAnimeId != null
-        if (!watchingFeed && !expanded) return@ScrollerViewportAnchorEffect -1
+        if (!state.watchingFeed && !expanded) return@ScrollerViewportAnchorEffect -1
         val index = state.windowCentreIndex(currentItems)
         if (index < 0) return@ScrollerViewportAnchorEffect -1
         // The grid's own index - see gridIndexOffset for why it is read off a
@@ -295,7 +312,7 @@ fun EpisodeScrollerActiveCardEffect(
             .distinctUntilChanged()
             .collectLatest { inViewport ->
                 // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR)
-                watchingFeed = inViewport
+                state.watchingFeed = inViewport
                 state.playback?.setFeedInViewport(inViewport)
             }
     }
@@ -484,21 +501,23 @@ fun LazyGridScope.episodeScrollerItems(
         // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES): the card asks for one while it
         // is drawn inside the window; giving it back is the window's alone -
         // see EpisodeScrollerActiveCardEffect, and BrowseSourceScroller for why.
-        val activeIndex = state.windowCentreIndex(items)
-        val distance = index - activeIndex
-        val shouldLoad = activeIndex >= 0 && distance in -WINDOW_BEHIND..WINDOW_AHEAD
-        val tier = when (distance) {
-            in -1..1 -> MPVPlayer.CacheTier.Near
-            else -> MPVPlayer.CacheTier.Far
+        // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES): derived, so a step of the
+        // window redraws the cards it moves in or out, not all of them.
+        val tier by remember(state, items, index) {
+            derivedStateOf {
+                val active = state.windowCentreIndex(items)
+                if (active < 0) null else scrollerLoadTier(index - active, -WINDOW_BEHIND..WINDOW_AHEAD)
+            }
         }
-        val hasPlayer = playback?.playerFor(card.id) != null
+        val hasPlayer = rememberScrollerCardState(playback, card.id)?.player != null
 
         if (playback != null) {
             LaunchedEffect(playback, card.id) {
                 playback.prepareGeometry(card, source)
             }
-            LaunchedEffect(playback, card.id, shouldLoad, hasPlayer, tier, state.speed.isFast) {
-                if (shouldLoad && !state.speed.isFast) playback.acquire(card, source, tier)
+            LaunchedEffect(playback, card.id, hasPlayer, tier) {
+                val loadTier = tier ?: return@LaunchedEffect
+                state.speed.whileSlow { playback.acquire(card, source, loadTier) }
             }
         }
 
@@ -560,6 +579,8 @@ private fun EpisodeScrollerCard(
     // AM (SCROLLER_CARD_ACTIONS_ROW)
     onWebViewClick: (() -> Unit)?,
 ) {
+    // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES)
+    val cardState = rememberScrollerCardState(playback, card.id)
     val haptic = LocalHapticFeedback.current
     val title = if (anime.displayMode == Anime.EPISODE_DISPLAY_NUMBER) {
         stringResource(AYMR.strings.display_mode_episode, formatEpisodeNumber(item.episode.episodeNumber))
@@ -633,12 +654,12 @@ private fun EpisodeScrollerCard(
         // which is the entry screen's own state rather than this card's.
         inMerge = false,
         isSelected = item.selected,
-        player = playback?.playerFor(card.id),
+        player = cardState?.player,
         videoOutput = playback?.videoOutput,
         playback = playback,
-        isFullscreen = playback?.fullscreenAnimeId == card.id,
-        hasFrame = playback?.hasFrame(card.id) == true,
-        aspectRatio = playback?.aspectRatios?.get(card.id),
+        isFullscreen = cardState?.isFullscreen == true,
+        hasFrame = cardState?.hasFrame == true,
+        aspectRatio = cardState?.aspectRatio,
         cardId = card.id,
         cover = AnimeCover(
             animeId = card.anime.id,

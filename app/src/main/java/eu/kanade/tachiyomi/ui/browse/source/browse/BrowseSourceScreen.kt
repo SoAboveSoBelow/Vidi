@@ -37,7 +37,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import aniyomi.ui.browse.scroller.ScrollerSession
 import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import eu.kanade.core.util.ifSourcesLoaded
@@ -69,14 +71,12 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.webview.WebViewScreen
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.receiveAsFlow
 import mihon.feature.migration.dialog.MigrateAnimeDialog
 import mihon.presentation.core.util.collectAsLazyPagingItems
 import tachiyomi.core.common.Constants
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.anime.model.Anime
+import tachiyomi.domain.source.model.SavedSearch
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
@@ -86,15 +86,40 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.source.local.LocalSource
 
-data class BrowseSourceScreen(
+// AM (A_SEARCH_IS_A_PAGE)
+/**
+ * One listing of a source: popular, latest or a search.
+ *
+ * A search made from a listing is another of these on top of it rather than
+ * something else shown in its place, so back returns to the listing before with
+ * its pages and position still there, the way it returns from an entry.
+ *
+ * Not a data class: two pages of the same listing are two pages, and the screen
+ * transition tells them apart by equality.
+ */
+class BrowseSourceScreen(
     val sourceId: Long,
     private val listingQuery: String?,
     // AM (KOMIKKU_BROWSE): what a source feed opens a listing with, beside a plain query.
     private val savedSearch: Long? = null,
     private val filtersJson: String? = null,
+    // AM (A_SEARCH_IS_A_PAGE)
+    private val tag: String? = null,
 ) : Screen(), AssistContentScreen {
 
     private var assistUrl: String? = null
+
+    // AM (A_SEARCH_IS_A_PAGE) -->
+    /** The filters this listing is of, for a search made from an entry opened from it. */
+    private var searchFilters: String? = null
+
+    /** A search for [query] from an entry of this listing. */
+    fun pageFor(query: String) = BrowseSourceScreen(sourceId, query, filtersJson = searchFilters)
+
+    /** [name]'s tag search from an entry of this listing, or null where this listing is it. */
+    fun pageForTag(name: String): BrowseSourceScreen? =
+        BrowseSourceScreen(sourceId, listingQuery = null, tag = name).takeUnless { name.equals(tag, ignoreCase = true) }
+    // <-- AM (A_SEARCH_IS_A_PAGE)
 
     override fun onProvideAssistUrl() = assistUrl
 
@@ -112,6 +137,8 @@ data class BrowseSourceScreen(
                 // AM (KOMIKKU_BROWSE)
                 initialSavedSearchId = savedSearch,
                 initialFiltersJson = filtersJson,
+                // AM (A_SEARCH_IS_A_PAGE)
+                initialTag = tag,
             )
         }
         val state by viewModel.state.collectAsState()
@@ -127,6 +154,49 @@ data class BrowseSourceScreen(
                 else -> navigator.pop()
             }
         }
+
+        // AM (A_SEARCH_IS_A_PAGE) -->
+        LaunchedEffect(state.listing) { searchFilters = viewModel.openedFilters }
+
+        // Opens a page on top of this one, which is left as it was opened. Null
+        // is a search for what is already here, which loads it again.
+        val openPage: (BrowseSourceScreen?) -> Unit = { page ->
+            viewModel.restoreOpened()
+            if (page != null) navigator.pushListing(page) else viewModel.jumpToPage(1)
+        }
+        val openSearch: (String?) -> Unit = { query ->
+            openPage(
+                viewModel.nextSearch(query)?.let {
+                    BrowseSourceScreen(sourceId, it.query, filtersJson = it.filtersJson)
+                },
+            )
+        }
+        val openListing: (Listing) -> Unit = { listing ->
+            if (state.listing == listing) {
+                viewModel.resetFilters()
+            } else {
+                openPage(BrowseSourceScreen(sourceId, listing.query))
+            }
+        }
+        val openSavedSearch: (SavedSearch) -> Unit = { search ->
+            openPage(
+                BrowseSourceScreen(sourceId, listingQuery = null, savedSearch = search.id)
+                    .takeUnless { (state.listing as? Listing.Search)?.savedSearchId == search.id },
+            )
+        }
+
+        // A page over another of the same source plays through a feed of its
+        // own. The two are both on screen while one replaces the other, and with
+        // one feed between them the page leaving let go of the other's players.
+        val ownFeed = remember(viewModel) {
+            ScrollerSession.FeedKey.Source(sourceId, page = key)
+                .takeIf {
+                    navigator.items.takeWhile { it.key != key }
+                        .any { it is BrowseSourceScreen && it.sourceId == sourceId }
+                }
+                ?.also(viewModel::useFeed)
+        }
+        // <-- AM (A_SEARCH_IS_A_PAGE)
 
         // AM (BROWSE_SELECTION)
         BackHandler(enabled = state.selectionMode, onBack = viewModel::clearSelection)
@@ -201,7 +271,8 @@ data class BrowseSourceScreen(
                         onWebViewClick = onWebViewClick,
                         onHelpClick = onHelpClick,
                         onSettingsClick = { navigator.push(SourcePreferencesScreen(sourceId)) },
-                        onSearch = viewModel::search,
+                        // AM (A_SEARCH_IS_A_PAGE)
+                        onSearch = openSearch,
                     )
 
                     // AM (BROWSE_PAGE_COUNTER) -->
@@ -219,10 +290,8 @@ data class BrowseSourceScreen(
                         ) {
                             FilterChip(
                                 selected = state.listing == Listing.Popular,
-                                onClick = {
-                                    viewModel.resetFilters()
-                                    viewModel.setListing(Listing.Popular)
-                                },
+                                // AM (A_SEARCH_IS_A_PAGE)
+                                onClick = { openListing(Listing.Popular) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Outlined.Favorite,
@@ -238,10 +307,8 @@ data class BrowseSourceScreen(
                             if (viewModel.source.supportsLatest) {
                                 FilterChip(
                                     selected = state.listing == Listing.Latest,
-                                    onClick = {
-                                        viewModel.resetFilters()
-                                        viewModel.setListing(Listing.Latest)
-                                    },
+                                    // AM (A_SEARCH_IS_A_PAGE)
+                                    onClick = { openListing(Listing.Latest) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Outlined.NewReleases,
@@ -279,7 +346,8 @@ data class BrowseSourceScreen(
                             state.savedSearches.forEach { savedSearch ->
                                 FilterChip(
                                     selected = (state.listing as? Listing.Search)?.savedSearchId == savedSearch.id,
-                                    onClick = { viewModel.openSavedSearch(savedSearch) },
+                                    // AM (A_SEARCH_IS_A_PAGE)
+                                    onClick = { openSavedSearch(savedSearch) },
                                     label = {
                                         Text(text = savedSearch.name)
                                     },
@@ -331,7 +399,9 @@ data class BrowseSourceScreen(
                 onAnimeFavoriteClick = viewModel::toggleFavorite,
                 // AM (BROWSE_SCROLLER_CARD_ACTIONS) -->
                 onAnimeFavoriteLongClick = { anime -> viewModel.openChangeCategoryDialog(anime) },
-                onTagSearch = viewModel::searchGenre,
+                // AM (A_SEARCH_IS_A_PAGE)
+                onTagSearch = { openPage(pageForTag(it)) },
+                ownFeed = ownFeed,
                 onTagGlobalSearch = { navigator.push(GlobalSearchScreen(it)) },
                 onCreatorSearch = { navigator.push(GlobalSearchScreen(it)) },
                 // <-- AM (BROWSE_SCROLLER_CARD_ACTIONS)
@@ -414,12 +484,14 @@ data class BrowseSourceScreen(
                     onDismissRequest = onDismissRequest,
                     filters = state.filters,
                     onReset = viewModel::resetFilters,
-                    onFilter = { viewModel.search(filters = state.filters) },
+                    // AM (A_SEARCH_IS_A_PAGE)
+                    onFilter = { openSearch(null) },
                     onUpdate = viewModel::setFilters,
                     // AM (KOMIKKU_BROWSE) -->
                     savedSearches = state.savedSearches,
                     onSave = { viewModel.setDialog(BrowseSourceViewModel.Dialog.SaveSearch) },
-                    onSavedSearch = viewModel::openSavedSearch,
+                    // AM (A_SEARCH_IS_A_PAGE)
+                    onSavedSearch = openSavedSearch,
                     onSavedSearchLongClick = {
                         viewModel.setDialog(BrowseSourceViewModel.Dialog.DeleteSavedSearch(it))
                     },
@@ -527,27 +599,30 @@ data class BrowseSourceScreen(
                 snackbarHostState.showSnackbar(context.stringResource(message))
             }
         }
-
-        LaunchedEffect(Unit) {
-            queryEvent.receiveAsFlow()
-                .collectLatest {
-                    when (it) {
-                        is SearchType.Genre -> viewModel.searchGenre(it.txt)
-                        is SearchType.Text -> viewModel.search(it.txt)
-                    }
-                }
-        }
-    }
-
-    suspend fun search(query: String) = queryEvent.send(SearchType.Text(query))
-    suspend fun searchGenre(name: String) = queryEvent.send(SearchType.Genre(name))
-
-    companion object {
-        private val queryEvent = Channel<SearchType>()
-    }
-
-    sealed class SearchType(val txt: String) {
-        class Text(txt: String) : SearchType(txt)
-        class Genre(txt: String) : SearchType(txt)
     }
 }
+
+// AM (A_SEARCH_IS_A_PAGE) -->
+/**
+ * Pushes [screen] onto a trail of at most [MAX_LISTINGS] listings.
+ *
+ * Past that the second one goes, with whatever was opened from it: the first is
+ * how the user got into the source and the rest are where they have been most
+ * recently, so backing all the way out still ends where it began.
+ */
+fun Navigator.pushListing(screen: BrowseSourceScreen) {
+    val listings = items.indices.filter { items[it] is BrowseSourceScreen }
+    if (listings.size < MAX_LISTINGS) {
+        push(screen)
+    } else {
+        replaceAll(items.subList(0, listings[1]) + items.subList(listings[2], items.size) + screen)
+    }
+}
+
+/**
+ * Each keeps every row it has loaded, which is what makes coming back to it
+ * immediate, and nothing else of any size: the scroller's players are shared,
+ * and a page that is not on screen draws nothing.
+ */
+private const val MAX_LISTINGS = 10
+// <-- AM (A_SEARCH_IS_A_PAGE)

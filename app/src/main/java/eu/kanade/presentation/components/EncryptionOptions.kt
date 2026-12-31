@@ -1,8 +1,6 @@
 // AM (ENCRYPT_ONE) -->
 package eu.kanade.presentation.components
 
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
@@ -95,23 +93,6 @@ fun entryEncryptionAction(animeId: Long): AppBar.OverflowAction? {
     val options by remember(animeId) { encryption.optionsFor(flowOf(listOf(animeId))) }.collectAsState(initial = null)
     return options?.let { options ->
         encryptionAction(options) { isToEncrypt -> encryption.applyToEntries(listOf(animeId), isToEncrypt) }
-    }
-}
-
-/** For where there is no sheet to put it in. */
-@Composable
-fun EncryptionMenu(episodeId: Long, onDismissRequest: () -> Unit) {
-    val encryption = LocalContext.current.appGraph.downloadManager.encryption
-    val options = encryptionOptionsOf(remember(episodeId) { listOf(episodeId) }) ?: return
-    DropdownMenu(expanded = true, onDismissRequest = onDismissRequest) {
-        val action = encryptionAction(options) { encryption.apply(listOf(episodeId), it) }
-        DropdownMenuItem(
-            text = { Text(action.title) },
-            onClick = {
-                onDismissRequest()
-                action.onClick()
-            },
-        )
     }
 }
 // <-- AM (ENCRYPT_ONE)

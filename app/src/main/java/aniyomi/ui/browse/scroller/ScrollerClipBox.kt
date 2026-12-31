@@ -106,9 +106,6 @@ fun ScrollerClipBox(
                     // Tells this card's instance when it can load with
                     // hardware decoding - see ScrollerPlayer.loadPaused.
                     onSurfaceAttachedChanged = player::onSurfaceAttachedChanged,
-                    // Lets the instance read its own displayed frame, for use
-                    // as this card's placeholder later.
-                    onViewAvailable = player::onViewAvailable,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

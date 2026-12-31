@@ -19,6 +19,7 @@ import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.queue.QueueFillJob
 import eu.kanade.tachiyomi.ui.anime.AnimeScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
+import eu.kanade.tachiyomi.ui.browse.source.browse.pushListing
 import eu.kanade.tachiyomi.util.system.toast
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.presentation.core.screens.LoadingScreen
@@ -78,7 +79,8 @@ class GlobalSearchScreen(
                 onChangeSearchFilter = viewModel::setSourceFilter,
                 onToggleResults = viewModel::toggleFilterResults,
                 onClickSource = {
-                    navigator.push(BrowseSourceScreen(it.id, state.searchQuery))
+                    // AM (A_SEARCH_IS_A_PAGE)
+                    navigator.pushListing(BrowseSourceScreen(it.id, state.searchQuery))
                 },
                 onClickItem = { navigator.push(AnimeScreen(it.id, true)) },
                 onLongClickItem = { navigator.push(AnimeScreen(it.id, true)) },

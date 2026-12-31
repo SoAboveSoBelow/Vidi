@@ -77,6 +77,7 @@ import tachiyomi.source.local.isLocal
 // AM (MANUAL_QUALITY_PINS)
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
 import mihon.domain.source.interactor.UpdateAnimeFromRemote
@@ -88,6 +89,8 @@ import tachiyomi.domain.episode.interactor.UpdateEpisode
 import tachiyomi.domain.episode.model.Episode
 import tachiyomi.domain.history.interactor.UpsertHistory
 import tachiyomi.domain.history.model.HistoryOrigin
+// AM (A_FEED_CAN_MOVE_ON)
+import tachiyomi.i18n.aniyomi.AYMR
 
 // AM (BROWSE_SCROLLER) -->
 /**
@@ -120,7 +123,8 @@ class ScrollerPlaybackState internal constructor(
      */
     private val feedIsWholeScreen: Boolean,
     // <-- AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
-    private val pool: ScrollerPlayerPool,
+    // AM (FEEDS_SHARE_THEIR_PLAYERS)
+    sharedPool: ScrollerPlayerPool,
     private val resolver: ClipVideoResolver,
     private val detailsFetcher: ScrollerDetailsFetcher,
     // AM (SESSION_KEYED_TEMP_POSITIONS) -->
@@ -160,11 +164,6 @@ class ScrollerPlaybackState internal constructor(
     private val audioPreferences: AudioPreferences,
     // AM (CONTROL_BINDINGS)
     private val controlBindingPreferences: ControlBindingPreferences,
-    /**
-     * MPVPlayer takes this as a constructor argument and does not keep it, so
-     * it is carried here for MpvSurface, which needs the same value.
-     */
-    val videoOutput: String,
     // AM (ENTRY_SCROLLER) -->
     /**
      * Which feed this is - see [ScrollerSession.FeedKey].
@@ -176,8 +175,19 @@ class ScrollerPlaybackState internal constructor(
      * proxy's owner names - in separate spaces.
      */
     private val feedTag: String,
+    // AM (A_SEARCH_IS_A_PAGE): what its measurements are kept under - see FeedKey.
+    private val shapesTag: String,
     // <-- AM (ENTRY_SCROLLER)
 ) {
+
+    /**
+     * MPVPlayer takes this as a constructor argument and does not keep it, so
+     * it is carried here for MpvSurface, which needs the same value.
+     */
+    val videoOutput: String = sharedPool.videoOutput
+
+    // AM (FEEDS_SHARE_THEIR_PLAYERS): this feed's hold on them, by its own card ids.
+    private val pool = sharedPool.Feed(onEvict = ::onSlotEvicted)
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var progressJob: Job? = null
@@ -246,6 +256,8 @@ class ScrollerPlaybackState internal constructor(
         // player instance, because the session needs an application context
         // and this is the nearest owner that has one.
         ScrollerSession.startObserving(context)
+        // AM (FEEDS_SHARE_THEIR_PLAYERS): a feed opens on some card, whichever it is.
+        pool.prepare(1)
     }
 
     /**
@@ -258,7 +270,7 @@ class ScrollerPlaybackState internal constructor(
      * shape stands in until then.
      */
     val aspectRatios = mutableStateMapOf<Long, Float>().apply {
-        putAll(ScrollerSession.aspectRatios(feedTag))
+        putAll(ScrollerSession.aspectRatios(shapesTag))
     }
 
     /**
@@ -269,7 +281,7 @@ class ScrollerPlaybackState internal constructor(
      * observed.
      */
     private val measured = mutableStateMapOf<Long, Boolean>().apply {
-        ScrollerSession.aspectRatios(feedTag).keys.forEach { put(it, true) }
+        ScrollerSession.aspectRatios(shapesTag).keys.forEach { put(it, true) }
     }
 
     /** True once a card's height comes from its media rather than its cover. */
@@ -303,7 +315,7 @@ class ScrollerPlaybackState internal constructor(
     private fun setAspectRatio(animeId: Long, ratio: Float) {
         measured[animeId] = true
         aspectRatios[animeId] = ratio
-        ScrollerSession.aspectRatios(feedTag)[animeId] = ratio
+        ScrollerSession.aspectRatios(shapesTag)[animeId] = ratio
     }
 
     fun setActive(animeId: Long?) {
@@ -388,13 +400,11 @@ class ScrollerPlaybackState internal constructor(
         val active = activeAnimeId.takeIf {
             screenInFront && (fullscreenAnimeId != null || feedInViewport)
         }
-        pool.forEach { id, player ->
-            // Mute state before play state: only the active card may hold
-            // audio focus, and a non-active card holding it is what paused the
-            // playing one for good.
-            player.setMuted(isMuted, mayHoldAudioFocus = id == active)
-            if (id == active) player.play() else player.pause()
-        }
+        // AM (A_FEED_CAN_MOVE_ON): before anything is played, so a card starts
+        // knowing whether it repeats.
+        applyLoops()
+        // AM (A_CARD_IS_TOLD_ONLY_WHAT_CHANGED)
+        pool.forEach { id, player -> player.setRole(watched = id == active, muted = isMuted) }
 
         // AM (A_A_WATCHED_SECOND_SURVIVES_A_REAPPLY) -->
         // Restarted only when the card being watched, or the instance under it,
@@ -528,8 +538,13 @@ class ScrollerPlaybackState internal constructor(
         // retention ran out, so there is nothing to tear down and nothing to
         // reload - the instance below is still holding its file.
         retainJobs.remove(card.id)?.cancel()
-        val player = pool.acquire(card.id, onEvict = ::onSlotEvicted)
-        poolRevision++
+        val held = pool.get(card.id)
+        // AM (FEEDS_SHARE_THEIR_PLAYERS): waits here where one is still being
+        // built, and gets none only where the feed is gone.
+        val player = pool.acquire(card.id) ?: return
+        // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES): not for a card asking again
+        // for the instance it is already drawing.
+        if (player !== held) poolRevision++
         // AM (SCROLLER_PRELOAD_TIERS): before the already-loaded return below,
         // because a card moving from two ahead to one ahead without its file
         // changing is exactly the case the tier exists to serve.
@@ -977,8 +992,8 @@ class ScrollerPlaybackState internal constructor(
      * fetching the entry's episodes first, and a card scrolled away mid-fetch
      * must not take the download it asked for with it. What the indicator
      * offers here is what DownloadManager does by itself - start, start now,
-     * cancel, delete. Picking a quality and the trash are dialogs the entry
-     * screen hosts, so the button is drawn without them.
+     * cancel, delete. The quality sheet is the button's to open - see
+     * [heldDownload] - and the trash is the entry screen's.
      */
     fun runDownloadAction(anime: Anime, source: AnimeSource, action: EpisodeDownloadAction) {
         scope.launch {
@@ -1004,6 +1019,27 @@ class ScrollerPlaybackState internal constructor(
         }
     }
     // <-- AM (SCROLLER_CARD_DOWNLOAD)
+
+    // AM (SCROLLER_DOWNLOAD_HOLD) -->
+    /** What holding a listing card's download button opens the quality sheet on. */
+    data class HeldDownload(
+        val episode: Episode,
+        /** Whether there is a copy already, downloaded or trashed - the entry screen's own test. */
+        val replacesExisting: Boolean,
+    )
+
+    /** Null where the source gave no episode to ask about. */
+    suspend fun heldDownload(anime: Anime, source: AnimeSource): HeldDownload? {
+        val episode = episodeFor(ScrollerCardRef.ofEntry(anime), source) ?: return null
+        return withContext(Dispatchers.IO) {
+            HeldDownload(
+                episode = episode,
+                replacesExisting = isDownloaded(anime, episode) ||
+                    downloadManager.isEpisodeTrashed(episode, anime, source),
+            )
+        }
+    }
+    // <-- AM (SCROLLER_DOWNLOAD_HOLD)
 
     /** In-flight key resolutions, so a tick a second does not stack them up. */
     private val sessionKeyJobs = mutableMapOf<Long, Job>()
@@ -1041,7 +1077,6 @@ class ScrollerPlaybackState internal constructor(
             // AM (CLIP_RELOAD_ONCE): it played, so the latch is released and
             // a later failure on this card gets its own reload.
             reloadedOnce.remove(animeId)
-            captureFirstFrame(animeId, player)
         }
 
         // Backstop for the same event being missed. The flow has no replay
@@ -1054,7 +1089,6 @@ class ScrollerPlaybackState internal constructor(
                 if (framesReady[animeId] == true) return@launch
                 if (player.hasRenderedFrame()) {
                     framesReady[animeId] = true
-                    captureFirstFrame(animeId, player)
                     return@launch
                 }
             }
@@ -1094,6 +1128,9 @@ class ScrollerPlaybackState internal constructor(
         }
         // <-- AM (CLIP_RELOAD_ONCE)
 
+        // AM (A_FEED_CAN_MOVE_ON)
+        jobs += scope.launch { player.ended.collect { onCardEnded(animeId, player) } }
+
         // The rest is only worth doing for a card whose shape is still a
         // guess from its cover.
         if (isMeasured(animeId)) return
@@ -1127,25 +1164,6 @@ class ScrollerPlaybackState internal constructor(
      * failure gets its own reload.
      */
     private val reloadedOnce = mutableSetOf<Long>()
-
-    /**
-     * The first frame each card rendered, kept so a card outside the window
-     * shows where its video starts rather than its cover - which is what a
-     * feed's placeholder should be.
-     */
-    fun firstFrame(animeId: Long) = ScrollerSession.firstFrame(feedTag, animeId)
-
-    /** Bumped when a frame is captured, so the cards showing one redraw. */
-    var frameRevision by mutableIntStateOf(0)
-        private set
-
-    private fun captureFirstFrame(animeId: Long, player: ScrollerPlayer) {
-        if (ScrollerSession.firstFrame(feedTag, animeId) != null) return
-        player.captureFrame()?.let { frame ->
-            ScrollerSession.putFirstFrame(feedTag, animeId, frame)
-            frameRevision++
-        }
-    }
 
     // AM (BROWSE_SCROLLER_RETENTION) -->
     /** Per-card timers: how long a card's file is kept after the card goes. */
@@ -1206,6 +1224,9 @@ class ScrollerPlaybackState internal constructor(
      */
     fun keepOnly(window: Set<Long>) {
         pool.ids().filterNot { it in window }.forEach(::release)
+        // AM (FEEDS_SHARE_THEIR_PLAYERS): the one the next step of the window
+        // needs, so that it is there by then.
+        if (window.isNotEmpty()) pool.prepare(window.size + 1)
     }
     // <-- AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES)
 
@@ -1242,6 +1263,9 @@ class ScrollerPlaybackState internal constructor(
         // <-- AM (SCROLLER_MARKS_SEEN)
         // <-- AM (SCROLLER_WRITES_WATCH_PROGRESS)
         framesReady.remove(animeId)
+        // AM (A_FEED_CAN_MOVE_ON): as the quality pick below does.
+        loopChoices.remove(animeId)
+        if (endedCardId == animeId) endedCardId = null
         // AM (SCROLLER_QUALITY): the pick goes with the instance, which is what
         // makes it last as long as the player's own does and no longer.
         playables.remove(animeId)
@@ -1509,7 +1533,13 @@ class ScrollerPlaybackState internal constructor(
     /** The controls' own play/pause button, which is now the only tap that pauses. */
     fun togglePlayPause(animeId: Long) {
         val player = pool.get(animeId) ?: return
-        player.togglePaused()
+        // AM (A_FEED_CAN_MOVE_ON): playing a finished card plays it again.
+        if (endedCardId == animeId) {
+            rewindEnded()
+            player.play()
+        } else {
+            player.togglePaused()
+        }
         controlsPaused = player.isPaused
     }
 
@@ -1531,7 +1561,7 @@ class ScrollerPlaybackState internal constructor(
     }
 
     fun onSeekFinished(animeId: Long, seconds: Float) {
-        pool.get(animeId)?.seekTo(seconds)
+        pool.get(animeId)?.let { player -> seekCard(animeId, player) { seekTo(seconds) } }
         controlsPosition = seconds
         seekPosition = seconds
         isSeeking = false
@@ -1555,9 +1585,16 @@ class ScrollerPlaybackState internal constructor(
         // AM (BROWSE_SCROLLER_FULLSCREEN_HOLDS_ACTIVE): the expanded card is
         // the one being watched, whatever the feed's own viewport says, and
         // setActive refuses to move it for as long as this is set.
-        if (activeAnimeId != animeId) {
+        // AM (A_FEED_CAN_MOVE_ON): a card left at its end is opened from its
+        // start, not stepped away from the moment it is expanded.
+        val hadEnded = endedCardId == animeId
+        if (hadEnded) rewindEnded()
+        if (activeAnimeId != animeId || hadEnded) {
             activeAnimeId = animeId
             applyPlayState()
+        } else {
+            // AM (A_FEED_CAN_MOVE_ON): being expanded is part of the loop rule.
+            applyLoops()
         }
         controlsForAnimeId = null
         // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the card's sheet was hosted by
@@ -1584,6 +1621,9 @@ class ScrollerPlaybackState internal constructor(
         // AM (BROWSE_SCROLLER_FULLSCREEN_HOLDS_ACTIVE): the expanded card is
         // the one being watched, so the pin moves with it.
         activeAnimeId = cardId
+        // AM (A_FEED_CAN_MOVE_ON): the card being left starts over if it is come
+        // back to, rather than being at its end and moving straight on again.
+        rewindEnded()
         applyPlayState()
         controlsForAnimeId = null
         // AM (A_A_ONE_DISPATCHER_FOR_A_CARD)
@@ -1596,6 +1636,8 @@ class ScrollerPlaybackState internal constructor(
         if (fullscreenAnimeId == null) return
         fullscreenAnimeId = null
         isSeeking = false
+        // AM (A_FEED_CAN_MOVE_ON): back in the feed, where a card repeats.
+        followLoopRule()
         // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): a sheet opened in the expanded
         // view belongs to it, and the card underneath did not open one.
         closeSheet()
@@ -1665,10 +1707,12 @@ class ScrollerPlaybackState internal constructor(
     // ways again.
     fun dispatchControl(cardId: Long, action: ControlAction, onStep: ((Boolean) -> Unit)? = null) {
         when (ControlAction.identity(action)) {
-            ControlAction.SeekBackward ->
-                pool.get(cardId)?.seekBy(-gesturePreferences.skipLengthPreference.get())
-            ControlAction.SeekForward ->
-                pool.get(cardId)?.seekBy(gesturePreferences.skipLengthPreference.get())
+            ControlAction.SeekBackward -> pool.get(cardId)?.let { player ->
+                seekCard(cardId, player) { seekBy(-gesturePreferences.skipLengthPreference.get()) }
+            }
+            ControlAction.SeekForward -> pool.get(cardId)?.let { player ->
+                seekCard(cardId, player) { seekBy(gesturePreferences.skipLengthPreference.get()) }
+            }
             // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the controls' own toggle,
             // which also keeps their play state in step; this flipped the
             // instance alone and left the button showing the old state.
@@ -1682,6 +1726,8 @@ class ScrollerPlaybackState internal constructor(
             ControlAction.Mute -> toggleMuted(cardId)
             // AM (A_A_ONE_DISPATCHER_FOR_A_CARD) -->
             ControlAction.ToggleLoop -> toggleLoop(cardId)
+            // AM (A_FEED_CAN_MOVE_ON)
+            ControlAction.ToggleAutoPlay -> toggleAutoPlay(cardId)
             // Only the expanded view applies an orientation (its overlay), so a
             // card in the feed has nothing to rotate.
             ControlAction.CycleRotation -> if (cardId == fullscreenAnimeId) cycleRotation()
@@ -1738,6 +1784,9 @@ class ScrollerPlaybackState internal constructor(
     fun controlToggleStates(cardId: Long): Map<Long, Boolean> = buildMap {
         ControlAction.nativeButtonId(ControlAction.ToggleLoop)?.let { put(it, isLooping(cardId)) }
         ControlAction.nativeButtonId(ControlAction.Mute)?.let { put(it, isMuted) }
+        // AM (A_FEED_CAN_MOVE_ON)
+        ControlAction.nativeButtonId(ControlAction.ToggleAutoPlay)
+            ?.let { put(it, playerPreferences.autoplayEnabled.get()) }
     }
     // <-- AM (A_A_ONE_DISPATCHER_FOR_A_CARD)
 
@@ -1810,23 +1859,102 @@ class ScrollerPlaybackState internal constructor(
         orientation = RotationCycle.next(orientation)
     }
 
-    // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): the instance's own flag is not
-    // snapshot state, so nothing drawing it heard a toggle. Bumped by the
-    // toggle and read alongside the pool's revision, which covers an instance
-    // changing hands.
+    // AM (A_A_ONE_DISPATCHER_FOR_A_CARD): neither of the things the loop rule
+    // reads is snapshot state, so nothing drawing it heard a toggle. Bumped by
+    // whatever changes one.
     private var loopRevision by mutableIntStateOf(0)
 
-    /** Whether [cardId] is looping, which every card does until asked not to. */
+    // AM (A_FEED_CAN_MOVE_ON) -->
+    /**
+     * What the loop button was set to, for the cards it was pressed on. The
+     * card's rather than its instance's: an instance is handed from card to
+     * card, and took the setting along with it.
+     */
+    private val loopChoices = mutableMapOf<Long, Boolean>()
+
+    /**
+     * Whether [cardId] repeats: what its loop button says, and otherwise yes -
+     * except expanded with auto-play on, where it plays once and the next card
+     * follows. The one answer to that, which [applyLoops] carries out.
+     */
+    private fun loops(cardId: Long): Boolean = loopChoices[cardId]
+        ?: (cardId != fullscreenAnimeId || !playerPreferences.autoplayEnabled.get())
+
+    /** Brings every instance to [loops], and a finished card that repeats after all back to its start. */
+    private fun applyLoops() {
+        pool.forEach { id, player -> player.setLoopEnabled(loops(id)) }
+        if (endedCardId?.let(::loops) == true) rewindEnded()
+    }
+
+    /** [applyLoops], playing on where that is what a finished card is now to do. */
+    private fun followLoopRule() {
+        if (endedCardId?.let(::loops) == true) applyPlayState() else applyLoops()
+    }
+
+    /**
+     * The card that has played to its end and is held there, if any.
+     *
+     * State rather than an event, because what follows can have to wait: the
+     * next card may be on a page of the listing that is still loading.
+     */
+    var endedCardId by mutableStateOf<Long?>(null)
+        private set
+
+    private fun onCardEnded(cardId: Long, player: ScrollerPlayer) {
+        if (pool.get(cardId) !== player || player.isLooping) return
+        endedCardId = cardId
+        // The tick samples once a second, and the last sample of a short clip
+        // can fall short of the watched threshold.
+        val watched = watchedSeconds[cardId] ?: 0
+        if (watched >= MIN_WATCHED_SECONDS) scope.launch { writeProgress(cardId, player, watched) }
+    }
+
+    /** Puts the finished card back at its start, still paused. */
+    private fun rewindEnded() {
+        val cardId = endedCardId ?: return
+        endedCardId = null
+        val player = pool.get(cardId) ?: return
+        player.seekTo(0f)
+        // AM (A_CARD_IS_TOLD_ONLY_WHAT_CHANGED): it was stopped by its own end,
+        // not by the feed, so being the watched card has to play it again.
+        player.forgetRole()
+    }
+
+    /** Seeks a card, and plays it on if it was held at its end: that pause was mpv's, not the viewer's. */
+    private fun seekCard(cardId: Long, player: ScrollerPlayer, seek: ScrollerPlayer.() -> Unit) {
+        player.seek()
+        if (endedCardId != cardId) return
+        endedCardId = null
+        player.play()
+    }
+
+    /** The player's own switch, on the player's own setting. */
+    private fun toggleAutoPlay(cardId: Long) {
+        val enabled = !playerPreferences.autoplayEnabled.get()
+        playerPreferences.autoplayEnabled.set(enabled)
+        // Asking to move on is asking this card not to repeat.
+        if (enabled) loopChoices.remove(cardId)
+        loopRevision++
+        playerUpdate = PlayerUpdates.ShowTextResource(
+            if (enabled) AYMR.strings.enable_auto_play else AYMR.strings.disable_auto_play,
+        )
+        followLoopRule()
+    }
+    // <-- AM (A_FEED_CAN_MOVE_ON)
+
+    /** Whether [cardId] is looping, which every card in the feed does until asked not to. */
     fun isLooping(cardId: Long): Boolean {
         @Suppress("UNUSED_EXPRESSION")
         loopRevision
-        return playerFor(cardId)?.isLooping ?: true
+        return loops(cardId)
     }
 
     fun toggleLoop(cardId: Long) {
-        val player = pool.get(cardId) ?: return
-        player.setLoopEnabled(!player.isLooping)
+        if (pool.get(cardId) == null) return
+        // AM (A_FEED_CAN_MOVE_ON)
+        loopChoices[cardId] = !loops(cardId)
         loopRevision++
+        followLoopRule()
     }
     // <-- AM (SCROLLER_CONTROLS_SURFACE)
 
@@ -2160,21 +2288,14 @@ class ScrollerPlaybackState internal constructor(
         // AM (BROWSE_SCROLLER_CONTROLS)
         controlsPollJob?.cancel()
         scope.cancel()
+        // AM (FEEDS_SHARE_THEIR_PLAYERS): the instances are ScrollerSession's to destroy.
         pool.forEach { id, _ -> releaseRegistrations(id) }
-        pool.releaseAll()
     }
 }
 
-/**
- * Builds the scroller's playback for as long as [source] is being browsed.
- */
-@Composable
-fun rememberScrollerPlayback(source: AnimeSource?): ScrollerPlaybackState? =
-    rememberScrollerPlayback(source, feedKey = source?.let { ScrollerSession.FeedKey.Source(it.id) })
-
 // AM (ENTRY_SCROLLER) -->
 /**
- * The same, for a feed that is not a source's own listing.
+ * Builds the scroller's playback for as long as [source] is being browsed.
  *
  * [feedKey] is what separates two feeds of the same source - see
  * [ScrollerSession.FeedKey].
@@ -2209,15 +2330,11 @@ fun rememberScrollerPlayback(
             if (feedKey == null) return@let null
             ScrollerSession.playback(feedKey) {
                 val graph = context.appGraph
-                val videoOutput = if (graph.decoderPreferences.gpuNext.get()) "gpu-next" else "gpu"
                 ScrollerPlaybackState(
                     // AM (AN_ENTRY_DOES_NOT_OPEN_PLAYING)
                     feedIsWholeScreen = feedIsWholeScreen,
-                    pool = ScrollerPlayerPool(
-                        factory = graph.mpvPlayerFactory,
-                        videoOutput = videoOutput,
-                        positions = graph.recentPositionManager,
-                    ),
+                    // AM (FEEDS_SHARE_THEIR_PLAYERS)
+                    sharedPool = ScrollerSession.pool(graph),
                     resolver = ClipVideoResolver(
                         episodeLoader = graph.episodeLoader,
                         hosterLoader = graph.hosterLoader,
@@ -2247,9 +2364,10 @@ fun rememberScrollerPlayback(
                     advancedPreferences = graph.advancedPlayerPreferences,
                     audioPreferences = graph.audioPreferences,
                     controlBindingPreferences = graph.controlBindingPreferences,
-                    videoOutput = videoOutput,
                     // AM (ENTRY_SCROLLER)
                     feedTag = feedKey.tag,
+                    // AM (A_SEARCH_IS_A_PAGE)
+                    shapesTag = feedKey.shapesTag,
                 )
             }
         }

@@ -1925,6 +1925,9 @@ class AnimeViewModel(
                 // is a replacement - which it is whenever a copy is already
                 // here, downloaded or trashed.
                 showQualitiesDialog(
+                    // AM (MERGED_SOURCES): a merged entry's episode is its
+                    // child's, and so are the qualities it comes in.
+                    owner = item.owner,
                     episode = item.episode,
                     replaceExisting = item.trashed || item.isDownloaded,
                 )
@@ -4071,10 +4074,14 @@ class AnimeViewModel(
         updateSuccessState { it.copy(dialogStack = listOf(Dialog.ChangeAnimeSkipIntro)) }
     }
 
-    private fun showQualitiesDialog(episode: Episode, replaceExisting: Boolean = false) {
+    // AM (MERGED_SOURCES)
+    private fun showQualitiesDialog(owner: Anime?, episode: Episode, replaceExisting: Boolean = false) {
         updateSuccessState {
+            // AM (MERGED_SOURCES)
+            val anime = owner ?: it.anime
+            val source = if (anime.id == it.anime.id) it.source else sourceManager.getOrStub(anime.source)
             // AM (REDOWNLOAD)
-            it.copy(dialogStack = listOf(Dialog.ShowQualities(episode, it.anime, it.source, replaceExisting)))
+            it.copy(dialogStack = listOf(Dialog.ShowQualities(episode, anime, source, replaceExisting)))
         }
     }
 

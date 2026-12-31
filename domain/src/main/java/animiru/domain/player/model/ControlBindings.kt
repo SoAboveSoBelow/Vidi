@@ -146,6 +146,13 @@ sealed interface ControlAction {
         override val stringRes = AYMR.strings.pref_bottom_button_pip
     }
 
+    // AM (HOLD_PIP_FOR_AUTO_PIP): picture-in-picture's long press, not a button
+    // of its own, so it has no seeded row and no place in [nativeOrder].
+    data object ToggleAutoPip : ControlAction {
+        override val key = "toggle_auto_pip"
+        override val stringRes = AMMR.strings.am_control_action_auto_pip
+    }
+
     data object AspectRatio : ControlAction {
         override val key = "aspect_ratio"
         override val stringRes = AYMR.strings.pref_bottom_button_aspect_ratio
@@ -267,6 +274,8 @@ sealed interface ControlAction {
             PlaybackSpeed,
             Chapters,
             PictureInPicture,
+            // AM (HOLD_PIP_FOR_AUTO_PIP)
+            ToggleAutoPip,
             AspectRatio,
             Cast,
             ToggleAutoPlay,

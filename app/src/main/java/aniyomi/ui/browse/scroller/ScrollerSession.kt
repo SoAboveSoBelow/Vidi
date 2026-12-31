@@ -4,10 +4,10 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import animiru.domain.player.model.VideoFilters
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import mihon.app.di.AppGraph
 import mihon.app.di.appGraph
 
 // AM (BROWSE_SCROLLER) -->
@@ -53,19 +54,31 @@ object ScrollerSession {
      * and the two key their cards by different things - the listing by entry
      * id, the entry's by episode id. Sharing one state between them would have
      * those two id spaces meet in every map here, where an episode id equal to
-     * some entry's id would hand a card another card's aspect ratio, its
-     * captured frame, or its mpv instance.
+     * some entry's id would hand a card another card's aspect ratio or its mpv
+     * instance.
      */
     sealed interface FeedKey {
-        data class Source(val sourceId: Long) : FeedKey
+        // AM (A_SEARCH_IS_A_PAGE): [page] is a listing opened over another of its
+        // source, and null for the first.
+        data class Source(val sourceId: Long, val page: String? = null) : FeedKey
         data class Entry(val animeId: Long) : FeedKey
 
         /** Also the proxy-owner discriminator - see ScrollerPlaybackState. */
         val tag: String
             get() = when (this) {
-                is Source -> "source-$sourceId"
+                // AM (A_SEARCH_IS_A_PAGE)
+                is Source -> if (page == null) shapesTag else "$shapesTag-$page"
                 is Entry -> "entry-$animeId"
             }
+
+        // AM (A_SEARCH_IS_A_PAGE) -->
+        /** What measurements are shared by: every listing of a source keys its cards by entry. */
+        val shapesTag: String
+            get() = when (this) {
+                is Source -> "source-$sourceId"
+                is Entry -> tag
+            }
+        // <-- AM (A_SEARCH_IS_A_PAGE)
     }
     // <-- AM (ENTRY_SCROLLER)
 
@@ -74,6 +87,19 @@ object ScrollerSession {
 
     internal fun playback(key: FeedKey, create: () -> ScrollerPlaybackState): ScrollerPlaybackState =
         playbackStates.getOrPut(key.tag, create)
+
+    // AM (A_SEARCH_IS_A_PAGE) -->
+    /**
+     * Drops the feed of a page that has been closed for good.
+     *
+     * Only the reference. The page is still on screen while it animates away,
+     * and gives its instances back as it leaves, through the same retention any
+     * feed does - see ScrollerPlaybackState.release.
+     */
+    fun leave(key: FeedKey) {
+        playbackStates.remove(key.tag)
+    }
+    // <-- AM (A_SEARCH_IS_A_PAGE)
 
     // AM (BROWSE_SCROLLER_SESSION_INVALIDATION) -->
     /**
@@ -103,35 +129,58 @@ object ScrollerSession {
     fun aspectRatios(feedTag: String): MutableMap<Long, Float> =
         aspectRatiosByFeed.getOrPut(feedTag) { mutableMapOf() }
 
+    // AM (FEEDS_SHARE_THEIR_PLAYERS) -->
     /**
-     * The first frame each card rendered, so a card outside the loaded window
-     * shows where its video begins rather than its cover.
+     * The instances every feed borrows from, by what they were built from.
      *
-     * Bounded, oldest dropped: these are decoded bitmaps and a long feed would
-     * otherwise hold one for every card ever seen.
+     * Each feed had its own, up to twelve instances of mpv a feed, all kept for
+     * as long as the app was - so each entry opened in scroller view built
+     * another set while it was being scrolled.
+     *
+     * Keyed because an instance takes most of its settings when it is built. A
+     * feed opened after one was changed has always had the change, and one
+     * lent an older instance would not.
      */
-    private val firstFramesByFeed = mutableMapOf<String, LinkedHashMap<Long, ImageBitmap>>()
+    private val pools = mutableMapOf<List<Any?>, ScrollerPlayerPool>()
 
-    private fun firstFrames(feedTag: String) = firstFramesByFeed.getOrPut(feedTag) { LinkedHashMap() }
-
-    fun firstFrame(feedTag: String, cardId: Long): ImageBitmap? = firstFrames(feedTag)[cardId]
-
-    fun putFirstFrame(feedTag: String, cardId: Long, frame: ImageBitmap) {
-        val firstFrames = firstFrames(feedTag)
-        firstFrames.remove(cardId)
-        firstFrames[cardId] = frame
-        while (firstFrames.size > MAX_FIRST_FRAMES) {
-            val oldest = firstFrames.keys.firstOrNull() ?: break
-            firstFrames.remove(oldest)
+    internal fun pool(graph: AppGraph): ScrollerPlayerPool {
+        val videoOutput = if (graph.decoderPreferences.gpuNext.get()) "gpu-next" else "gpu"
+        return pools.getOrPut(builtFrom(graph, videoOutput)) {
+            ScrollerPlayerPool(
+                factory = graph.mpvPlayerFactory,
+                videoOutput = videoOutput,
+                positions = graph.recentPositionManager,
+            )
         }
     }
 
     /**
-     * Deliberately small. Each of these is a decoded bitmap, and the cards
-     * that benefit are the ones near where the user is - a long tail of them
-     * is memory held for cards that will not be looked at again soon.
+     * What MPVPlayer reads once, as it is built, and a card can tell apart.
+     * Without what it reads again for each load (hwdec, the buffer) and the
+     * subtitle settings, as a card shows none.
      */
-    private const val MAX_FIRST_FRAMES = 6
+    private fun builtFrom(graph: AppGraph, videoOutput: String): List<Any?> = buildList {
+        add(videoOutput)
+        with(graph.advancedPlayerPreferences) {
+            add(mpvConf.get())
+            add(mpvInput.get())
+        }
+        with(graph.decoderPreferences) {
+            add(useYUV420P.get())
+            add(debanding.get())
+            VideoFilters.entries.forEach { add(it.preference(this@with).get()) }
+        }
+        add(graph.playerPreferences.playerSpeed.get())
+        with(graph.audioPreferences) {
+            add(preferredAudioLanguages.get())
+            add(audioDelay.get())
+            add(enablePitchCorrection.get())
+            add(volumeBoostCap.get())
+            add(audioChannels.get())
+        }
+        add(graph.networkPreferences.verboseLogging.get())
+    }
+    // <-- AM (FEEDS_SHARE_THEIR_PLAYERS)
 
     private var observing = false
 
@@ -174,8 +223,8 @@ object ScrollerSession {
      * Leaving the app was treated as the end of the feed, and for the trip it
      * is usually made for - answering a message, following a link out and
      * coming straight back - that is the same loss the in-feed retention
-     * exists to prevent, except total: every instance released, every captured
-     * frame dropped, and the whole first screenful resolved and decoded again
+     * exists to prevent, except total: every instance released, and the whole
+     * first screenful resolved and decoded again
      * on return.
      *
      * The lock is the other bound because what is being held is decoded video
@@ -238,13 +287,16 @@ object ScrollerSession {
     private fun clear() {
         playbackStates.values.forEach { it.releaseAll() }
         playbackStates.clear()
+        // AM (FEEDS_SHARE_THEIR_PLAYERS): after the feeds have let go of them.
+        pools.values.forEach { it.destroy() }
+        pools.clear()
         // Mute is a user preference, not decoder state. Rebuild the players
         // with the same choice instead of forcing a mute/unmute cycle whose
         // fresh instances may not have selected an audio track yet.
         // AM (BROWSE_SCROLLER_SESSION_INVALIDATION) -->
-        // Decoders and bitmaps go, measurements stay. What makes holding a
-        // backgrounded feed expensive is the mpv instances and the captured
-        // frames; a map of floats is not, and dropping it meant every card
+        // Decoders go, measurements stay. What makes holding a backgrounded
+        // feed expensive is the mpv instances; a map of floats is not, and
+        // dropping it meant every card
         // was its cover's shape again on return - so the feed redrew the
         // initial-geometry gate and then resized under the user, for nothing.
         // <-- AM (BROWSE_SCROLLER_SESSION_INVALIDATION)
@@ -253,7 +305,6 @@ object ScrollerSession {
         // store (RecentPositionManager), which is DB-backed and outlives the
         // process entirely, rather than in a map that could only ever be as
         // durable as this object.
-        firstFramesByFeed.clear()
         revision++
     }
 

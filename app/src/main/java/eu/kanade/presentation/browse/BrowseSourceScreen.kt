@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import aniyomi.domain.source.model.BrowseDisplayMode
+import aniyomi.ui.browse.scroller.ScrollerSession
 import eu.kanade.presentation.browse.components.BrowseSourceComfortableGrid
 import eu.kanade.presentation.browse.components.BrowseSourceCompactGrid
 import eu.kanade.presentation.browse.components.BrowseSourceList
@@ -105,6 +106,9 @@ fun BrowseSourceContent(
     // AM (SCROLLER_CARD_ACTIONS_ROW): used only by the scroller, whose cards
     // carry a WebView button. Null on the screens that pick a migration target.
     onAnimeWebViewClick: ((Anime) -> Unit)? = null,
+    // AM (A_SEARCH_IS_A_PAGE): the scroller feed of a page over another of its
+    // source. Null for the source's own.
+    ownFeed: ScrollerSession.FeedKey? = null,
 ) {
     val context = LocalContext.current
 
@@ -284,6 +288,8 @@ fun BrowseSourceContent(
             onEndReachedChange = { atListingEnd = it },
             // AM (SCROLLER_CARD_ACTIONS_ROW)
             onAnimeWebViewClick = onAnimeWebViewClick,
+            // AM (A_SEARCH_IS_A_PAGE)
+            ownFeed = ownFeed,
         )
         return
     }

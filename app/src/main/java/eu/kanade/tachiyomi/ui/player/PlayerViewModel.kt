@@ -1850,6 +1850,10 @@ class PlayerViewModel(
             PlayerEvent.ToggleLoop -> {
                 toggleLoop()
             }
+            // AM (HOLD_PIP_FOR_AUTO_PIP)
+            PlayerEvent.ToggleAutoPip -> {
+                toggleAutoPip()
+            }
             // AM (SCROLLER_MUTE)
             PlayerEvent.ToggleMute -> {
                 toggleMute()
@@ -10231,6 +10235,20 @@ class PlayerViewModel(
         setPropertyString("user-data/aniyomi/auto_play", value.toString())
     }
 
+    // AM (HOLD_PIP_FOR_AUTO_PIP) -->
+    /**
+     * Flips the setting that leaving the player enters picture-in-picture by.
+     * What the system was told of it follows the setting, wherever that is
+     * changed - see PlayerActivity and MainActivity.observeSessionForPipRegistration.
+     */
+    private fun toggleAutoPip() {
+        val enabled = !playerPreferences.pipOnExit.get()
+        playerPreferences.pipOnExit.set(enabled)
+        val textRes = if (enabled) AMMR.strings.am_player_auto_pip_on else AMMR.strings.am_player_auto_pip_off
+        updateUiData { it.copy(playerUpdate = PlayerUpdates.ShowTextResource(textRes)) }
+    }
+    // <-- AM (HOLD_PIP_FOR_AUTO_PIP)
+
     // === Custom buttons ===
 
     fun executeButton(button: CustomButton) {
@@ -10438,6 +10456,8 @@ class PlayerViewModel(
             ControlAction.PlaybackSpeed -> setSheet(Sheets.PlaybackSpeed)
             ControlAction.Chapters -> setSheet(Sheets.Chapters)
             ControlAction.PictureInPicture -> viewModelScope.launch { _eventFlow.emit(Event.EnterPip) }
+            // AM (HOLD_PIP_FOR_AUTO_PIP)
+            ControlAction.ToggleAutoPip -> toggleAutoPip()
             ControlAction.AspectRatio -> setSheet(Sheets.Aspect)
             ControlAction.Cast -> Unit
             ControlAction.ToggleAutoPlay -> setAutoPlay(!playerPreferences.autoplayEnabled.get())
@@ -12325,6 +12345,9 @@ class PlayerViewModel(
         data object ToggleDurationTimer : PlayerEvent
         // AM (A_LOOPING_IS_THE_USERS_CALL)
         data object ToggleLoop : PlayerEvent
+
+        // AM (HOLD_PIP_FOR_AUTO_PIP)
+        data object ToggleAutoPip : PlayerEvent
 
         // AM (SCROLLER_MUTE): what the Mute button raises. An event rather than
         // each host reaching for its own mute, because the two are different

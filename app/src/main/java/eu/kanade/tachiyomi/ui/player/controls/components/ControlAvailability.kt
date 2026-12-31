@@ -40,7 +40,8 @@ data class ControlAvailability(
     fun isAvailable(action: ControlAction): Boolean = when (action.nativeIdentity()) {
         ControlAction.VideoQuality -> isEpisodeOnline == true
         ControlAction.Chapters -> hasChapterIndicator
-        ControlAction.PictureInPicture -> isPipAvailable
+        // AM (HOLD_PIP_FOR_AUTO_PIP)
+        ControlAction.PictureInPicture, ControlAction.ToggleAutoPip -> isPipAvailable
         ControlAction.Cast -> isCastAvailable
         else -> true
     }

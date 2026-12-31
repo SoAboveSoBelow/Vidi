@@ -182,6 +182,8 @@ fun PlayerControls(
             ControlAction.Lock -> onPlayerEvent(PlayerEvent.LockControls(lock = true))
             ControlAction.CycleRotation -> onPlayerEvent(PlayerEvent.CycleRotation)
             ControlAction.PictureInPicture -> onPlayerEvent(PlayerEvent.EnterPip)
+            // AM (HOLD_PIP_FOR_AUTO_PIP)
+            ControlAction.ToggleAutoPip -> onPlayerEvent(PlayerEvent.ToggleAutoPip)
             ControlAction.AspectRatio -> onPlayerEvent(PlayerEvent.SetSheet(Sheets.Aspect))
             ControlAction.PlaybackSpeed -> onPlayerEvent(PlayerEvent.SetSheet(Sheets.PlaybackSpeed))
             ControlAction.Chapters -> onPlayerEvent(PlayerEvent.SetSheet(Sheets.Chapters))

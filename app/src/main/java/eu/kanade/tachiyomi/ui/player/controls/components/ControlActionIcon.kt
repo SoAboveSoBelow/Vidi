@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Repeat
@@ -51,6 +52,8 @@ fun controlActionIcon(action: ControlAction): ImageVector? = when (action) {
     ControlAction.PlaybackSpeed -> Icons.Filled.Speed
     ControlAction.Chapters -> Icons.Filled.Bookmarks
     ControlAction.PictureInPicture -> Icons.Filled.PictureInPictureAlt
+    // AM (HOLD_PIP_FOR_AUTO_PIP)
+    ControlAction.ToggleAutoPip -> Icons.Filled.PictureInPicture
     ControlAction.AspectRatio -> Icons.Filled.AspectRatio
     ControlAction.Cast -> Icons.Filled.Cast
     // AM (A_LOOPING_IS_THE_USERS_CALL)

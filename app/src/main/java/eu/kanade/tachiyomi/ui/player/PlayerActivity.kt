@@ -1059,9 +1059,12 @@ class PlayerActivity : BaseActivity() {
             // that transient paused=true before the new episode actually resumes - so
             // react to paused-state changes too, not just dimension changes, to catch
             // same-resolution episodes where the dimension observer above never fires.
-            viewModel.playbackData
-                .map { it.paused }
-                .distinctUntilChanged()
+            // AM (HOLD_PIP_FOR_AUTO_PIP): and to the setting itself, which can now be
+            // changed from the player: the system goes by what it was last told.
+            combine(
+                viewModel.playbackData.map { it.paused }.distinctUntilChanged(),
+                playerPreferences.pipOnExit.changes().distinctUntilChanged(),
+            ) { _, _ -> }
                 .onEach {
                     // AM (PIP_PAUSED_AUTOENTER_RACE_FIX) -->
                     // Was gated on isInPictureInPictureMode, same as the dimension

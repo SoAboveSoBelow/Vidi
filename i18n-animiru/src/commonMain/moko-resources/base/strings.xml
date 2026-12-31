@@ -479,6 +479,9 @@
     <string name="am_pref_history_min_seconds">Hide brief views</string>
     <string name="am_history_min_seconds_off">Off</string>
     <string name="am_control_action_loop">Loop</string>
+    <string name="am_control_action_auto_pip">Auto PiP</string>
+    <string name="am_player_auto_pip_on">Auto PiP is on</string>
+    <string name="am_player_auto_pip_off">Auto PiP is off</string>
     <string name="am_player_loop_on">Looping</string>
     <string name="am_player_loop_off">Loop off</string>
     <string name="am_player_audio_stream_failed">This video\'s audio stream could not be opened</string>

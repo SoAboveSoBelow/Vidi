@@ -14,6 +14,7 @@ import aniyomi.domain.queue.interactor.AddToQueue
 import aniyomi.domain.queue.interactor.AddToQueue.QueueSource
 import aniyomi.domain.source.model.BrowseDisplayMode
 import aniyomi.ui.browse.BrowseDisplayModeDefaults
+import aniyomi.ui.browse.scroller.ScrollerSession
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.cachedIn
@@ -45,8 +46,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+// AM (A_SEARCH_IS_A_PAGE)
+import kotlinx.coroutines.flow.flow
 // AM (BROWSE_PAGE_COUNTER)
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -99,6 +104,8 @@ class BrowseSourceViewModel(
     @Assisted private val initialSavedSearchId: Long?,
     @Assisted private val initialFiltersJson: String?,
     // <-- AM (KOMIKKU_BROWSE)
+    // AM (A_SEARCH_IS_A_PAGE): a tag that was tapped, which only the source's filters can place.
+    @Assisted private val initialTag: String?,
     sourceManager: SourceManager,
     sourcePreferences: SourcePreferences,
     private val libraryPreferences: LibraryPreferences,
@@ -145,6 +152,8 @@ class BrowseSourceViewModel(
             initialSavedSearchId: Long?,
             initialFiltersJson: String?,
             // <-- AM (KOMIKKU_BROWSE)
+            // AM (A_SEARCH_IS_A_PAGE)
+            initialTag: String?,
         ): BrowseSourceViewModel
     }
 
@@ -169,6 +178,29 @@ class BrowseSourceViewModel(
         }
     // <-- AM (BROWSE_SCROLLER)
 
+    // AM (A_SEARCH_IS_A_PAGE) -->
+    // Above init, whose work on another thread writes them.
+    /** The source's filters untouched, as SavedSearchFilters encodes them. */
+    @Volatile
+    private var defaultFilters: String = SavedSearchFilters.encode(AnimeFilterList())
+
+    @Volatile
+    private var opened: Opened? = null
+
+    /**
+     * Whether the listing is the one that was asked for yet.
+     *
+     * One with a query, filters or a tag is not until the source's filters have
+     * been read, and paging it before then asked the source for a page of
+     * something else, only to drop it - on every search, now that each is
+     * opened as a page.
+     */
+    private val listingReady = MutableStateFlow(
+        initialSavedSearchId == null && initialFiltersJson == null && initialTag == null &&
+            (state.value.listing as? Listing.Search)?.query == null,
+    )
+    // <-- AM (A_SEARCH_IS_A_PAGE)
+
     init {
         // AM (LOCAL_SOURCE_FILTER_OFF_MAIN) -->
         // getFilterList() is synchronous, and for the local source it scans
@@ -178,23 +210,30 @@ class BrowseSourceViewModel(
         // and again for the state). Fetch it once, on IO, and let the listing
         // flow start in the meantime: GetRemoteAnime routes by query, so
         // Popular/Latest never read filters at all and start immediately;
-        // only an initial Search listing (deep link, global search handoff)
-        // runs its first page against the placeholder filters and reloads
-        // once the real ones land.
+        // AM (A_SEARCH_IS_A_PAGE): only a listing that needs them waits.
         viewModelScope.launchIO {
             // A JS project's filters live in its runtime. Registration normally
             // warms it, but browse can win that race (or follow an edit) and
             // otherwise cache an empty list for the lifetime of this screen.
             if (source is JsProjectSource) source.warmUp()
             val filters = source.getFilterList()
+            // AM (A_SEARCH_IS_A_PAGE)
+            defaultFilters = SavedSearchFilters.encode(filters)
             // AM (KOMIKKU_BROWSE) -->
             // A saved search, or a feed's filter state, is restored onto these same filters before
-            // the one state update below, so it replaces the placeholder listing in that update -
-            // the same single reload an initial query gets - rather than in a second one.
+            // the one state update below, so it replaces the placeholder listing in that update.
             val savedSearch = initialSavedSearchId?.let { getSavedSearches.await(it) }
             val handedFilters = savedSearch?.filtersJson ?: initialFiltersJson
             handedFilters?.let { SavedSearchFilters.applyTo(filters, it) }
             // <-- AM (KOMIKKU_BROWSE)
+            // AM (A_SEARCH_IS_A_PAGE) -->
+            val tagSelected = initialTag?.let { filters.selectTag(it) } == true
+            opened = Opened(
+                filters = filters,
+                encoded = SavedSearchFilters.encode(filters),
+                changes = SavedSearchFilters.encodeChanged(filters, defaultFilters),
+            )
+            // <-- AM (A_SEARCH_IS_A_PAGE)
             state.update {
                 var query: String? = null
                 var listing = it.listing
@@ -225,6 +264,11 @@ class BrowseSourceViewModel(
                     listing = Listing.Search(query, filters)
                 }
                 // <-- AM (KOMIKKU_BROWSE)
+                // AM (A_SEARCH_IS_A_PAGE)
+                if (initialTag != null) {
+                    query = initialTag.takeUnless { tagSelected }
+                    listing = Listing.Search(query, filters)
+                }
 
                 it.copy(
                     listing = listing,
@@ -232,6 +276,8 @@ class BrowseSourceViewModel(
                     toolbarQuery = query,
                 )
             }
+            // AM (A_SEARCH_IS_A_PAGE)
+            listingReady.value = true
         }
         // <-- AM (LOCAL_SOURCE_FILTER_OFF_MAIN)
 
@@ -396,7 +442,11 @@ class BrowseSourceViewModel(
         .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
     // <-- AM (A_A_PAGE_IS_TRIMMED_AS_IT_LOADS)
 
-    val animePagerFlowFlow = state.map { it.listing }
+    // AM (A_SEARCH_IS_A_PAGE): not before it is the listing that was asked for.
+    val animePagerFlowFlow = flow {
+        listingReady.first { it }
+        emitAll(state.map { it.listing })
+    }
         .distinctUntilChanged()
         // AM (BROWSE_PAGE_COUNTER) -->
         // A listing starts at page one and then at whatever page the user asks
@@ -549,12 +599,12 @@ class BrowseSourceViewModel(
     // resetting the filter sheet re-scans storage for the local source.
     fun resetFilters() {
         viewModelScope.launchIO {
-            state.update { it.copy(filters = source.getFilterList()) }
+            // AM (A_SEARCH_IS_A_PAGE): a fresh list is also the source's defaults as they now are,
+            // which some sources only know in full once their tags have loaded.
+            val filters = source.getFilterList()
+            defaultFilters = SavedSearchFilters.encode(filters)
+            state.update { it.copy(filters = filters) }
         }
-    }
-
-    fun setListing(listing: Listing) {
-        state.update { it.copy(listing = listing, toolbarQuery = null) }
     }
 
     fun setFilters(filters: AnimeFilterList) {
@@ -592,29 +642,6 @@ class BrowseSourceViewModel(
     }
 
     // AM (KOMIKKU_BROWSE) -->
-    /**
-     * Opens [savedSearch]: its filters are restored onto a fresh copy of the source's filter list,
-     * so the sheet shows them, and its query and filters become the listing.
-     */
-    fun openSavedSearch(savedSearch: SavedSearch) {
-        viewModelScope.launchIO {
-            val filters = source.getFilterList()
-            savedSearch.filtersJson?.let { SavedSearchFilters.applyTo(filters, it) }
-            state.update {
-                it.copy(
-                    filters = filters,
-                    listing = Listing.Search(
-                        query = savedSearch.query,
-                        filters = filters,
-                        savedSearchId = savedSearch.id,
-                    ),
-                    toolbarQuery = savedSearch.query,
-                    dialog = null,
-                )
-            }
-        }
-    }
-
     /** Saves the current query and the filter sheet's state under [name]. */
     fun saveSearch(name: String) {
         val current = state.value
@@ -640,81 +667,120 @@ class BrowseSourceViewModel(
     }
     // <-- AM (KOMIKKU_BROWSE)
 
-    // AM (LOCAL_SOURCE_FILTER_OFF_MAIN): see init - getFilterList() can scan
-    // storage, so it is never called on the main thread.
-    fun searchGenre(genreName: String) {
-        viewModelScope.launchIO {
-            val defaultFilters = source.getFilterList()
-            var genreExists = false
+    // AM (A_SEARCH_IS_A_PAGE) -->
+    /**
+     * This listing's filters, the very list it is paging with, as it was opened
+     * with them. The sheet edits a filter list in place, so a search made from
+     * here has already changed this one by the time it opens its own page.
+     *
+     * [changes] is those filters for another page to open with.
+     */
+    private class Opened(val filters: AnimeFilterList, val encoded: String, val changes: String)
 
-            filter@ for (sourceFilter in defaultFilters) {
-                if (sourceFilter is SourceModelFilter.Group<*>) {
-                    for (filter in sourceFilter.state) {
-                        if (filter is SourceModelFilter<*> && filter.name.equals(genreName, true)) {
-                            when (filter) {
-                                is SourceModelFilter.TriState -> filter.state = 1
-                                is SourceModelFilter.CheckBox -> filter.state = true
-                                else -> {}
-                            }
-                            genreExists = true
-                            break@filter
-                        }
-                    }
-                } else if (sourceFilter is SourceModelFilter.Select<*>) {
-                    val index = sourceFilter.values.filterIsInstance<String>()
-                        .indexOfFirst { it.equals(genreName, true) }
+    /** The filters a search made from this listing by name alone goes on with. */
+    val openedFilters: String?
+        get() = opened?.changes.takeIf { state.value.listing is Listing.Search }
 
-                    if (index != -1) {
-                        sourceFilter.state = index
-                        genreExists = true
-                        break
-                    }
-                }
-            }
+    /** What a search opens its page with. */
+    data class NextSearch(val query: String?, val filtersJson: String?)
 
-            // AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
-            // The loop above only recognises a tag that the source declared as
-            // a filter OF ITS OWN NAME - a checkbox called "Comedy", a Select
-            // value called "Comedy". A source whose tags are open-ended (a feed
-            // site, where every clip carries whatever words its uploader typed)
-            // can never declare them, so nothing ever matched and every tag tap
-            // fell through to the free-text branch below: the tag went into the
-            // search box as plain words and the site searched titles with it.
-            // That is not a tag search, and it is nothing the Copy action in
-            // the same menu could not already do.
-            //
-            // So: a source that cannot enumerate its tags can still accept one,
-            // by declaring a text filter for them. Matched by name, which is
-            // how the whole declared-filter protocol is keyed (see JsFilters -
-            // a project reads back `args.filters['Tag']`), and a name is the
-            // only thing the host can match on without the source handing over
-            // a vocabulary it does not have.
-            //
-            // The free-text fallback stays for a source that declares neither,
-            // because the alternative is a menu action that does nothing.
-            if (!genreExists) {
-                val tagFilter = defaultFilters.findTextFilterNamed(TAG_FILTER_NAMES)
-                if (tagFilter != null) {
-                    tagFilter.state = genreName
-                    genreExists = true
-                }
-            }
-            // <-- AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG)
+    /**
+     * The page a search for [query] opens, or for the filter sheet as it stands
+     * where that is null. Null where this listing is already that one.
+     */
+    fun nextSearch(query: String? = null): NextSearch? {
+        val current = state.value
+        val listing = current.listing as? Listing.Search
+        val nextQuery = query ?: listing?.query
+        if (listing != null &&
+            nextQuery.orEmpty() == listing.query.orEmpty() &&
+            SavedSearchFilters.encode(current.filters) == opened?.encoded
+        ) {
+            return null
+        }
+        // Popular and latest have no filters of their own to carry into a text search.
+        val filters = if (query == null || listing != null) {
+            SavedSearchFilters.encodeChanged(current.filters, defaultFilters)
+        } else {
+            null
+        }
+        return NextSearch(nextQuery, filters)
+    }
 
-            state.update {
-                val listing = if (genreExists) {
-                    Listing.Search(query = null, filters = defaultFilters)
-                } else {
-                    Listing.Search(query = genreName, filters = defaultFilters)
-                }
-                it.copy(
-                    filters = defaultFilters,
-                    listing = listing,
-                    toolbarQuery = listing.query,
-                )
-            }
+    /** Puts the sheet and the search box back to what this listing shows, for coming back to. */
+    fun restoreOpened() {
+        opened?.let { SavedSearchFilters.applyTo(it.filters, it.encoded) }
+        state.update {
+            it.copy(
+                filters = opened?.filters ?: it.filters,
+                toolbarQuery = (it.listing as? Listing.Search)?.query,
+                dialog = null,
+            )
         }
     }
+
+    /** The scroller feed that is this page's alone, if it has one. */
+    private var ownFeed: ScrollerSession.FeedKey? = null
+
+    fun useFeed(key: ScrollerSession.FeedKey) {
+        ownFeed = key
+    }
+
+    override fun onCleared() {
+        ownFeed?.let(ScrollerSession::leave)
+    }
+
+    /** Sets the filter that stands for [tag], and returns whether there is one. */
+    private fun AnimeFilterList.selectTag(tag: String): Boolean {
+        for (sourceFilter in this) {
+            if (sourceFilter is SourceModelFilter.Group<*>) {
+                for (filter in sourceFilter.state) {
+                    if (filter is SourceModelFilter<*> && filter.name.equals(tag, true)) {
+                        when (filter) {
+                            is SourceModelFilter.TriState -> filter.state = 1
+                            is SourceModelFilter.CheckBox -> filter.state = true
+                            else -> {}
+                        }
+                        return true
+                    }
+                }
+            } else if (sourceFilter is SourceModelFilter.Select<*>) {
+                val index = sourceFilter.values.filterIsInstance<String>()
+                    .indexOfFirst { it.equals(tag, true) }
+
+                if (index != -1) {
+                    sourceFilter.state = index
+                    return true
+                }
+            }
+        }
+
+        // AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG) -->
+        // The loop above only recognises a tag that the source declared as
+        // a filter OF ITS OWN NAME - a checkbox called "Comedy", a Select
+        // value called "Comedy". A source whose tags are open-ended (a feed
+        // site, where every clip carries whatever words its uploader typed)
+        // can never declare them, so nothing ever matched and every tag tap
+        // became a free-text search: the tag went into the search box as
+        // plain words and the site searched titles with it. That is not a
+        // tag search, and it is nothing the Copy action in the same menu
+        // could not already do.
+        //
+        // So: a source that cannot enumerate its tags can still accept one,
+        // by declaring a text filter for them. Matched by name, which is
+        // how the whole declared-filter protocol is keyed (see JsFilters -
+        // a project reads back `args.filters['Tag']`), and a name is the
+        // only thing the host can match on without the source handing over
+        // a vocabulary it does not have.
+        //
+        // The free-text search stays for a source that declares neither,
+        // because the alternative is a menu action that does nothing.
+        val tagFilter = findTextFilterNamed(TAG_FILTER_NAMES) ?: return false
+        tagFilter.state = tag
+        return true
+        // <-- AM (A_A_TAG_SEARCH_SEARCHES_THE_TAG)
+    }
+    // <-- AM (A_SEARCH_IS_A_PAGE)
 
     /**
      * Adds or removes an anime from the library.

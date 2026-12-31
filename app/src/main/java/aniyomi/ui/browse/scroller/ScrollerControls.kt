@@ -25,10 +25,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 // AM (MANUAL_QUALITY_PINS)
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
+// AM (A_FEED_CAN_MOVE_ON)
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,7 +115,10 @@ fun ScrollerCardControls(
     // and the sheet draws. Read here because both of them need it and they sit
     // in different parts of the layout: the slot inside the revealed controls,
     // the sheet outside them, since the controls time out while it is open.
-    val qualities = playback.qualitiesFor(animeId)
+    // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES)
+    val qualities by remember(playback, animeId) {
+        derivedStateOf(referentialEqualityPolicy()) { playback.qualitiesFor(animeId) }
+    }
     val switchable = switchableQualities(qualities)
     // <-- AM (SCROLLER_QUALITY)
 
@@ -574,6 +581,18 @@ fun ScrollerFullscreenPlayer(
     }
     // <-- AM (SHARED_PLAYER_GESTURES)
 
+    // AM (A_FEED_CAN_MOVE_ON) -->
+    // Auto-play here is the feed's own step, taken when the card finishes.
+    // Keyed on everything it depends on, so a card that ends before the next
+    // one exists moves on once the listing has loaded it.
+    val autoPlayEnabled by playerPreferences.autoplayEnabled.collectAsState()
+    val currentOnStep by rememberUpdatedState(onStep)
+    val hasEnded = playback.endedCardId == animeId
+    LaunchedEffect(animeId, hasEnded, hasNext, autoPlayEnabled, playback.isSeeking) {
+        if (hasEnded && hasNext && autoPlayEnabled && !playback.isSeeking) currentOnStep?.invoke(true)
+    }
+    // <-- AM (A_FEED_CAN_MOVE_ON)
+
     LaunchedEffect(controlsShown, playback.controlsPaused, playback.isSeeking, resetControls) {
         if (controlsShown && !playback.controlsPaused && !playback.isSeeking) {
             delay(playback.controlsTimeToDisappearMs.milliseconds)
@@ -623,7 +642,6 @@ fun ScrollerFullscreenPlayer(
                         player = player.player,
                         videoOutput = videoOutput,
                         onSurfaceAttachedChanged = player::onSurfaceAttachedChanged,
-                        onViewAvailable = player::onViewAvailable,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -748,6 +766,8 @@ fun ScrollerFullscreenPlayer(
                         // toggle rows are showing - see controlToggleStates.
                         customButtons = customButtons,
                         customToggleStates = playback.controlToggleStates(animeId),
+                        // AM (A_FEED_CAN_MOVE_ON)
+                        autoPlayEnabled = autoPlayEnabled,
                         controlsShown = controlsShown,
                         // AM (SHARED_PLAYER_GESTURES): and while a drag is
                         // seeking, if the player's own setting says so.

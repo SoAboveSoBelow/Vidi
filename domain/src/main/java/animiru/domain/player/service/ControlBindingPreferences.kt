@@ -79,7 +79,7 @@ class ControlBindingPreferences(
          * function - an install still holding it is an install the correction is
          * meant for, and the old rows are how it is recognised.
          */
-        const val SCROLLER_SEED_REVISION = 3
+        const val SCROLLER_SEED_REVISION = 4
     }
 
     // AM (A_A_LOOP_IS_A_BUTTON_NOT_A_PROPERTY)
@@ -264,7 +264,7 @@ class ControlBindingPreferences(
         }
         // Position for position with the player, mute still in aspect ratio's slot.
         2 -> when (region) {
-            ControlRegion.TopBar -> scrollerRegion(region, SCROLLER_SEED_REVISION)
+            ControlRegion.TopBar -> scrollerRegion(region, 3)
             ControlRegion.Middle -> emptyList()
             ControlRegion.Bottom -> listOf(
                 ControlAction.None,
@@ -275,7 +275,7 @@ class ControlBindingPreferences(
                 ControlAction.Mute,
             ).map { ControlBinding(tap = it) }
         }
-        else -> when (region) {
+        3 -> when (region) {
             // Position for position with the player's rows, blanks where a card
             // cannot answer the control that sits there. A row drops a blank to
             // zero width unless it is being edited, so what a viewer sees is only
@@ -283,7 +283,7 @@ class ControlBindingPreferences(
             // is the same grid as the player's, with the gaps where the player's
             // own controls are.
             ControlRegion.TopBar -> listOf(
-                // Auto-play's place: nothing follows a card.
+                // Auto-play's place, blank until revision 4.
                 ControlBinding(tap = ControlAction.None),
                 // AM (A_A_LOOP_IS_A_BUTTON_NOT_A_PROPERTY): a clip looping is
                 // the feed's whole idea of what happens when one runs out.
@@ -327,6 +327,13 @@ class ControlBindingPreferences(
                 ControlBinding(tap = ControlAction.None),
                 ControlBinding(tap = ControlAction.None),
             )
+        }
+        // AM (A_FEED_CAN_MOVE_ON): auto-play in its own place - an expanded
+        // card is followed by the next one in the feed.
+        else -> when (region) {
+            ControlRegion.TopBar ->
+                listOf(ControlBinding(tap = ControlAction.ToggleAutoPlay)) + scrollerRegion(region, 3).drop(1)
+            ControlRegion.Middle, ControlRegion.Bottom -> scrollerRegion(region, 3)
         }
     }
     // <-- AM (SCROLLER_CONTROLS_SURFACE)
@@ -745,6 +752,8 @@ private fun defaultButtonOptions(): Map<ControlAction, ControlBinding> = Control
                 else -> null
             },
             longPress = when (action) {
+                // AM (HOLD_PIP_FOR_AUTO_PIP)
+                ControlAction.PictureInPicture -> ControlAction.ToggleAutoPip
                 ControlAction.SubtitleTracks -> ControlAction.SubtitleSettings
                 ControlAction.AudioTracks -> ControlAction.AudioDelay
                 ControlAction.VideoQuality -> ControlAction.VideoQuality

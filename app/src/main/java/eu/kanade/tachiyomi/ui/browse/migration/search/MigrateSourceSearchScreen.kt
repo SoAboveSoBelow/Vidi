@@ -69,6 +69,8 @@ data class MigrateSourceSearchScreen(
                     // AM (KOMIKKU_BROWSE)
                     initialSavedSearchId = null,
                     initialFiltersJson = null,
+                    // AM (A_SEARCH_IS_A_PAGE)
+                    initialTag = null,
                 )
             }
         val state by viewModel.state.collectAsState()

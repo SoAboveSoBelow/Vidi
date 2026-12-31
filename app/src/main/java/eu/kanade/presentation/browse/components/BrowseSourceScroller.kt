@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
+import aniyomi.ui.browse.scroller.ScrollerAwakeOverlay
 import aniyomi.ui.browse.scroller.ScrollerPlaybackState
 import aniyomi.ui.browse.scroller.centreItem
 // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR) -->
@@ -41,12 +43,13 @@ import aniyomi.ui.browse.scroller.ScrollerCardSpacing
 import aniyomi.ui.browse.scroller.ScrollerFullscreenPlayer
 // AM (SCROLLER_CARD_ACTIONS_ROW)
 import aniyomi.ui.browse.scroller.ScrollerListingDownloadButton
+import aniyomi.ui.browse.scroller.ScrollerSession
 import aniyomi.ui.browse.scroller.rememberScrollSpeedTracker
+import aniyomi.ui.browse.scroller.rememberScrollerCardState
 import aniyomi.ui.browse.scroller.rememberScrollerPlayback
+import aniyomi.ui.browse.scroller.scrollerLoadTier
+import aniyomi.ui.browse.scroller.whileSlow
 import eu.kanade.tachiyomi.animesource.AnimeSource
-// AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
-import eu.kanade.tachiyomi.ui.player.components.SystemAwakeOverlay
-import eu.kanade.tachiyomi.ui.player.mpv.MPVPlayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -110,12 +113,18 @@ fun BrowseSourceScroller(
     // AM (SCROLLER_CARD_ACTIONS_ROW): a card's WebView button. Null on the
     // screens that pick a migration target, which have nowhere to open it.
     onAnimeWebViewClick: ((Anime) -> Unit)? = null,
+    // AM (A_SEARCH_IS_A_PAGE): null for the source's own feed.
+    ownFeed: ScrollerSession.FeedKey? = null,
 ) {
     val listState = rememberLazyListState()
     // AM (ENTRY_SCROLLER): for the expanded view's previous/next step.
     val scope = rememberCoroutineScope()
     var scrolledActiveIndex by remember { mutableIntStateOf(-1) }
-    val playback = rememberScrollerPlayback(source = source)
+    // AM (A_SEARCH_IS_A_PAGE)
+    val playback = rememberScrollerPlayback(
+        source = source,
+        feedKey = ownFeed ?: source?.let { ScrollerSession.FeedKey.Source(it.id) },
+    )
 
     // AM (ENTRY_SCROLLER) -->
     // The expanded card is the one being watched, so it is the one the load
@@ -132,6 +141,8 @@ fun BrowseSourceScroller(
         } ?: -1
     }
     val activeIndex = if (fullscreenIndex >= 0) fullscreenIndex else scrolledActiveIndex
+    // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES): what the cards read it from.
+    val currentActiveIndex by rememberUpdatedState(activeIndex)
     // <-- AM (ENTRY_SCROLLER)
 
     // AM (A_FEED_PLAYS_ONLY_ON_A_SCREEN_IN_FRONT) -->
@@ -199,9 +210,8 @@ fun BrowseSourceScroller(
     // overlay the player uses, driven by whether the feed has a clip playing
     // rather than by whether it has an active card - a paused card is one
     // nobody is watching, and the timeout belongs back with the system for it.
-    if (playback != null) {
-        SystemAwakeOverlay(paused = !playback.isPlayingClip)
-    }
+    // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES)
+    if (playback != null) ScrollerAwakeOverlay(playback)
     // <-- AM (A_FEED_KEEPS_THE_SCREEN_AWAKE)
 
     // AM (A_THE_WATCHED_CARD_IS_THE_ANCHOR) -->
@@ -393,30 +403,26 @@ fun BrowseSourceScroller(
             // at. The card asks for one when it is drawn inside the window;
             // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES): giving it back is the
             // window's alone - see keepOnly above.
-            val distance = index - activeIndex
-            val shouldLoad = source != null && activeIndex >= 0 &&
-                distance in -WINDOW_BEHIND..WINDOW_AHEAD
-
-            // AM (SCROLLER_PRELOAD_TIERS) -->
-            // How much this card may pull, by how close it is to the one being
-            // looked at. The ladder is Media3's DefaultPreloadManager guide's:
-            // the cards either side of the playing one get a real range load,
-            // the ones beyond them only enough to be ready. The card behind is
-            // Near as well as the one ahead - it is what a scroll back lands
-            // on, and it had been getting the same two seconds as the card two
-            // ahead despite being one step away.
-            val tier = when (distance) {
-                in -1..1 -> MPVPlayer.CacheTier.Near
-                else -> MPVPlayer.CacheTier.Far
+            // AM (A_CARD_DRAWS_ONLY_ITS_OWN_CHANGES): derived, so a step of the
+            // window redraws the cards it moves in or out, not all of them.
+            val tier by remember(index, source) {
+                derivedStateOf {
+                    val active = currentActiveIndex
+                    if (source == null || active < 0) {
+                        null
+                    } else {
+                        scrollerLoadTier(index - active, -WINDOW_BEHIND..WINDOW_AHEAD)
+                    }
+                }
             }
-            // <-- AM (SCROLLER_PRELOAD_TIERS)
+            val card = rememberScrollerCardState(playback, anime.id)
 
             // Geometry is worked out over a far wider range than playback.
             // Every card composed by the list gets measured, which is well
             // beyond the viewport, so a card's height is settled long before
             // it is looked at - rather than being its cover's shape until the
             // moment it is reached and then resizing.
-            val hasPlayer = playback?.playerFor(anime.id) != null
+            val hasPlayer = card?.player != null
 
             if (playback != null && source != null) {
                 LaunchedEffect(playback, anime.id) {
@@ -441,16 +447,18 @@ fun BrowseSourceScroller(
                 // pool runs out of slots for the ones they are.
                 // AM (A_A_THE_WINDOW_OWNS_THE_INSTANCES): that release is
                 // keepOnly's, above.
-                LaunchedEffect(playback, anime.id, shouldLoad, hasPlayer, tier, speed.isFast) {
-                    // Nothing new is started mid-fling. This effect re-runs
-                    // when isFast turns over, which is what picks the card up
-                    // again once the feed has slowed down.
-                    if (shouldLoad && !speed.isFast) playback.acquire(anime, source, tier)
+                LaunchedEffect(playback, anime.id, hasPlayer, tier) {
+                    val loadTier = tier ?: return@LaunchedEffect
+                    // Nothing new is started mid-fling. The gate opens when isFast
+                    // turns over, which is what picks the card up again once the
+                    // feed has slowed down.
+                    speed.whileSlow { playback.acquire(anime, source, loadTier) }
                 }
-                LaunchedEffect(playback, anime.id, shouldLoad, speed.isFast) {
+                LaunchedEffect(playback, anime.id, tier != null) {
+                    if (tier == null) return@LaunchedEffect
                     // AM (SCROLLER_SPEED_GATE): a round trip per card passed is
                     // the same waste as a load per card passed.
-                    if (shouldLoad && !speed.isFast) playback.fetchDetails(anime, source)
+                    speed.whileSlow { playback.fetchDetails(anime, source) }
                 }
             }
 
@@ -462,7 +470,7 @@ fun BrowseSourceScroller(
                 isSelected = anime.id in selection,
                 // This card's own instance, if it is in the window. Null means
                 // the card is too far away to be loaded and shows its cover.
-                player = playback?.playerFor(anime.id),
+                player = card?.player,
                 videoOutput = playback?.videoOutput,
                 // AM (BROWSE_SCROLLER_CONTROLS): the card's controls, which are
                 // the player's own - mute included, so nothing sits over the
@@ -472,12 +480,12 @@ fun BrowseSourceScroller(
                 // its surface belongs to the fullscreen host and the card
                 // itself must not draw one - two views cannot hold the same
                 // SurfaceTexture.
-                isFullscreen = playback?.fullscreenAnimeId == anime.id,
+                isFullscreen = card?.isFullscreen == true,
                 // AM (BROWSE_SCROLLER_FRAME_WATCH): whether this card's own
                 // instance has rendered anything yet - see ScrollerCard.
-                hasFrame = playback?.hasFrame(anime.id) == true,
+                hasFrame = card?.hasFrame == true,
                 // Width is fixed at the screen's, so this decides height.
-                aspectRatio = playback?.aspectRatios?.get(anime.id),
+                aspectRatio = card?.aspectRatio,
                 onCoverAspectRatio = { ratio -> playback?.onCoverAspectRatio(anime.id, ratio) },
                 onTitleClick = { onAnimeClick(anime) },
                 // AM (DOUBLE_TAP_QUEUE): on the title, since a tap on the clip

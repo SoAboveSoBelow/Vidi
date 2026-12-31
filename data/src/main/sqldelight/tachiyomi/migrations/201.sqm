@@ -1,0 +1,8 @@
+-- AM (HOLD_PIP_FOR_AUTO_PIP): holding the picture-in-picture button switches whether
+-- leaving the player enters it by itself.
+--
+-- Only an untouched row is given the long press, as with rotation's in 194.sqm: an
+-- install that wrote its own onto the button keeps it.
+UPDATE custom_buttons
+SET longPressContent = 'aniyomi.control_action("toggle_auto_pip")'
+WHERE _id = -14 AND longPressContent = '';

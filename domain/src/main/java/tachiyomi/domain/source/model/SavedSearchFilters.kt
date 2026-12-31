@@ -34,6 +34,37 @@ object SavedSearchFilters {
         return json.encodeToString(listSerializer, filters.mapNotNull { it.toSaved() })
     }
 
+    // AM (A_SEARCH_IS_A_PAGE) -->
+    /**
+     * Only what [filters] have changed from [defaults], which is [encode] of a fresh list, and
+     * which [applyTo] onto a fresh list restores the rest of by leaving it alone.
+     *
+     * For a listing on the back stack: the stack is written into the activity's saved state,
+     * whose size is limited, and a source with thousands of tags would spend it on their being off.
+     */
+    fun encodeChanged(filters: AnimeFilterList, defaults: String): String {
+        val before = runCatching { json.decodeFromString(listSerializer, defaults) }.getOrDefault(emptyList())
+        return json.encodeToString(listSerializer, changed(filters.mapNotNull { it.toSaved() }, before))
+    }
+
+    private fun changed(now: List<Saved>, before: List<Saved>): List<Saved> {
+        fun key(saved: Saved) = saved::class to saved.name
+        val count = now.groupingBy(::key).eachCount()
+        val default = before.associateBy(::key)
+        return now.filterNot {
+            // Filters sharing a name are paired up in order, so none of them may be left out.
+            count[key(it)] == 1 && it == default[key(it)]
+        }.map {
+            val group = default[key(it)] as? Group
+            if (it is Group && group != null && count[key(it)] == 1) {
+                it.copy(children = changed(it.children, group.children))
+            } else {
+                it
+            }
+        }
+    }
+    // <-- AM (A_SEARCH_IS_A_PAGE)
+
     /**
      * Applies [encoded] onto [filters], which should be a fresh list from the source, and returns
      * whether it could be read at all. Values whose filter is gone are dropped, not an error.

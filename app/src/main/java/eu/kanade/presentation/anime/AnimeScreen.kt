@@ -944,7 +944,8 @@ private fun AnimeScreenSmallImpl(
                     onClick = onContinueWatching,
                     expanded = itemListState.shouldExpandFAB(),
                     modifier = Modifier.animateFloatingActionButton(
-                        visible = isFABVisible,
+                        // AM (A_FEED_BEING_WATCHED_HAS_NO_CONTINUE_BUTTON)
+                        visible = isFABVisible && episodeScroller?.hidesContinueButton(itemListState) != true,
                         alignment = Alignment.BottomEnd,
                     ),
                 )
@@ -1700,7 +1701,8 @@ fun AnimeScreenLargeImpl(
                     onClick = onContinueWatching,
                     expanded = itemListState.shouldExpandFAB(),
                     modifier = Modifier.animateFloatingActionButton(
-                        visible = isFABVisible,
+                        // AM (A_FEED_BEING_WATCHED_HAS_NO_CONTINUE_BUTTON)
+                        visible = isFABVisible && episodeScroller?.hidesContinueButton(itemListState) != true,
                         alignment = Alignment.BottomEnd,
                     ),
                 )

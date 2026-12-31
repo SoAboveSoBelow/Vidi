@@ -766,7 +766,10 @@ class MainActivity : BaseActivity() {
                         combine(
                             holder.hasExternalScreenConsumerFlow,
                             holder.dummyPipWindowRectFlow,
-                        ) { _, _ -> }.collect {
+                            // AM (HOLD_PIP_FOR_AUTO_PIP): the setting is part of the
+                            // params too, and can be changed from the player.
+                            graph.playerPreferences.pipOnExit.changes(),
+                        ) { _, _, _ -> }.collect {
                             updateAutoEnterPipParams()
                         }
                         // <-- AM (DUMMY_PIP_REPORTS_WINDOW_RECT)
